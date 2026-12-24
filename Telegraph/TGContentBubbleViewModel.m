@@ -1529,11 +1529,10 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     _infoBackgroundModel.frame = CGRectMake(0.0f, 0.0f, infoFrame.size.width, infoFrame.size.height);
     
     CGPoint textOrigin = [TGClassicMessageInfoModel textOriginForOutgoing:!_incomingAppearance];
-    CGSize editedSize = _editedLabelModel.frame.size;
-    _editedLabelModel.frame = CGRectMake(textOrigin.x, textOrigin.y, editedSize.width, editedSize.height);
+    _editedLabelModel.frame = [TGClassicMessageInfoModel textFrameForSize:_editedLabelModel.frame.size originX:textOrigin.x outgoing:!_incomingAppearance];
     CGFloat dateRight = textOrigin.x + textWidth;
     CGSize dateSize = _dateModel.frame.size;
-    _dateModel.frame = CGRectMake(dateRight - dateSize.width, textOrigin.y, dateSize.width, dateSize.height);
+    _dateModel.frame = [TGClassicMessageInfoModel textFrameForSize:dateSize originX:dateRight - dateSize.width outgoing:!_incomingAppearance];
     
     CGPoint checkOrigin = CGPointMake(dateRight + 1.0f, textOrigin.y + 1.0f + TGRetinaPixel);
     CGSize checkSize = _checkFirstModel.image.size;

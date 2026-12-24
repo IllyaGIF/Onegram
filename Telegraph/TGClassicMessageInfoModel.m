@@ -8,6 +8,7 @@
 #import "TGPresentation.h"
 
 static const CGFloat TGClassicMessageInfoHeight = 21.0f;
+static const CGFloat TGClassicMessageInfoTextBaseline = 11.0f;
 static const CGFloat TGClassicMessageInfoEditedSpacing = 4.0f;
 static const CGFloat TGClassicMessageInfoSecondCheckOffset = 4.0f;
 
@@ -49,6 +50,12 @@ static const CGFloat TGClassicMessageInfoSecondCheckOffset = 4.0f;
 + (CGPoint)textOriginForOutgoing:(bool)outgoing
 {
     return CGPointMake(outgoing ? 5.0f : 10.0f, 3.0f + TGRetinaPixel);
+}
+
++ (CGRect)textFrameForSize:(CGSize)size originX:(CGFloat)originX outgoing:(bool)outgoing
+{
+    CGFloat baseline = [self textOriginForOutgoing:outgoing].y + TGClassicMessageInfoTextBaseline;
+    return CGRectMake(originX, baseline - size.height, size.width, size.height);
 }
 
 - (instancetype)initWithContext:(TGModernViewContext *)context outgoing:(bool)outgoing
@@ -145,11 +152,10 @@ static const CGFloat TGClassicMessageInfoSecondCheckOffset = 4.0f;
     CGPoint textOrigin = [TGClassicMessageInfoModel textOriginForOutgoing:_outgoing];
     CGFloat dateRight = textOrigin.x + textWidth;
     CGSize dateSize = _dateModel.frame.size;
-    CGSize editedSize = _editedModel.frame.size;
     CGSize checkSize = _firstCheckModel.image.size;
     _backgroundModel.frame = CGRectMake(0.0f, 0.0f, infoFrame.size.width, infoFrame.size.height);
-    _editedModel.frame = CGRectMake(textOrigin.x, textOrigin.y, editedSize.width, editedSize.height);
-    _dateModel.frame = CGRectMake(dateRight - dateSize.width, textOrigin.y, dateSize.width, dateSize.height);
+    _editedModel.frame = [TGClassicMessageInfoModel textFrameForSize:_editedModel.frame.size originX:textOrigin.x outgoing:_outgoing];
+    _dateModel.frame = [TGClassicMessageInfoModel textFrameForSize:dateSize originX:dateRight - dateSize.width outgoing:_outgoing];
     _firstCheckModel.frame = CGRectMake(dateRight + 1.0f, textOrigin.y + 1.0f + TGRetinaPixel, checkSize.width, checkSize.height);
     _secondCheckModel.frame = CGRectOffset(_firstCheckModel.frame, TGClassicMessageInfoSecondCheckOffset, 0.0f);
     _clockModel.frame = CGRectMake(infoFrame.origin.x + dateRight + 1.0f, infoFrame.origin.y + textOrigin.y - 1.0f, 15.0f, 15.0f);
