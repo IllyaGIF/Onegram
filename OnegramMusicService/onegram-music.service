@@ -1,0 +1,31 @@
+[Unit]
+Description=Onegram music catalog for RuTracker releases
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=onegram-music
+Group=onegram-music
+EnvironmentFile=-/etc/onegram-music/env
+WorkingDirectory=/opt/onegram-music
+ExecStart=/usr/bin/python3 -m onegram_music serve
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/onegram-music
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

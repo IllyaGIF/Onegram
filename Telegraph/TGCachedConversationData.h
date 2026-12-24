@@ -1,0 +1,92 @@
+#import <Foundation/Foundation.h>
+
+#import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
+
+@class TGChannelAdminRights;
+@class TGChannelBannedRights;
+@class TGStickerPackIdReference;
+@class TGConversationExtendedSettings;
+
+@interface TGCachedConversationMember : NSObject <PSCoding>
+
+@property (nonatomic, readonly) int64_t uid;
+@property (nonatomic, readonly) bool isCreator;
+@property (nonatomic, readonly) TGChannelAdminRights *adminRights;
+@property (nonatomic, readonly) TGChannelBannedRights *bannedRights;
+@property (nonatomic, readonly) int32_t timestamp;
+@property (nonatomic, readonly) int64_t inviterId;
+@property (nonatomic, readonly) int64_t adminInviterId;
+@property (nonatomic, readonly) int64_t kickedById;
+@property (nonatomic, readonly) bool adminCanManage;
+@property (nonatomic, strong, readonly) NSString *rank;
+
+- (instancetype)initWithUid:(int64_t)uid isCreator:(bool)isCreator adminRights:(TGChannelAdminRights *)adminRights bannedRights:(TGChannelBannedRights *)bannedRights timestamp:(int32_t)timestamp inviterId:(int64_t)inviterId adminInviterId:(int64_t)adminInviterId kickedById:(int64_t)kickedById adminCanManage:(bool)adminCanManage;
+
+- (TGCachedConversationMember *)withUpdatedBannedRights:(TGChannelBannedRights *)bannedRights;
+- (TGCachedConversationMember *)withUpdatedAdminRights:(TGChannelAdminRights *)adminRights adminInviterId:(int64_t)adminInviterId adminCanManage:(bool)adminCanManage;
+- (TGCachedConversationMember *)withRank:(NSString *)rank;
+
+@end
+
+@interface TGConversationMigrationData : NSObject <PSCoding>
+
+@property (nonatomic, readonly) int64_t peerId;
+@property (nonatomic, readonly) int32_t maxMessageId;
+
+- (instancetype)initWithPeerId:(int64_t)peerId maxMessageId:(int32_t)maxMessageId;
+
+@end
+
+@interface TGCachedConversationData : NSObject <PSCoding>
+
+@property (nonatomic, readonly) int32_t managementCount;
+@property (nonatomic, readonly) int32_t blacklistCount;
+@property (nonatomic, readonly) int32_t bannedCount;
+@property (nonatomic, readonly) int32_t memberCount;
+
+@property (nonatomic, strong, readonly) NSArray *managementMembers;
+@property (nonatomic, strong, readonly) NSArray *blacklistMembers;
+@property (nonatomic, strong, readonly) NSArray *bannedMembers;
+@property (nonatomic, strong, readonly) NSArray *generalMembers;
+
+@property (nonatomic, strong, readonly) NSString *privateLink;
+
+@property (nonatomic, strong, readonly) TGConversationMigrationData *migrationData;
+
+@property (nonatomic, strong, readonly) NSDictionary *botInfos;
+
+@property (nonatomic, strong, readonly) TGStickerPackIdReference *stickerPack;
+@property (nonatomic, readonly) bool canSetStickerPack;
+
+@property (nonatomic, readonly) int32_t minAvailableMessageId;
+@property (nonatomic, readonly) bool preHistory;
+@property (nonatomic, readonly) bool paidMessagesAvailable;
+@property (nonatomic, strong, readonly) TGConversationExtendedSettings *extendedSettings;
+
+- (instancetype)init;
+- (instancetype)initWithManagementCount:(int32_t)managementCount blacklistCount:(int32_t)blacklistCount bannedCount:(int32_t)bannedCount memberCount:(int32_t)memberCount managementMembers:(NSArray *)managementMembers blacklistMembers:(NSArray *)blacklistMembers bannedMembers:(NSArray *)bannedMembers generalMembers:(NSArray *)generalMembers privateLink:(NSString *)privateLink migrationData:(TGConversationMigrationData *)migrationData botInfos:(NSDictionary *)botInfos stickerPack:(TGStickerPackIdReference *)stickerPack canSetStickerPack:(bool)canSetStickerPack minAvailableMessageId:(int32_t)minAvailableMessageId preHistory:(bool)preHistory paidMessagesAvailable:(bool)paidMessagesAvailable extendedSettings:(TGConversationExtendedSettings *)extendedSettings;
+
+- (TGCachedConversationData *)updateManagementCount:(int32_t)managementCount blacklistCount:(int32_t)blacklistCount bannedCount:(int32_t)bannedCount memberCount:(int32_t)memberCount;
+
+- (TGCachedConversationData *)updateMemberBannedRights:(int64_t)uid rights:(TGChannelBannedRights *)rights timestamp:(int32_t)timestamp isMember:(bool)isMember kickedById:(int64_t)kickedById;
+- (TGCachedConversationData *)addManagementMember:(TGCachedConversationMember *)member;
+- (TGCachedConversationData *)removeManagementMember:(int64_t)uid;
+- (TGCachedConversationData *)addMembers:(NSArray *)uids timestamp:(int32_t)timestamp;
+- (TGCachedConversationData *)updatePrivateLink:(NSString *)privateLink;
+
+- (TGCachedConversationData *)updateGeneralMembers:(NSArray *)generalMembers;
+- (TGCachedConversationData *)updateManagementMembers:(NSArray *)managementMembers;
+- (TGCachedConversationData *)updateBlacklistMembers:(NSArray *)blacklistMembers;
+- (TGCachedConversationData *)updateBannedMembers:(NSArray *)bannedMembers;
+
+- (TGCachedConversationData *)updateMigrationData:(TGConversationMigrationData *)migrationData;
+- (TGCachedConversationData *)updateBotInfos:(NSDictionary *)botInfos;
+
+- (TGCachedConversationData *)updateStickerPack:(TGStickerPackIdReference *)stickerPack canSetStickerPack:(bool)canSetStickerPack;
+
+- (TGCachedConversationData *)updateMinAvailableMessageId:(int32_t)minAvailableMessageId;
+- (TGCachedConversationData *)updatePreHistory:(bool)preHistory;
+- (TGCachedConversationData *)updatePaidMessagesAvailable:(bool)paidMessagesAvailable;
+- (TGCachedConversationData *)updateExtendedSettings:(TGConversationExtendedSettings *)extendedSettings;
+
+@end

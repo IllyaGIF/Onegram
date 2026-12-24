@@ -1,0 +1,24 @@
+/*
+ * This is the source code of Telegram for iOS v. 1.1
+ * It is licensed under GNU GPL v. 2 or later.
+ * You should have received a copy of the license in this archive (see LICENSE).
+ *
+ * Copyright Peter Iakovlev, 2013.
+ */
+
+#import "TGModernViewModel.h"
+
+@interface TGModernLetteredAvatarViewModel : TGModernViewModel
+
+@property (nonatomic, assign) CGFloat fontSize;
+@property (nonatomic, copy, readonly) NSString *avatarUri;
+@property (nonatomic, copy, readonly) NSString *avatarFilter;
+
+- (instancetype)initWithSize:(CGSize)size placeholder:(UIImage *)placeholder;
+- (instancetype)initWithSize:(CGSize)size placeholder:(UIImage *)placeholder brandedConversationStyle:(bool)branded;
+
+- (void)setAvatarUri:(NSString *)avatarUri;
+- (void)setAvatarFirstName:(NSString *)firstName lastName:(NSString *)lastName uid:(int64_t)uid;
+- (void)setAvatarTitle:(NSString *)title groupId:(int64_t)groupId;
+
+@end

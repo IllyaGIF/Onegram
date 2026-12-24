@@ -1,0 +1,6 @@
+"OnegramShare.LoginRequired" = "Откройте Onegram и войдите в аккаунт, чтобы делиться.";
+"OnegramShare.TunnelRequired" = "Подключение OnegramCore работает только внутри приложения. Отправьте это из Onegram.";
+"OnegramShare.NothingToShare" = "Это нельзя отправить в Onegram.";
+"OnegramShare.FileUnreadable" = "Не удалось открыть файл.";
+"OnegramShare.FileTooLarge" = "Файл слишком большой для отправки.";
+"OnegramShare.SendFailed" = "Не удалось отправить. Проверьте подключение и попробуйте ещё раз.";

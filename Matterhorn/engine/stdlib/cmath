@@ -1,0 +1,24 @@
+#pragma once
+
+#include <math.h>
+
+#undef isnan
+#undef isinf
+#undef isfinite
+#undef signbit
+#undef fpclassify
+#undef isnormal
+
+namespace std {
+
+template <typename T> constexpr bool isnan(T value) { return __builtin_isnan(value); }
+template <typename T> constexpr bool isinf(T value) { return __builtin_isinf(value); }
+template <typename T> constexpr bool isfinite(T value) { return __builtin_isfinite(value); }
+inline float fabs(float value) { return __builtin_fabsf(value); }
+inline double fabs(double value) { return __builtin_fabs(value); }
+inline float floor(float value) { return __builtin_floorf(value); }
+inline double floor(double value) { return __builtin_floor(value); }
+inline float ceil(float value) { return __builtin_ceilf(value); }
+inline double ceil(double value) { return __builtin_ceil(value); }
+
+}

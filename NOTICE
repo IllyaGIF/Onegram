@@ -1,0 +1,31 @@
+Onegram
+
+Copyright (C) 2026 IllyaGIF
+
+Onegram is based on Telegram for iOS by Peter Iakovlev and Telegram Messenger
+(https://github.com/peter-iakovlev/Telegram) and is distributed under the
+GNU General Public License, version 2. See LICENSE.
+
+Onegram releases up to and including 1.4.4 incorporated code and resources
+from Twelve (https://github.com/theanazerka/twelve-project). Starting with
+this release, Onegram contains no code or resources from Twelve or Tele6ram.
+
+Bundled third-party components (tgcalls, WebRTC, MtProtoKit, libtgvoip,
+opus, SQLite, Stripe, Lottie and others) remain copyright of their
+respective authors and are distributed under their respective licenses.
+
+Offline voice message recognition uses CMU PocketSphinx 5.0.4
+(https://github.com/cmusphinx/pocketsphinx), Copyright (c) 1999-2016
+Carnegie Mellon University, including WebRTC voice activity detection code,
+Copyright (c) 2011 The WebRTC project authors. Both are distributed under
+BSD-style licenses reproduced in Telegraph/Resources/PocketSphinx-LICENSE.txt,
+which is installed in the application bundle. PocketSphinx is built from the
+unmodified upstream release archive as a separate static library. The US
+English acoustic and language models (Copyright (c) 2015 Alpha Cephei Inc.,
+BSD-style license) are not bundled; users download them on demand from the
+upstream repository, together with the model's README containing its license.
+
+The ARMv7 and ARM64 builds use Tor 0.4.9.18 (The Tor Project and contributors,
+https://www.torproject.org/) and libevent 2.1.12-stable (the libevent project,
+https://libevent.org/). The application bundles the upstream license notices
+as LICENSE.tor and LICENSE.libevent.

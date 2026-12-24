@@ -1,0 +1,6 @@
+"OnegramShare.LoginRequired" = "Open Onegram and log in to share.";
+"OnegramShare.TunnelRequired" = "Your OnegramCore connection only works inside the app. Open Onegram to send this.";
+"OnegramShare.NothingToShare" = "This can't be sent to Onegram.";
+"OnegramShare.FileUnreadable" = "The file couldn't be opened.";
+"OnegramShare.FileTooLarge" = "This file is too large to send.";
+"OnegramShare.SendFailed" = "Couldn't send. Check your connection and try again.";

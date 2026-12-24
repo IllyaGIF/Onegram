@@ -1,0 +1,318 @@
+#import "TGICloudFileDownloadActor.h"
+#import "TGICloudItem.h"
+
+#import "../submodules/LegacyComponents/LegacyComponents/TGFileUtils.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGTimerTarget.h"
+
+#import "../submodules/LegacyComponents/LegacyComponents/ActionStage.h"
+
+const NSTimeInterval TGICloudFileDownloadProgressTimerInterval = 1.0f;
+
+@interface TGICloudFileDownloadRequest : NSObject
+{
+    bool _addedProgressObserver;
+    bool _discardedMetadataQuery;
+}
+
+@property (nonatomic, copy) void(^progressBlock)(CGFloat progress);
+@property (nonatomic, copy) void(^completionBlock)(bool succeed);
+
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+@property (nonatomic, readonly) NSFileCoordinator *fileCoordinator;
+@property (nonatomic, readonly) NSMetadataQuery *metadataQuery;
+#else
+@property (nonatomic, readonly) id fileCoordinator;
+@property (nonatomic, readonly) id metadataQuery;
+#endif
+
+@property (nonatomic, strong) NSURL *url;
+@property (nonatomic, strong) NSURL *path;
+@property (nonatomic, assign) bool downloaded;
+@property (nonatomic, assign) bool cancelled;
+
+- (void)cancel;
+- (void)dispose;
+- (void)og_compat_finishWithResult:(bool)succeed;
+- (void)og_compat_discardMetadataQuery;
+
++ (TGICloudFileDownloadRequest *)downloadFileAtUrl:(NSURL *)url path:(NSURL *)path progressBlock:(void (^)(CGFloat progress))progressBlock completionBlock:(void (^)(bool succeed))completionBlock;
+
+@end
+
+@implementation TGICloudFileDownloadRequest
+
++ (TGICloudFileDownloadRequest *)downloadFileAtUrl:(NSURL *)url path:(NSURL *)path progressBlock:(void (^)(CGFloat progress))progressBlock completionBlock:(void (^)(bool succeed))completionBlock
+{
+    TGICloudFileDownloadRequest *request = [[TGICloudFileDownloadRequest alloc] init];
+    request.url = url;
+    request.path = path;
+    
+    request.progressBlock = progressBlock;
+    request.completionBlock = completionBlock;
+    
+    [request start];
+    
+    return request;
+}
+
+- (void)og_compat_finishWithResult:(bool)succeed
+{
+    void (^completion)(bool) = self.completionBlock;
+    if (completion != nil)
+        completion(succeed);
+}
+
+- (void)og_compat_discardMetadataQuery
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+    @synchronized (self)
+    {
+        if (_metadataQuery == nil)
+            return;
+        _discardedMetadataQuery = true;
+        if (_addedProgressObserver)
+            [_metadataQuery removeObserver:self forKeyPath:@"results"];
+        if ([_metadataQuery isStarted])
+            [_metadataQuery stopQuery];
+        _metadataQuery = nil;
+    }
+#endif
+}
+
+- (void)start
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED < 50000
+    NSString *sourcePath = self.url.path;
+    NSString *targetPath = self.path.path;
+    if (sourcePath.length == 0 || targetPath.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:sourcePath])
+    {
+        [self og_compat_finishWithResult:false];
+        return;
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:[targetPath stringByDeletingLastPathComponent] withIntermediateDirectories:true attributes:nil error:nil];
+    NSError *copyError = nil;
+    bool succeed = [sourcePath isEqualToString:targetPath];
+    if (!succeed)
+    {
+        [[NSFileManager defaultManager] removeItemAtPath:targetPath error:nil];
+        succeed = [[NSFileManager defaultManager] copyItemAtPath:sourcePath toPath:targetPath error:&copyError];
+    }
+    if (succeed)
+    {
+        self.downloaded = true;
+        if (self.progressBlock != nil)
+            self.progressBlock(1.0f);
+    }
+    [self og_compat_finishWithResult:succeed];
+    return;
+#else
+    bool needsDownload = [TGICloudItemRequest fileNeedsDownloadAtUrl:self.url];
+
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
+    bool succeed = [self.url startAccessingSecurityScopedResource];
+    if (!succeed)
+    {
+        TGLog(@"Cloud ERROR: failed to start accessing security scoped resource: %@", self.url);
+        [self og_compat_finishWithResult:false];
+        return;
+    }
+#endif
+    
+    void (^downloadCompletionBlock)(NSURL *) = ^(NSURL *url)
+    {
+        if (self.progressBlock != nil)
+            self.progressBlock(1.0f);
+        
+        self.downloaded = true;
+        
+        [[NSFileManager defaultManager] createDirectoryAtPath:[self.path.path stringByDeletingLastPathComponent] withIntermediateDirectories:true attributes:nil error:nil];
+        
+        
+        NSError *fileCopyError;
+        bool copied = [[NSFileManager defaultManager] copyItemAtURL:url toURL:self.path error:&fileCopyError];
+        if (!copied)
+        {
+            TGLog(@"Cloud ERROR: copying to %@ failed: %@", self.path, fileCopyError);
+            [self og_compat_finishWithResult:false];
+            return;
+        }
+        
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
+        [url stopAccessingSecurityScopedResource];
+#endif
+        
+        [self og_compat_finishWithResult:true];
+    };
+    
+    if (!needsDownload)
+    {
+        downloadCompletionBlock(self.url);
+    }
+    else
+    {
+        
+        __weak TGICloudFileDownloadRequest *weakSelf = self;
+        _fileCoordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
+        NSFileAccessIntent *fileAccessIntent = [NSFileAccessIntent readingIntentWithURL:self.url options:NSFileCoordinatorReadingWithoutChanges];
+        [_fileCoordinator coordinateAccessWithIntents:@[fileAccessIntent]
+                                               queue:[TGICloudFileDownloadRequest
+                                                      fileCoordinatorOperationQueue] byAccessor:^(NSError *error)
+        {
+            [weakSelf og_compat_discardMetadataQuery];
+            
+            if (error != nil)
+            {
+                TGLog(@"Cloud ERROR: failed to download file with error: %@", error);
+                [self og_compat_finishWithResult:false];
+                return;
+            }
+            
+            downloadCompletionBlock(fileAccessIntent.URL);
+        }];
+#else
+        NSError *error = nil;
+        [_fileCoordinator coordinateReadingItemAtURL:self.url options:NSFileCoordinatorReadingWithoutChanges error:&error byAccessor:^(NSURL *newURL)
+        {
+            [weakSelf og_compat_discardMetadataQuery];
+            
+            downloadCompletionBlock(newURL);
+        }];
+        if (error != nil)
+        {
+            TGLog(@"Cloud ERROR: failed to download file with error: %@", error);
+            [self og_compat_finishWithResult:false];
+            return;
+        }
+#endif
+        
+        if (self.progressBlock != nil)
+        {
+            NSString *fileName = self.url.lastPathComponent;
+            _metadataQuery = [[NSMetadataQuery alloc] init];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
+            [_metadataQuery setSearchScopes:@[ NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope ]];
+#else
+            [_metadataQuery setSearchScopes:@[ NSMetadataQueryUbiquitousDocumentsScope ]];
+#endif
+            [_metadataQuery setPredicate:[NSPredicate predicateWithFormat:@"%K == %@", NSMetadataItemFSNameKey, fileName]];
+            [_metadataQuery setValueListAttributes:@[NSMetadataUbiquitousItemPercentDownloadedKey]];
+            
+            dispatch_async(dispatch_get_main_queue(), ^
+            {
+                @synchronized (self)
+                {
+                    if (!_discardedMetadataQuery)
+                    {
+                        [_metadataQuery startQuery];
+                        [_metadataQuery addObserver:self forKeyPath:@"results" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld context:nil];
+                        _addedProgressObserver = true;
+                    }
+                }
+            });
+        }
+    }
+#endif
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)__unused object change:(NSDictionary *)change context:(void *)__unused context
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+    if ([keyPath isEqualToString:@"results"])
+    {
+        NSUInteger changeKind = [[change objectForKey:NSKeyValueChangeKindKey] unsignedIntegerValue];
+        if (changeKind == NSKeyValueChangeReplacement)
+        {
+            NSArray *changedItems = [change objectForKey:NSKeyValueChangeNewKey];
+            for (NSMetadataItem *item in changedItems)
+            {
+                NSNumber *percentDownloaded = [item valueForAttribute:NSMetadataUbiquitousItemPercentDownloadedKey];
+                if (percentDownloaded != nil)
+                {
+                    CGFloat progress = [percentDownloaded floatValue] / 100.0f;
+                    if (self.progressBlock != nil)
+                        self.progressBlock(progress);
+                }
+            }
+        }
+    }
+#endif
+}
+
+- (void)cancel
+{
+    self.cancelled = true;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+    [self.metadataQuery stopQuery];
+    [self.fileCoordinator cancel];
+#endif
+    [self dispose];
+}
+
+- (void)dispose
+{
+    self.url = nil;
+    self.path = nil;
+    self.progressBlock = nil;
+    self.completionBlock = nil;
+    _fileCoordinator = nil;
+    _metadataQuery = nil;
+}
+
++ (NSOperationQueue *)fileCoordinatorOperationQueue
+{
+    static NSOperationQueue *fileCoordinatorOperationQueue = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        fileCoordinatorOperationQueue = [[NSOperationQueue alloc] init];
+    });
+    
+    return fileCoordinatorOperationQueue;
+}
+
+@end
+
+@interface TGICloudFileDownloadActor ()
+{
+    NSURL *_url;
+    NSString *_path;
+}
+@end
+
+@implementation TGICloudFileDownloadActor
+
++ (NSString *)genericPath
+{
+    return @"/iCloudDownload/@";
+}
+
+- (void)prepare:(NSDictionary *)options
+{
+    [super prepare:options];
+    
+    if (options[@"queue"] != nil)
+        self.requestQueueName = options[@"queue"];
+}
+
+- (void)execute:(NSDictionary *)options
+{
+    _url = options[@"url"];
+    _path = options[@"path"];
+    
+    __weak TGICloudFileDownloadActor *weakSelf = self;
+    self.cancelToken = [TGICloudFileDownloadRequest downloadFileAtUrl:_url path:[NSURL fileURLWithPath:_path] progressBlock:^(CGFloat progress)
+    {
+        __strong TGICloudFileDownloadActor *strongSelf = weakSelf;
+        [ActionStageInstance() dispatchMessageToWatchers:strongSelf.path messageType:@"progress" message:@(progress)];
+    } completionBlock:^(bool succeed)
+    {
+        __strong TGICloudFileDownloadActor *strongSelf = weakSelf;
+        if (succeed)
+            [ActionStageInstance() actionCompleted:strongSelf.path result:nil];
+        else
+            [ActionStageInstance() actionFailed:strongSelf.path reason:-1];
+    }];
+}
+
+@end

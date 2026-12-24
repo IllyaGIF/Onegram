@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>dev.IllyaGIF.Onegram</string>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>dev.IllyaGIF.Onegram</string>
+        <string>dev.IllyaGIF.Onegram.helper-shared</string>
+    </array>
+    <key>com.apple.private.mobileinstall.allowedSPI</key>
+    <array>
+        <string>Install</string>
+        <string>InstallForLaunchServices</string>
+    </array>
+    <key>com.apple.security.exception.mach-lookup.global-name</key>
+    <array>
+        <string>com.apple.mobile.installd</string>
+        <string>com.apple.lsd.installation</string>
+        <string>com.apple.lsd.modifydb</string>
+    </array>
+    <key>com.apple.security.exception.files.absolute-path.read-only</key>
+    <array>
+        <string>/private/var/containers/Bundle/Application/</string>
+        <string>/private/var/mobile/Containers/Bundle/Application/</string>
+    </array>
+    <key>dynamic-codesigning</key>
+    <true/>
+</dict>
+</plist>

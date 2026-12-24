@@ -1,0 +1,35 @@
+#ifndef OG_TL_TLREPORTREASON_DECLARED
+#define OG_TL_TLREPORTREASON_DECLARED
+
+#import <Foundation/Foundation.h>
+
+#import "TLObject.h"
+#import "TLMetaRpc.h"
+
+
+@interface TLReportReason : NSObject <TLObject>
+
+
+@end
+
+@interface TLReportReason$inputReportReasonSpam : TLReportReason
+@end
+
+@interface TLReportReason$inputReportReasonViolence : TLReportReason
+@end
+
+@interface TLReportReason$inputReportReasonPornography : TLReportReason
+@end
+
+@interface TLReportReason$inputReportReasonOther : TLReportReason
+
+@property (retain, nonatomic) NSString *text;
+
+@end
+
+@interface TLReportReason$inputReportReasonCopyright : TLReportReason
+
+
+@end
+
+#endif

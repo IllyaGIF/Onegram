@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+import argparse
+import ast
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'python'))
+
+from onegram.analysis import analyze
+from onegram.platforms import check_report, platform_for_metadata
+from onegram.versions import satisfies
+from onegram_sdk import __version__
+
+
+_TEMPLATE = '''__id__ = {identifier!r}
+__name__ = {name!r}
+__version__ = '1.0.0'
+__author__ = ''
+__description__ = ''
+__min_sdk__ = {minimum!r}
+
+from onegram_sdk import Plugin, i18n
+
+
+class Hello(Plugin):
+    def on_load(self):
+        i18n.strings(ru={{'hello': 'Привет из Onegram'}}, en={{'hello': 'Hello from Onegram'}})
+        self.log.info(i18n.tr('hello'))
+'''
+
+
+def new_plugin(name, destination=None):
+    display_name = str(name).strip()
+    identifier = re.sub('[^a-z0-9_]+', '_', display_name.lower()).strip('_')
+    if not identifier or len(identifier) < 2 or not identifier[0].isalpha():
+        raise ValueError('Plugin name must contain at least two Latin letters or digits and begin with a letter')
+    identifier = identifier[:32].rstrip('_')
+    target = pathlib.Path(destination or identifier).resolve()
+    target.mkdir(parents=False, exist_ok=False)
+    source = target / (identifier + '.plugin')
+    source.write_text(_TEMPLATE.format(identifier=identifier, name=display_name, minimum=__version__), encoding='utf-8')
+    return source
+
+
+def _sdk_minimum(path):
+    path = pathlib.Path(path)
+    if not path.is_file() or path.suffix not in ('.plugin', '.py'):
+        return None
+    tree = ast.parse(path.read_text(encoding='utf-8-sig'), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == '__min_sdk__' for target in node.targets):
+            try:
+                return ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError):
+                return None
+    return None
+
+
+def check_plugin(path):
+    report = analyze(path)
+    problems = []
+    warnings = []
+    if report.status != 'ok':
+        problems.append(str(report.error))
+    else:
+        problems.extend(check_report(report))
+        minimum = report.metadata.get('min_sdk') or _sdk_minimum(path)
+        if minimum:
+            try:
+                expression = str(minimum)
+                if not re.match(r'^(>=|<=|==|!=|>|<|=)', expression):
+                    expression = '>=' + expression
+                if not satisfies(__version__, expression):
+                    problems.append('Requires Onegram SDK %s; installed %s' % (minimum, __version__))
+            except ValueError as error:
+                problems.append('Invalid __min_sdk__: %s' % error)
+        for name in report.imports:
+            root = name.split('.', 1)[0]
+            if root != 'onegram_sdk' and root not in sys.stdlib_module_names and root not in sys.builtin_module_names:
+                warnings.append('External import: ' + name)
+    return {'ok': not problems, 'errors': problems, 'warnings': sorted(set(warnings)), 'report': report,
+            'platform': platform_for_metadata(report.metadata)}
+
+
+def run_plugin(path, scenario=None):
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from support import host_extensions, isolated_paths
+    with host_extensions() as directory:
+        sys.path.insert(0, directory)
+        try:
+            import _onegram_dex
+            import _onegram_graphics
+            from onegram import plugins
+            from onegram.native import native_views
+            with isolated_paths() as manager:
+                record = manager.install(str(pathlib.Path(path).resolve()), enable=False)
+                record.logger.add_handler(lambda entry: print('%s: %s' % (entry.level.name, entry.message), flush=True))
+                if not manager.set_enabled(record.id, True):
+                    print(record.error, file=sys.stderr)
+                    return False
+                print('Loaded %s' % record.id, flush=True)
+                if scenario:
+                    from plugin_scenarios import run
+                    selected = set(scenario)
+
+                    def step(name, action):
+                        if 'all' in selected or name in selected:
+                            print('Scenario: ' + name, flush=True)
+                            action()
+
+                    run(step)
+                native_views.pump(0.05)
+                manager.unload(record)
+                return True
+        finally:
+            sys.path.remove(directory)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='ogsdk', description='Onegram plugin SDK tools')
+    commands = parser.add_subparsers(dest='command', required=True)
+    create = commands.add_parser('new', help='Create a minimal SDK plugin')
+    create.add_argument('name')
+    create.add_argument('--output')
+    check = commands.add_parser('check', help='Analyze a plugin without running it')
+    check.add_argument('path')
+    run = commands.add_parser('run', help='Run the plugin in the desktop host')
+    run.add_argument('path')
+    run.add_argument('--scenario', action='append', default=[])
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'new':
+            print(new_plugin(args.name, args.output))
+        elif args.command == 'check':
+            result = check_plugin(args.path)
+            print('Platform: ' + result['platform'])
+            for error in result['errors']:
+                print('ERROR: ' + error)
+            for warning in result['warnings']:
+                print('WARNING: ' + warning)
+            if result['ok']:
+                print('OK: syntax and metadata are valid')
+            return 0 if result['ok'] else 1
+        elif args.command == 'run':
+            return 0 if run_plugin(args.path, args.scenario) else 1
+    except (OSError, ValueError, RuntimeError, ImportError) as error:
+        print('%s: %s' % (type(error).__name__, error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

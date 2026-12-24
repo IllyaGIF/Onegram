@@ -1,0 +1,19 @@
+#import <Foundation/Foundation.h>
+
+#import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
+
+typedef enum {
+    TGVisibleMessageHoleDirectionEarlier,
+    TGVisibleMessageHoleDirectionLater
+} TGVisibleMessageHoleDirection;
+
+@interface TGVisibleMessageHole : NSObject
+
+@property (nonatomic, strong, readonly) TGMessageHole *hole;
+@property (nonatomic, readonly) TGVisibleMessageHoleDirection direction;
+
+- (instancetype)initWithHole:(TGMessageHole *)hole direction:(TGVisibleMessageHoleDirection)direction;
+
++ (NSTimeInterval)retryDelayAfterFailedRequests:(NSUInteger)failedRequestCount;
+
+@end

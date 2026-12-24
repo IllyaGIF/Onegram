@@ -1,0 +1,4 @@
+third_party/quickjs/dtoa.c
+third_party/quickjs/libregexp.c
+third_party/quickjs/libunicode.c
+third_party/quickjs/quickjs.c

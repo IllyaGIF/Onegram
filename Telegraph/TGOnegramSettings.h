@@ -1,0 +1,260 @@
+#import <Foundation/Foundation.h>
+
+extern NSString *const TGOnegramSettingsDidChangeNotification;
+extern NSString *const TGOnegramSettingsChangedKey;
+
+extern NSString *const TGOnegramSecretTranslatorDeepLKey;
+extern NSString *const TGOnegramSecretTranslatorLLMKey;
+extern NSString *const TGOnegramSecretTranscriptionKey;
+extern NSString *const TGOnegramSecretLastFMSecret;
+extern NSString *const TGOnegramSecretLastFMSession;
+extern NSString *const TGOnegramSettingGeneralShowSeconds;
+extern NSString *const TGOnegramSettingGeneralTimeZoneManual;
+extern NSString *const TGOnegramSettingGeneralTimeZoneOffset;
+extern NSString *const TGOnegramSettingGeneralExactNumbers;
+extern NSString *const TGOnegramSettingGeneralExactLastSeen;
+extern NSString *const TGOnegramSettingGeneralFilterZalgo;
+extern NSString *const TGOnegramSettingGeneralHidePhone;
+extern NSString *const TGOnegramSettingGeneralNewChats;
+extern NSString *const TGOnegramSettingGeneralMessageMenuStyle;
+extern NSString *const TGOnegramSettingGeneralMessageMenuTelegramDesign;
+extern NSString *const TGOnegramSettingInterfaceModern;
+extern NSString *const TGOnegramSettingGeneralShowPeerIds;
+extern NSString *const TGOnegramSettingGeneralBrowser;
+extern NSString *const TGOnegramSettingGeneralHideArchive;
+extern NSString *const TGOnegramSettingGeneralDisableUnarchiveSwipe;
+extern NSString *const TGOnegramSettingTranslatorShowButton;
+extern NSString *const TGOnegramSettingTranslatorProvider;
+extern NSString *const TGOnegramSettingTranslatorTargetLanguage;
+extern NSString *const TGOnegramSettingTranslatorSkipLanguages;
+extern NSString *const TGOnegramSettingTranslatorLLMEndpoint;
+extern NSString *const TGOnegramSettingTranslatorLLMModel;
+extern NSString *const TGOnegramSettingChatListCompact;
+extern NSString *const TGOnegramSettingChatListTitleMode;
+extern NSString *const TGOnegramSettingChatListCustomTitle;
+extern NSString *const TGOnegramSettingChatListHideSearch;
+extern NSString *const TGOnegramSettingChatListHideAllChatsTab;
+extern NSString *const TGOnegramSettingChatListFolderTags;
+extern NSString *const TGOnegramSettingMessagesBubbleRadius;
+extern NSString *const TGOnegramSettingMessagesStickerScale;
+extern NSString *const TGOnegramSettingMessagesHideStickerTime;
+extern NSString *const TGOnegramSettingMessagesAnimatedEmoji;
+extern NSString *const TGOnegramSettingMessagesAnimatedStickers;
+extern NSString *const TGOnegramSettingMessagesReplyAuthorColor;
+extern NSString *const TGOnegramSettingMessagesDoubleTapIncoming;
+extern NSString *const TGOnegramSettingMessagesDoubleTapOutgoing;
+extern NSString *const TGOnegramSettingMessagesQuickReaction;
+extern NSString *const TGOnegramSettingMessagesEditedPencil;
+extern NSString *const TGOnegramSettingMessagesMenuHiddenActions;
+extern NSString *const TGOnegramSettingMessagesMenuExtraActions;
+extern NSString *const TGOnegramSettingMessagesMenuScale;
+extern NSString *const TGOnegramSettingAppearanceAvatarRoundness;
+extern NSString *const TGOnegramSettingAppearanceRoundChatAvatar;
+extern NSString *const TGOnegramSettingAppearanceSnowfall;
+extern NSString *const TGOnegramSettingAppearanceNightSurface;
+extern NSString *const TGOnegramSettingAppearanceSeparators;
+extern NSString *const TGOnegramSettingCurrentGlass;
+extern NSString *const TGOnegramSettingConfirmCalls;
+extern NSString *const TGOnegramSettingConfirmLinks;
+extern NSString *const TGOnegramSettingConfirmVoiceMessages;
+extern NSString *const TGOnegramSettingMessagesDeleteForMe;
+extern NSString *const TGOnegramSettingGhostNoContentRead;
+extern NSString *const TGOnegramSettingHistoryCopyProtected;
+extern NSString *const TGOnegramSettingHistoryFadeDeleted;
+extern NSString *const TGOnegramSettingGhostReadOnSend;
+extern NSString *const TGOnegramSettingPowerSavingPerformanceClass;
+extern NSString *const TGOnegramSettingPowerSavingCalls;
+extern NSString *const TGOnegramSettingPowerSavingAutoDownload;
+extern NSString *const TGOnegramSettingPowerSavingFrameRate;
+extern NSString *const TGOnegramSettingHistoryDeletedBots;
+extern NSString *const TGOnegramSettingHistoryDeletedChannels;
+extern NSString *const TGOnegramSettingHistoryDeletedGroups;
+extern NSString *const TGOnegramSettingHistoryDeletedPrivate;
+extern NSString *const TGOnegramSettingGeneralLocalPremium;
+extern NSString *const TGOnegramSettingMessagesPaidReactionAnonymous;
+extern NSString *const TGOnegramSettingConfirmBotCommands;
+extern NSString *const TGOnegramSettingConfirmRepeat;
+extern NSString *const TGOnegramSettingMessagesCommaAfterMention;
+extern NSString *const TGOnegramSettingInterfaceHideContactsTab;
+extern NSString *const TGOnegramSettingInterfaceTabOrder;
+extern NSString *const TGOnegramSettingInterfaceTabChats;
+extern NSString *const TGOnegramSettingInterfaceMusicTab;
+extern NSString *const TGOnegramSettingMessagesHideReactionsChannels;
+extern NSString *const TGOnegramSettingMessagesHideReactionsGroups;
+extern NSString *const TGOnegramSettingMessagesHideReactionsPrivate;
+extern NSString *const TGOnegramSettingMessagesForwardNoAuthor;
+extern NSString *const TGOnegramSettingPowerSavingEffects;
+extern NSString *const TGOnegramSettingPowerSavingGifs;
+extern NSString *const TGOnegramSettingPowerSavingEmoji;
+extern NSString *const TGOnegramSettingPowerSavingStickers;
+extern NSString *const TGOnegramSettingPowerSavingThreshold;
+extern NSString *const TGOnegramSettingPowerSavingMode;
+extern NSString *const TGOnegramSettingFiltersPatterns;
+extern NSString *const TGOnegramSettingFiltersEnabled;
+extern NSString *const TGOnegramSettingHistorySaveEdits;
+extern NSString *const TGOnegramSettingHistorySaveDeleted;
+extern NSString *const TGOnegramSettingGhostNoStories;
+extern NSString *const TGOnegramSettingGhostOffline;
+extern NSString *const TGOnegramSettingGhostNoTyping;
+extern NSString *const TGOnegramSettingGhostNoRead;
+extern NSString *const TGOnegramSettingConfirmMedia;
+extern NSString *const TGOnegramSettingConfirmVotes;
+extern NSString *const TGOnegramSettingConfirmForward;
+extern NSString *const TGOnegramSettingConfirmInlineResults;
+extern NSString *const TGOnegramSettingConfirmReactions;
+extern NSString *const TGOnegramSettingConfirmJoin;
+extern NSString *const TGOnegramSettingFiltersChatActions;
+extern NSString *const TGOnegramSettingPlayerPitch;
+extern NSString *const TGOnegramSettingPlayerCrossfade;
+extern NSString *const TGOnegramSettingMessagesSlowmodeAutoSend;
+extern NSString *const TGOnegramSettingMessagesRememberPressedButtons;
+extern NSString *const TGOnegramSettingMessagesFactCheckInline;
+extern NSString *const TGOnegramSettingConfirmVideoMessages;
+extern NSString *const TGOnegramSettingConfirmContacts;
+extern NSString *const TGOnegramSettingConfirmLocation;
+extern NSString *const TGOnegramSettingAccountScopeMessages;
+extern NSString *const TGOnegramSettingAccountScopeTranslator;
+extern NSString *const TGOnegramSettingAccountScopeChatList;
+extern NSString *const TGOnegramSettingAccountScopeNotifications;
+extern NSString *const TGOnegramSettingAccountScopeFilters;
+extern NSString *const TGOnegramSettingChatListFolderTabsBottom;
+extern NSString *const TGOnegramSettingChatListFolderExplicitCounters;
+extern NSString *const TGOnegramSettingMediaPiPSwipe;
+extern NSString *const TGOnegramSettingChannelBottomButton;
+extern NSString *const TGOnegramSettingNotificationsPinnedNever;
+extern NSString *const TGOnegramSettingNotificationsPinnedAlways;
+extern NSString *const TGOnegramSettingNotificationsMentionsNever;
+extern NSString *const TGOnegramSettingNotificationsMentionsAlways;
+extern NSString *const TGOnegramSettingContactsMutualBadge;
+extern NSString *const TGOnegramSettingStickersStandardEmojiFirst;
+extern NSString *const TGOnegramSettingStickersExtendedFaved;
+extern NSString *const TGOnegramSettingMessagesEmojiHints;
+extern NSString *const TGOnegramSettingGhostIndicator;
+extern NSString *const TGOnegramSettingGeneralStreamerAuto;
+extern NSString *const TGOnegramSettingMediaFasterTransfers;
+extern NSString *const TGOnegramSettingPlayerLastFMScrobble;
+extern NSString *const TGOnegramSettingMediaVideoAutoPiP;
+extern NSString *const TGOnegramSettingMediaVideoStartMuted;
+extern NSString *const TGOnegramSettingMediaRoundCamera;
+extern NSString *const TGOnegramSettingMediaRoundCameraRemember;
+extern NSString *const TGOnegramSettingChatListFolderTabStyle;
+extern NSString *const TGOnegramSettingMessagesWidePosts;
+extern NSString *const TGOnegramSettingMessagesBubbleTails;
+extern NSString *const TGOnegramSettingChatListThreeLines;
+extern NSString *const TGOnegramSettingMessagesSwipeAction;
+extern NSString *const TGOnegramSettingProxyDisableOnVPN;
+extern NSString *const TGOnegramSettingProxyNetworkRule;
+extern NSString *const TGOnegramSettingConfirmPayments;
+extern NSString *const TGOnegramSettingNotificationsNoPinned;
+extern NSString *const TGOnegramSettingNotificationsNoMentions;
+extern NSString *const TGOnegramSettingChatListFolderCounters;
+extern NSString *const TGOnegramSettingChatListOnlineDot;
+extern NSString *const TGOnegramSettingChatListHideStories;
+extern NSString *const TGOnegramSettingStickersExtendedRecent;
+extern NSString *const TGOnegramSettingPlayerPreservePitch;
+extern NSString *const TGOnegramSettingMediaPauseVideoOnMinimize;
+extern NSString *const TGOnegramSettingMediaSeekInterval;
+extern NSString *const TGOnegramSettingMessagesForwardNoCaption;
+extern NSString *const TGOnegramSettingMessagesCleanLinks;
+extern NSString *const TGOnegramSettingAIRoles;
+extern NSString *const TGOnegramSettingTranslatorLLMPrompt;
+extern NSString *const TGOnegramSettingGeneralStreamerMode;
+extern NSString *const TGOnegramSettingGhostPerAccount;
+extern NSString *const TGOnegramSettingHistoryEditedMarkText;
+extern NSString *const TGOnegramSettingHistoryDeletedMarkText;
+extern NSString *const TGOnegramSettingHistoryLimit;
+extern NSString *const TGOnegramSettingFiltersAction;
+extern NSString *const TGOnegramSettingFiltersMetadata;
+extern NSString *const TGOnegramSettingFiltersTranslit;
+extern NSString *const TGOnegramSettingFiltersWholeWord;
+extern NSString *const TGOnegramSettingSwipeArchive;
+extern NSString *const TGOnegramSettingSwipeRead;
+extern NSString *const TGOnegramSettingSwipeMute;
+extern NSString *const TGOnegramSettingSwipePin;
+extern NSString *const TGOnegramSettingProxyAutoSwitch;
+extern NSString *const TGOnegramSettingInputCalculator;
+extern NSString *const TGOnegramSettingInputHideSendAs;
+extern NSString *const TGOnegramSettingInputSendWithReturn;
+extern NSString *const TGOnegramSettingTranscriptionLanguage;
+extern NSString *const TGOnegramSettingTranscriptionModel;
+extern NSString *const TGOnegramSettingTranscriptionEndpoint;
+extern NSString *const TGOnegramSettingTranscriptionProvider;
+extern NSString *const TGOnegramSettingTranscriptionOfflineOnly;
+extern NSString *const TGOnegramSettingTranslatorOutgoingLanguage;
+extern NSString *const TGOnegramSettingMessagesHideKeyboardOnScroll;
+extern NSString *const TGOnegramSettingConfirmGifs;
+extern NSString *const TGOnegramSettingConfirmStickers;
+extern NSString *const TGOnegramSettingMessagesHDPhotos;
+extern NSString *const TGOnegramSettingHistoryDeletedOutgoing;
+extern NSString *const TGOnegramSettingFiltersNotifications;
+extern NSString *const TGOnegramSettingFiltersHideBlocked;
+extern NSString *const TGOnegramSettingFiltersChatRules;
+extern NSString *const TGOnegramSettingFiltersHiddenUsers;
+extern NSString *const TGOnegramSettingGhostChatListToggle;
+extern NSString *const TGOnegramSettingGhostStoryPrompt;
+extern NSString *const TGOnegramSettingGhostSilentSend;
+extern NSString *const TGOnegramSettingGhostReadOnInteract;
+extern NSString *const TGOnegramSettingGhostTypingRules;
+extern NSString *const TGOnegramSettingGhostReadRules;
+extern NSString *const TGOnegramSettingMessagesTranscribeButton;
+extern NSString *const TGOnegramSettingMessagesNoAutoNextVoice;
+extern NSString *const TGOnegramSettingMessagesDustDelete;
+extern NSString *const TGOnegramSettingMessagesNoLinkPreview;
+extern NSString *const TGOnegramSettingMessagesPollResultsFirst;
+extern NSString *const TGOnegramSettingMessagesPauseVoiceOnMinimize;
+extern NSString *const TGOnegramSettingMessagesPauseRoundOnMinimize;
+extern NSString *const TGOnegramSettingPlayerMaterial;
+extern NSString *const TGOnegramSettingPlayerMaterialMini;
+
+@interface TGOnegramSettings : NSObject
+
++ (void)startApplyingRuntimeSettings;
+
++ (void)resetAccountValuesForScopeToggleKey:(NSString *)toggleKey;
++ (bool)boolForKey:(NSString *)key;
++ (bool)boolForKey:(NSString *)key userId:(int64_t)userId;
++ (NSArray *)arrayForKey:(NSString *)key userId:(int64_t)userId;
++ (void)setBool:(bool)value forKey:(NSString *)key;
+
++ (NSInteger)integerForKey:(NSString *)key;
++ (void)setInteger:(NSInteger)value forKey:(NSString *)key;
+
++ (NSString *)stringForKey:(NSString *)key;
++ (void)setString:(NSString *)value forKey:(NSString *)key;
+
++ (NSArray *)arrayForKey:(NSString *)key;
++ (void)setArray:(NSArray *)value forKey:(NSString *)key;
+
++ (void)resetValueForKey:(NSString *)key;
+
++ (NSString *)secretForKey:(NSString *)key;
++ (void)setSecret:(NSString *)secret forKey:(NSString *)key;
+
++ (NSInteger)sentPhotoMaximumSide;
+
++ (NSString *)exportedSettings;
++ (NSInteger)importSettingsFromString:(NSString *)string;
++ (void)resetAllSettings;
+
+@end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+NSString *TGOnegramDisplayText(NSString *text);
+NSString *TGOnegramEditedLabel(void);
+bool TGOnegramStreamerMode(void);
+extern NSString *const TGOnegramSlowmodeWaitNotification;
+bool TGOnegramSettingAffectsMessageAppearance(NSString *key);
+NSString *TGOnegramOwnPhoneDisplay(NSString *formattedPhone);
+NSString *TGOnegramPhoneDisplay(NSString *formattedPhone);
+bool TGOnegramUsesExactNumbers(void);
+bool TGOnegramModernInterfaceAvailable(void);
+bool TGOnegramModernInterfaceEnabled(void);
+int32_t TGOnegramDatacenterForPhotoUrl(NSString *photoUrl);
+NSString *TGOnegramExactCountString(int64_t count);
+
+#ifdef __cplusplus
+}
+#endif

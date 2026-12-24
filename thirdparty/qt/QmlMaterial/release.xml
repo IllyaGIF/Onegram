@@ -1,0 +1,213 @@
+<releases>
+  <release version="0.7.0" date="2026-11-08">
+    <description>
+      <p>Breaking changes:</p>
+      <ul>
+        <li>Remove MenuButton and replace PageStack transition properties with PageMotion.</li>
+        <li>Change ItemSource snapshot, publication, and fetch APIs.</li>
+      </ul>
+      <p>Added:</p>
+      <ul>
+        <li>LazyGrid, LazyMasonryGrid, and horizontal LazyList.</li>
+        <li>Animatable, SeekableTransition, and interactive PageMotion.</li>
+        <li>Shimmer, Skeleton, ShimmerEffect, and BackdropSurface.</li>
+      </ul>
+      <p>Changed:</p>
+      <ul>
+        <li>Align Button shape motion and unify Scrollable and NestedScroll input.</li>
+      </ul>
+      <p>Fixed:</p>
+      <ul>
+        <li>Fix wheel scrolling, LazyView updates, and ToolBarLayout delegate creation.</li>
+        <li>Fix submenu hover, high-DPI IconSvg rendering, and TabBar and SearchView enum bindings.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.6.1" date="2026-10-22">
+    <description>
+      <ul>
+        <li>Add SizeTransition and PageStack size coordination.</li>
+        <li>Fix ComboBox implicit content sizing.</li>
+        <li>Fix license installation.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.6.0" date="2026-10-21">
+    <description>
+      <p>Breaking changes:</p>
+      <ul>
+        <li>Replace AbstractButton with InputHost-based controls.</li>
+        <li>Handle input change requests in caller-owned state using checkState or selected.</li>
+        <li>Replace pressed, hovered, pressX, and pressY with InteractionSource events and InteractionObserver or mdState.interactions.</li>
+      </ul>
+      <p>Added:</p>
+      <ul>
+        <li>Standard and expressive spring motion presets, plus Clock and ClockSource with analog and digital presets.</li>
+        <li>Example compositions for clock widgets, media controls, quick settings, notifications, and pickers.</li>
+      </ul>
+      <p>Changed:</p>
+      <ul>
+        <li>Use spring-based control feedback and update Material Symbols fonts and icon mappings.</li>
+      </ul>
+      <p>Fixed:</p>
+      <ul>
+        <li>Fix Switch dragging and transitions, Menu keyboard focus and dismissal, and ComboBox popup placement.</li>
+        <li>Fix toolbar overflow, Carousel layout and input, and interaction cancellation during control changes or destruction.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.5.0" date="2026-10-13">
+    <description>
+      <p>Added:</p>
+      <ul>
+        <li>MaterialShapePath with built-in Material shapes and morph transitions.</li>
+        <li>ButtonGroupContainer with standard and connected button groups.</li>
+        <li>ExtendedFAB, FABMenu, FABMenuItem, and ToggleFAB.</li>
+        <li>FloatingToolbar with scroll, exit, and drag behavior.</li>
+        <li>RangeSlider, TimePicker, and TimeInput.</li>
+        <li>SearchView and shared SearchState.</li>
+        <li>AppBarScroll and NestedScrollConnection.</li>
+        <li>PullToRefresh with circular and shape loading styles.</li>
+        <li>SideSheet, SideSheetDialog, SwipeToDismiss, and SwipeToDismissState.</li>
+        <li>Popup anchor placement and collision handling, plus MenuItemBase.</li>
+      </ul>
+      <p>Changed:</p>
+      <ul>
+        <li>Move control states and containers into C++ and reorganize QML components.</li>
+        <li>Render wavy progress geometry in C++ and pause indicator animations outside the viewport.</li>
+        <li>Add TextField error, supporting text, prefixes, and suffixes.</li>
+        <li>Add DateValidator and localize DatePicker.</li>
+        <li>Add TabBar layout modes and transitions, and SplitButton shape and icon transitions.</li>
+        <li>Improve IconButton XS sizing and make ListItem index and model optional.</li>
+      </ul>
+      <p>Fixed:</p>
+      <ul>
+        <li>Prevent CommonState notifications and StateBindingSet binding restoration during QML destruction.</li>
+        <li>Preserve AbstractButton, Action, and Slider caller bindings.</li>
+        <li>Fix Panel implicit content sizing and Popup implicit size binding overrides.</li>
+        <li>Fix cached PageStack transitions and create ColorPickerButton dialogs on demand.</li>
+        <li>Fix AppBar scroll appearance, standard BottomSheet drag dismissal, and SideSheetDialog reopening.</li>
+        <li>Fix nested popup and tooltip stacking, and toolbar overflow button lifetime.</li>
+        <li>Fix Label and Text vertical alignment, asymmetric corner shadows, and PullToRefresh spinner radius.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.4.2" date="2026-09-27">
+    <description>
+      <ul>
+        <li>Add adaptive presenters and shared item proxies.</li>
+        <li>Add SplitView transitions and fixed panes, and improve clipping.</li>
+        <li>Add navigation drawer morph transitions and nested scrolling.</li>
+        <li>Improve sheet drag dismissal, dim transitions, and popup stacking.</li>
+        <li>Unify animation duration and easing tokens.</li>
+        <li>Fix InputChip clicks and table corners.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.4.1" date="2026-09-25">
+    <description>
+      <ul>
+        <li>Add LazyList and item source adapters.</li>
+        <li>Rename MD.Flickable2 to MD.Scrollable.</li>
+        <li>Improve scrolling and pointer handling.</li>
+        <li>Fix popup input regions and tooltip interactions.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.4.0" date="2026-09-23">
+    <description>
+      <p>Added:</p>
+      <ul>
+        <li>Native control infrastructure that drops the Qt Quick Templates dependency.</li>
+        <li>Attached property propagation for the native control stack.</li>
+      </ul>
+      <p>Changed:</p>
+      <ul>
+        <li>Use the generated QML plugin for module registration.</li>
+        <li>Elide ComboBox display text and size its popup independently from the control.</li>
+        <li>Skip initial TextField floating label animations.</li>
+      </ul>
+      <p>Fixed:</p>
+      <ul>
+        <li>Keep default theme objects alive for the process lifetime.</li>
+        <li>Keep Dialog height independent of window height.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.3.0" date="2026-09-16">
+    <description>
+      <p>Added:</p>
+      <ul>
+        <li>Floating labels for ComboBox controls. #36 by @simonoffcc</li>
+        <li>Page-aware vertical flickable, vertical list, and horizontal list components with inherited and extra margins.</li>
+        <li>Carousel support for custom delegates, per-item corner radii, compact embedding, wheel navigation control, and persistent current items across model changes.</li>
+        <li>NavigationRail drawer gesture control.</li>
+      </ul>
+      <p>Changed:</p>
+      <ul>
+        <li>Preserve source text casing across navigation, menu, tab, chip, and app bar labels. #29 by @wehrwolfmann</li>
+        <li>Render TextField floating labels at their final font size instead of scaling rasterized glyphs. #34 by @edward-abrosimov</li>
+        <li>Use configurable curve rendering for MD.Icon so scaled icons remain sharp while consumers can select another Qt text renderer. #30 #31 by @simonoffcc</li>
+      </ul>
+      <p>Fixed:</p>
+      <ul>
+        <li>Checkbox error-state icon colors. #33 by @edward-abrosimov</li>
+        <li>Plain and rich tooltip wrapping at word boundaries. #35 by @edward-abrosimov</li>
+        <li>InputChip leading item visibility when a custom item is present.</li>
+        <li>Carousel delegate model binding loops during layout updates.</li>
+        <li>PageContext inheritance, property reset behavior, page margins, table headers, list footers, and flickable pane offsets.</li>
+        <li>Card width recalculation when layout inputs change.</li>
+        <li>Toolbar relayout and overflow handling when action limits or visibility change.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.2.0" date="2026-08-25">
+    <description>
+      <p>Added:</p>
+      <ul>
+        <li>Material 3 carousels with multi-browse, multi-aspect, hero, and full-screen layouts. #18 by @edward-abrosimov</li>
+        <li>Color, date, file, and folder pickers, including XDG desktop portal integration.</li>
+        <li>Bottom sheets, page containers, focus indicators, and numeric stepper controls.</li>
+        <li>Material 3 Badge component. #15 by @edward-abrosimov</li>
+        <li>Attached, plain, and rich tooltips with Action tooltip support.</li>
+        <li>Lightweight layout containers plus custom flickable and popup infrastructure with asynchronous component creation.</li>
+        <li>AppStream changelog models and presentation components.</li>
+        <li>Action display and progress controls plus icon-only RailItem variants.</li>
+        <li>Cross-platform Qt 6.8 build and test CI with compatible table and header delegates. #21 by @AirmanDRay</li>
+        <li>WebAssembly CI with GitHub Pages deployment.</li>
+      </ul>
+      <p>Changed:</p>
+      <ul>
+        <li>Expand Slider support with Material 3 sizes, tick modes, inset icons, trailing content, and improved interaction. #19 by @edward-abrosimov</li>
+        <li>Add wave variants and updated behavior to circular and linear progress indicators.</li>
+        <li>Replace TextField dense mode with XS through XL size tokens and add the same size range to ComboBox.</li>
+        <li>Rework NavigationRail sizing, scrolling, animation, and expanded content handling.</li>
+        <li>Reorganize public C++ headers by subsystem and export required Qt private dependencies from the installed CMake package.</li>
+      </ul>
+      <p>Fixed:</p>
+      <ul>
+        <li>Constrained menu, chip, action menu, and toolbar sizing and text elision.</li>
+        <li>Outlined TextField notch placement around leading icons. #24 by @edward-abrosimov</li>
+        <li>Outlined TextField typography and empty outline rendering.</li>
+        <li>Color picker hue direction and hexadecimal swatch layout.</li>
+        <li>Carousel model synchronization, dynamic aspect ratios, and image cache behavior. #23 by @edward-abrosimov</li>
+        <li>Dialog null-parent handling. #28 by @simonoffcc</li>
+        <li>Popup closure and state object lifetimes.</li>
+        <li>MSVC builds and the example application's Windows accessibility crash. #20 by @AirmanDRay</li>
+        <li>Cross-platform CI Qt discovery and Windows font and test setup. #25 by @edward-abrosimov</li>
+        <li>Desktop GLSL compatibility for older OpenGL shader profiles. #22 by @edward-abrosimov</li>
+        <li>Disabled SplitButton visuals and interaction. #17 by @edward-abrosimov</li>
+        <li>ColorRadio inner-circle alignment. #16 by @edward-abrosimov</li>
+        <li>Installed include paths and Qt package configuration.</li>
+      </ul>
+    </description>
+  </release>
+  <release version="0.1.6" date="2026-05-04">
+    <description>
+      <p>Changed:</p>
+      <ul>
+        <li>Refactor SearchBar text handling without overriding the final Button text property. #14 by @edward-abrosimov</li>
+      </ul>
+    </description>
+  </release>
+</releases>

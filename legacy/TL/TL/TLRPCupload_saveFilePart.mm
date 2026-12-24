@@ -1,0 +1,87 @@
+#import "TLRPCupload_saveFilePart.h"
+#import "../NSInputStream+TL.h"
+#import "../NSOutputStream+TL.h"
+
+
+@implementation TLRPCupload_saveFilePart
+
+- (int)layerVersion
+{
+    return 8;
+}
+
+- (int)impliedResponseSignature
+{
+    return 0;
+}
+
+- (Class)responseClass
+{
+    return [NSNumber class];
+}
+
+- (void)TLfillFieldsWithValues:(std::map<int32_t, TLConstructedValue> *)__unused values
+{
+}
+
+- (id<TLObject>)TLbuildFromMetaObject:(std::tr1::shared_ptr<TLMetaObject>)__unused metaObject
+{
+    return nil;
+}
+
+- (int32_t)TLconstructorName
+{
+    return 0;
+}
+
+- (int32_t)TLconstructorSignature
+{
+    return 0;
+}
+
+@end
+
+@implementation TLRPCupload_saveFilePart$upload_saveFilePart
+
+- (int32_t)TLconstructorSignature
+{
+    return (int32_t)0xb304a621U;
+}
+
+- (int32_t)TLconstructorName
+{
+    return (int32_t)0x179429e6U;
+}
+
+- (id<TLObject>)TLbuildFromMetaObject:(std::tr1::shared_ptr<TLMetaObject>)metaObject
+{
+    TLRPCupload_saveFilePart$upload_saveFilePart *instance = [[TLRPCupload_saveFilePart$upload_saveFilePart alloc] init];
+    [instance setFile_id:metaObject->getInt64((int32_t)0x9ce3ad26U)];
+    [instance setFile_part:metaObject->getInt32((int32_t)0x79fe76b5U)];
+    [instance setBytes:metaObject->getBytes((int32_t)0xec5ef20aU)];
+    return instance;
+}
+
+- (void)TLfillFieldsWithValues:(std::map<int32_t, TLConstructedValue> *)values
+{
+    {
+        TLConstructedValue slot;
+        slot.type = TLConstructedValueTypePrimitiveInt64;
+        slot.primitive.int64Value = self.file_id;
+        values->insert(std::make_pair((int32_t)0x9ce3ad26U, slot));
+    }
+    {
+        TLConstructedValue slot;
+        slot.type = TLConstructedValueTypePrimitiveInt32;
+        slot.primitive.int32Value = self.file_part;
+        values->insert(std::make_pair((int32_t)0x79fe76b5U, slot));
+    }
+    {
+        TLConstructedValue slot;
+        slot.type = TLConstructedValueTypeBytes;
+        slot.nativeObject = self.bytes;
+        values->insert(std::make_pair((int32_t)0xec5ef20aU, slot));
+    }
+}
+
+@end

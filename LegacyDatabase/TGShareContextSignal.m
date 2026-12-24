@@ -1,0 +1,412 @@
+#import "TGShareContextSignal.h"
+
+#import "TGShareMtSerialization.h"
+
+#import "../OnegramRuntime/OGKeychainTransfer.h"
+
+#import "../submodules/MtProtoKit/MTProtoKit/MTLogging.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTDatacenterAuthInfo.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTApiEnvironment.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTSerialization.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTContext.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTFileBasedKeychain.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTDatacenterAddressSet.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTDatacenterAddress.h"
+#import "MTSignal.h"
+#import "MTBackupAddressSignals.h"
+#import "MTDisposable.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTProto.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTRequestMessageService.h"
+#import "MTAes.h"
+#import "../submodules/MtProtoKit/MTProtoKit/MTEncryption.h"
+
+#import <CommonCrypto/CommonKeyDerivation.h>
+
+#import "../config.h"
+
+#import "TGLocalization.h"
+#import "TGNetworkSettings.h"
+
+#import "TGICloudEmergencyDataSignals.h"
+
+#import "TGLegacyDatabase.h"
+#import "TGLegacyUser.h"
+
+static NSDictionary *TGShareDecodeDictionary(NSData *data)
+{
+    if (![data isKindOfClass:[NSData class]]) return nil;
+    @try
+    {
+        id decoded = [NSKeyedUnarchiver unarchiveObjectWithData:data];
+        return [decoded isKindOfClass:[NSDictionary class]] ? decoded : nil;
+    }
+    @catch (__unused NSException *exception)
+    {
+        return nil;
+    }
+}
+
+@implementation TGEncryptedShareContext
+
+- (instancetype)initWithSimplePassword:(bool)simplePassword allowTouchId:(bool)allowTouchId verifyPassword:(bool (^)(NSString *))verifyPassword
+{
+    self = [super init];
+    if (self != nil)
+    {
+        _simplePassword = simplePassword;
+        _allowTouchId = allowTouchId;
+        _verifyPassword = [verifyPassword copy];
+    }
+    return self;
+}
+
+@end
+
+@implementation TGShareContextSignal
+
++ (NSURL *)groupUrl
+{
+    NSArray *suffixes = @[ @".Share", @".SiriIntents", @".Widget" ];
+    NSString *bundleIdentifier = [[NSBundle mainBundle] bundleIdentifier];
+    
+    for (NSString *suffix in suffixes)
+    {
+        if ([bundleIdentifier hasSuffix:suffix])
+        {
+            NSString *documentsPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true) objectAtIndex:0];
+            return [NSURL fileURLWithPath:documentsPath isDirectory:true];
+        }
+    }
+    
+    return nil;
+}
+
+static NSString *TGShareAppGroup(void)
+{
+    NSString *bundleIdentifier = [[NSBundle mainBundle] bundleIdentifier];
+    for (NSString *suffix in @[@".Share", @".SiriIntents", @".Widget"])
+    {
+        if ([bundleIdentifier hasSuffix:suffix] && bundleIdentifier.length > suffix.length)
+            return [@"group." stringByAppendingString:[bundleIdentifier substringToIndex:bundleIdentifier.length - suffix.length]];
+    }
+    return nil;
+}
+
+static void TGShareLoggingFunction(NSString *format, va_list args)
+{
+    NSLogv(format, args);
+}
+
++ (bool)isHexEncodedBytes:(NSString *)candidate
+{
+    NSUInteger length = [candidate isKindOfClass:[NSString class]] ? candidate.length : 0;
+    if (length == 0 || length % 2 != 0)
+        return false;
+    
+    for (NSUInteger index = 0; index < length; index++)
+    {
+        unichar character = [candidate characterAtIndex:index];
+        bool isDigit = character >= '0' && character <= '9';
+        bool isLower = character >= 'a' && character <= 'f';
+        bool isUpper = character >= 'A' && character <= 'F';
+        if (!isDigit && !isLower && !isUpper)
+            return false;
+    }
+    return true;
+}
+
++ (NSData *)dataWithHexString:(NSString *)hex
+{
+    char buf[3];
+    buf[2] = '\0';
+    NSAssert(0 == [hex length] % 2, @"Hex strings should have an even number of digits (%@)", hex);
+    uint8_t *bytes = (uint8_t *)malloc(hex.length / 2);
+    uint8_t *bp = bytes;
+    for (CFIndex i = 0; i < [hex length]; i += 2) {
+        buf[0] = [hex characterAtIndex:i];
+        buf[1] = [hex characterAtIndex:i+1];
+        char *b2 = NULL;
+       *bp++ = strtol(buf, &b2, 16);
+        NSAssert(b2 == buf + 2, @"String should be all hex digits: %@ (bad digit around %d)", hex, i);
+    }
+    
+    return [NSData dataWithBytesNoCopy:bytes length:[hex length]/2 freeWhenDone:YES];
+}
+
++ (SSignal *)shareContext
+{
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        MTLogSetLoggingFunction(&TGShareLoggingFunction);
+    });
+    
+    return [[SSignal alloc] initWithGenerator:^id<SDisposable>(SSubscriber *subscriber)
+    {
+        NSString *accessGroup = TGShareAppGroup();
+        NSURL *documents = [self groupUrl];
+        if (documents.isFileURL)
+        {
+            NSString *legacyPath = [documents.path stringByAppendingPathComponent:@"shared-auth-info"];
+            [[NSFileManager defaultManager] removeItemAtPath:legacyPath error:NULL];
+        }
+        NSData *sharedAuthInfoData = accessGroup == nil ? nil :
+            OGKeychainTransferRead(OGKeychainTransferQuery(OGExtensionKeychainService, accessGroup));
+        if (sharedAuthInfoData == nil)
+            [subscriber putError:nil];
+        else
+        {
+            void (^proceedWithAuthInfo)(NSDictionary *) = ^(NSDictionary *authInfo)
+            {
+                if (authInfo == nil)
+                    [subscriber putError:nil];
+                else
+                {
+                    NSNumber *nDatacenterId = authInfo[@"datacenterId"];
+                    MTDatacenterAuthInfo *datacenterAuthInfo = authInfo[@"authInfo"];
+                    NSDictionary *datacenterAddressSets = authInfo[@"addressSets"];
+                    int64_t clientUserId = [authInfo[@"clientUserId"] longLongValue];
+                    bool isTestingEnvironment = [authInfo[@"isTesting"] boolValue];
+                    
+                    if (nDatacenterId != nil && datacenterAuthInfo != nil)
+                    {
+                        NSString *documentsPath = [[[self groupUrl] path] stringByAppendingPathComponent:@"Documents"];
+                        NSString *databaseName = @"tgdata";
+                        
+                        NSString *baseDatabasePath = [documentsPath stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.db", (databaseName == nil ? @"tgdata" : databaseName)]];
+                        
+                        NSString *encryptedDatabasePath = [baseDatabasePath stringByAppendingString:@".y"];
+                        
+                        NSString *databasePath = nil;
+                        
+                        if ([[NSFileManager defaultManager] fileExistsAtPath:encryptedDatabasePath]) {
+                            databasePath = encryptedDatabasePath;
+                        } else {
+                            databasePath = baseDatabasePath;
+                        }
+                        
+                        NSData *stateData = [NSData dataWithContentsOfFile:[documentsPath stringByAppendingPathComponent:@"x.y"]];
+                        if (stateData.length >= 8 && memcmp(stateData.bytes, "bplist00", 8) == 0)
+                        {
+                            NSString *error = nil;
+                            id state = [NSPropertyListSerialization propertyListFromData:stateData mutabilityOption:NSPropertyListImmutable format:NULL errorDescription:&error];
+                            if ([state isKindOfClass:[NSDictionary class]] && [state[@"version"] intValue] == 2)
+                            {
+                                NSString *name = state[@"database"];
+                                if (![name isKindOfClass:[NSString class]] || ![name isEqualToString:name.lastPathComponent] || name.length == 0)
+                                {
+                                    [subscriber putError:nil];
+                                    return;
+                                }
+                                databasePath = [documentsPath stringByAppendingPathComponent:name];
+                            }
+                        }
+
+                        TGLegacyDatabase *database = [[TGLegacyDatabase alloc] initWithPath:databasePath];
+                        
+                        MTApiEnvironment *apiEnvironment = [[MTApiEnvironment alloc] init];
+                        NSString *bundleIdentifier = [[NSBundle mainBundle] bundleIdentifier];
+                        
+                        NSString *localizationPath = [[[self groupUrl] path] stringByAppendingPathComponent:@"Documents/localization"];
+                        TGLocalization *localization = nil;
+                        NSData *data = [NSData dataWithContentsOfFile:localizationPath];
+                        if (data != nil) {
+                            localization = [NSKeyedUnarchiver unarchiveObjectWithData:data];
+                        }
+                        if (localization == nil) {
+                            localization = [[TGLocalization alloc] initWithVersion:0 code:@"en" dict:@{} isActive:true];
+                        }
+                        [apiEnvironment setLangPack:@""];
+                        apiEnvironment = [apiEnvironment withUpdatedLangPackCode:@""];
+                        
+                        NSData *socksProxyData = [database customPropertySync:@"socksProxyData"];
+                        if (socksProxyData != nil) {
+                            NSDictionary *socksProxyDict = [NSKeyedUnarchiver unarchiveObjectWithData:socksProxyData];
+                            if (socksProxyDict[@"ip"] != nil && socksProxyDict[@"port"] != nil && ![socksProxyDict[@"inactive"] boolValue]) {
+                                NSString *secretText = socksProxyDict[@"secret"];
+                                NSData *secret = [TGShareContextSignal isHexEncodedBytes:secretText] ? [TGShareContextSignal dataWithHexString:secretText] : nil;
+                                apiEnvironment = [apiEnvironment withUpdatedSocksProxySettings:[[MTSocksProxySettings alloc] initWithIp:socksProxyDict[@"ip"] port:(uint16_t)[socksProxyDict[@"port"] intValue] username:socksProxyDict[@"username"] password:socksProxyDict[@"password"] secret:secret]];
+                            }
+                        }
+                        
+                        NSData *networkSettingsData = [database customPropertySync:@"networkSettingsData"];
+                        TGNetworkSettings *networkSettings = nil;
+                        if (networkSettingsData != nil) {
+                            networkSettings = [NSKeyedUnarchiver unarchiveObjectWithData:networkSettingsData];
+                        }
+                        if (networkSettings == nil) {
+                            TGLegacyUser *user = [database userWithIdSync:clientUserId];
+                            NSString *phoneNumber = @"";
+                            if (user != nil) {
+                                phoneNumber = [TGLegacyDatabase cleanPhone:user.phoneNumber clip:false];
+                            }
+                            if ([phoneNumber hasPrefix:@"7"]) {
+                                networkSettings = [[TGNetworkSettings alloc] initWithReducedBackupDiscoveryTimeout:true];
+                            }
+                        }
+                        if (networkSettings != nil) {
+                            apiEnvironment = [apiEnvironment withUpdatedNetworkSettings:[[MTNetworkSettings alloc] initWithReducedBackupDiscoveryTimeout:networkSettings.reducedBackupDiscoveryTimeout]];
+                        }
+                        
+                        int32_t apiId = 0;
+                        SETUP_API_ID(apiId)
+                        
+                        apiEnvironment.apiId = apiId;
+                        
+                        id<MTSerialization> serialization = [[TGShareMtSerialization alloc] init];
+                        
+                        apiEnvironment.layer = @([serialization currentLayer]);
+                        
+                        apiEnvironment.disableUpdates = true;
+                        
+                        if (authInfo[@"version"] != nil)
+                            apiEnvironment.appVersion = authInfo[@"version"];
+                        
+                        MTContext *mtContext = [[MTContext alloc] initWithSerialization:serialization apiEnvironment:apiEnvironment isTestingEnvironment:isTestingEnvironment useTempAuthKeys:false];
+                        
+                        MTFileBasedKeychain *keychain = [MTFileBasedKeychain keychainWithName:@"Share" documentsPath:NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true)[0]];
+                        
+                        [mtContext performBatchUpdates:^
+                        {
+                            if (isTestingEnvironment)
+                            {
+                                [mtContext updateAddressSetForDatacenterWithId:1 addressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                                                                                                                                 [[MTDatacenterAddress alloc] initWithIp:@"149.154.175.10" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                                                                                                                                 ]] forceUpdateSchemes:true];
+                                [mtContext updateAddressSetForDatacenterWithId:2 addressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                                                                                                                                 [[MTDatacenterAddress alloc] initWithIp:@"149.154.167.40" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                                                                                                                                 ]] forceUpdateSchemes:true];
+                            }
+                            else
+                            {
+                                [mtContext setSeedAddressSetForDatacenterWithId:1 seedAddressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                                                                                                                                       [[MTDatacenterAddress alloc] initWithIp:@"149.154.175.50" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                ]]];
+
+                                [mtContext setSeedAddressSetForDatacenterWithId:2 seedAddressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                    [[MTDatacenterAddress alloc] initWithIp:@"149.154.167.51" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                ]]];
+
+                                [mtContext setSeedAddressSetForDatacenterWithId:3 seedAddressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                    [[MTDatacenterAddress alloc] initWithIp:@"149.154.175.100" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                ]]];
+
+                                [mtContext setSeedAddressSetForDatacenterWithId:4 seedAddressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                    [[MTDatacenterAddress alloc] initWithIp:@"149.154.167.91" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                ]]];
+
+                                [mtContext setSeedAddressSetForDatacenterWithId:5 seedAddressSet:[[MTDatacenterAddressSet alloc] initWithAddressList:@[
+                                    [[MTDatacenterAddress alloc] initWithIp:@"149.154.171.5" port:443 preferForMedia:false restrictToTcp:false cdn:false preferForProxy:false secret:nil]
+                                ]]];
+                            }
+                        }];
+                        
+                        NSDictionary *currentAddressSetById = [keychain objectForKey:@"datacenterAddressSetById" group:@"persistent"];
+                        NSDictionary *currentAuthInfoById = [keychain objectForKey:@"datacenterAuthInfoById" group:@"persistent"];
+                        
+                        MTDatacenterAddressSet *currentAddressSet = currentAddressSetById[nDatacenterId];
+                        MTDatacenterAuthInfo *currentAuthInfo = currentAuthInfoById[nDatacenterId];
+                        if (currentAuthInfo.authKey == nil || ![currentAuthInfo.authKey isEqualToData:datacenterAuthInfo.authKey] || currentAddressSet == nil || (datacenterAddressSets[nDatacenterId] != nil && ![currentAddressSet isEqual:datacenterAddressSets[nDatacenterId]]))
+                        {
+                            [keychain dropGroup:@"persistent"];
+                            [keychain dropGroup:@"temp"];
+                        }
+                        
+                        mtContext.keychain = keychain;
+                        
+                        [mtContext performBatchUpdates:^
+                        {
+                            if ([mtContext authInfoForDatacenterWithId:[nDatacenterId integerValue]] == nil)
+                                [mtContext updateAuthInfoForDatacenterWithId:[nDatacenterId integerValue] authInfo:datacenterAuthInfo];
+                            
+                            for (NSNumber *addressSetKey in datacenterAddressSets)
+                            {
+                                [mtContext updateAddressSetForDatacenterWithId:[addressSetKey integerValue] addressSet:[datacenterAddressSets objectForKey:addressSetKey] forceUpdateSchemes:true];
+                            }
+                        }];
+                        
+                        MTSignal *discoverBackupAddressList = [[MTSignal alloc] initWithGenerator:^id<MTDisposable>(MTSubscriber *subscriber) {
+                            TGLegacyUser *user = [database userWithIdSync:clientUserId];
+                            NSString *phoneNumber = @"";
+                            if (user != nil) {
+                                phoneNumber = [TGLegacyDatabase cleanPhone:user.phoneNumber clip:false];
+                            }
+                            id<MTDisposable> disposable = [[MTBackupAddressSignals fetchBackupIps:isTestingEnvironment currentContext:mtContext additionalSource:nil
+                            phoneNumber:phoneNumber] startWithNext:nil error:^(__unused id error) {
+                                [subscriber putCompletion];
+                            } completed:^{
+                                [subscriber putCompletion];
+                            }];
+                            return [[MTBlockDisposable alloc] initWithBlock:^{
+                                [disposable dispose];
+                            }];
+                        }];
+                        [mtContext setDiscoverBackupAddressListSignal:discoverBackupAddressList];
+                        
+                        MTProto *mtProto = [[MTProto alloc] initWithContext:mtContext datacenterId:[nDatacenterId integerValue] usageCalculationInfo:nil];
+                        
+                        MTRequestMessageService *mtRequestService = [[MTRequestMessageService alloc] initWithContext:mtContext];
+                        [mtProto addMessageService:mtRequestService];
+                        
+                        [subscriber putNext:[[TGShareContext alloc] initWithContainerUrl:[self groupUrl] mtContext:mtContext mtProto:mtProto mtRequestService:mtRequestService clientUserId:clientUserId legacyDatabase:database]];
+                        [subscriber putCompletion];
+                    }
+                    else
+                        [subscriber putError:nil];
+                }
+            };
+            
+            NSDictionary *containerDict = TGShareDecodeDictionary(sharedAuthInfoData);
+            if (containerDict == nil || containerDict[@"data"] == nil)
+                [subscriber putError:nil];
+            else
+            {
+                if ([containerDict[@"protected"] boolValue])
+                {
+                    bool allowTouchId = [containerDict[@"touchId"] boolValue];
+                    NSData *iv = containerDict[@"iv"];
+                    if (![iv isKindOfClass:[NSData class]] || iv.length != 32)
+                        [subscriber putError:nil];
+                    else
+                    {
+                        [subscriber putNext:[[TGEncryptedShareContext alloc] initWithSimplePassword:[containerDict[@"simple"] boolValue] allowTouchId:allowTouchId verifyPassword:^bool(NSString *passwordCandidate)
+                        {
+                            NSData *passwordData = [passwordCandidate dataUsingEncoding:NSUTF8StringEncoding];
+                            NSData *salt = containerDict[@"salt"];
+                            
+                            NSMutableData *key = [[NSMutableData alloc] initWithBytesNoCopy:malloc(32) length:32 freeWhenDone:true];
+                            
+                            int rounds = containerDict[@"rounds"] == nil ? 1000 : [containerDict[@"rounds"] intValue];
+                            if (![salt isKindOfClass:[NSData class]] || salt.length != 32 || rounds < 1000 || rounds > 2000000 || ![containerDict[@"data"] isKindOfClass:[NSData class]] || [containerDict[@"data"] length] % 16 != 0)
+                                return false;
+                            int result = CCKeyDerivationPBKDF(kCCPBKDF2, passwordData.bytes, passwordData.length, salt.bytes, salt.length, kCCPRFHmacAlgSHA256, rounds, key.mutableBytes, 32);
+                            if (result != 0)
+                                return false;
+                            
+                            NSData *data = MTAesDecrypt(containerDict[@"data"], key, iv);
+                            if (data.length < 8)
+                                return false;
+                            int32_t length = 0;
+                            [data getBytes:&length length:4];
+                            if (length < 0 || length > data.length - 4)
+                                return false;
+                            
+                            NSData *plaintextData = [data subdataWithRange:NSMakeRange(4, length)];
+                            NSData *checksum = MTSha1(plaintextData);
+                            if (![checksum isEqualToData:containerDict[@"checksum"]])
+                                return false;
+                            
+                            proceedWithAuthInfo(TGShareDecodeDictionary(plaintextData));
+                            
+                            return true;
+                        }]];
+                    }
+                }
+                else
+                    proceedWithAuthInfo(TGShareDecodeDictionary(containerDict[@"data"]));
+            }
+        }
+        return nil;
+    }];
+}
+
+@end

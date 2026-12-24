@@ -1,0 +1,7 @@
+https://github.com/dlbeer/quirc
+Version: 1.2
+Commit: 542848dd6b9b0eaa9587bbf25b9bc67bd8a71fca
+Source comments are preserved in LICENSE where they contain copyright notices.
+identify.c is modified: capstone corners are refined by fitting the straight
+middle parts of the ring sides, so finder patterns with rounded corners decode.
+The rest of the C implementation is unchanged.

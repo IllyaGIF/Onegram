@@ -1,0 +1,12 @@
+third_party/brotli/common/brotli_platform.c
+third_party/brotli/common/constants.c
+third_party/brotli/common/context.c
+third_party/brotli/common/dictionary.c
+third_party/brotli/common/shared_dictionary.c
+third_party/brotli/common/transform.c
+third_party/brotli/dec/bit_reader.c
+third_party/brotli/dec/decode.c
+third_party/brotli/dec/huffman.c
+third_party/brotli/dec/prefix.c
+third_party/brotli/dec/state.c
+third_party/brotli/dec/static_init.c

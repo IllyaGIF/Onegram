@@ -1,0 +1,19 @@
+#ifndef OG_TL_TLRPCAUTH_EXPORTAUTHORIZATION_DECLARED
+#define OG_TL_TLRPCAUTH_EXPORTAUTHORIZATION_DECLARED
+
+#import <Foundation/Foundation.h>
+#import "TLObject.h"
+#import "TLMetaRpc.h"
+
+@class TLauth_ExportedAuthorization;
+
+@interface TLRPCauth_exportAuthorization : TLMetaRpc
+@property (assign, nonatomic) int32_t dc_id;
+- (Class)responseClass;
+- (int)impliedResponseSignature;
+@end
+
+@interface TLRPCauth_exportAuthorization$auth_exportAuthorization : TLRPCauth_exportAuthorization
+@end
+
+#endif

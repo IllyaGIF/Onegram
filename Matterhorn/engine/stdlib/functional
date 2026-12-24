@@ -1,0 +1,41 @@
+#pragma once
+
+#include <stddef.h>
+#include <type_traits>
+
+namespace std {
+
+template <typename T, bool = is_enum<T>::value> struct hash_enum {
+    size_t operator()(T value) const noexcept { return static_cast<size_t>(value); }
+};
+
+template <typename T> struct hash_enum<T, false> {
+};
+
+template <typename T> struct hash : hash_enum<T> { };
+
+template <typename T> struct hash<T*> {
+    size_t operator()(T* pointer) const noexcept { return reinterpret_cast<size_t>(pointer); }
+};
+
+#define MATTERHORN_STD_INTEGRAL_HASH(type) \
+    template <> struct hash<type> { \
+        size_t operator()(type value) const noexcept { return static_cast<size_t>(value); } \
+    };
+
+MATTERHORN_STD_INTEGRAL_HASH(bool)
+MATTERHORN_STD_INTEGRAL_HASH(char)
+MATTERHORN_STD_INTEGRAL_HASH(signed char)
+MATTERHORN_STD_INTEGRAL_HASH(unsigned char)
+MATTERHORN_STD_INTEGRAL_HASH(short)
+MATTERHORN_STD_INTEGRAL_HASH(unsigned short)
+MATTERHORN_STD_INTEGRAL_HASH(int)
+MATTERHORN_STD_INTEGRAL_HASH(unsigned int)
+MATTERHORN_STD_INTEGRAL_HASH(long)
+MATTERHORN_STD_INTEGRAL_HASH(unsigned long)
+MATTERHORN_STD_INTEGRAL_HASH(long long)
+MATTERHORN_STD_INTEGRAL_HASH(unsigned long long)
+
+#undef MATTERHORN_STD_INTEGRAL_HASH
+
+}

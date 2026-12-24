@@ -1,0 +1,14 @@
+#import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
+
+@class TGConversation;
+@class TGPresentation;
+
+@interface TGMaterialChatController : TGViewController
+
+@property (nonatomic, strong) TGPresentation *presentation;
+
++ (bool)canOpenConversationWithId:(int64_t)conversationId;
+
+- (instancetype)initWithConversationId:(int64_t)conversationId conversation:(TGConversation *)conversation;
+
+@end

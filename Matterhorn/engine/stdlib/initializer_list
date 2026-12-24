@@ -1,0 +1,36 @@
+#pragma once
+
+#include <stddef.h>
+
+namespace std {
+
+template <typename E> class initializer_list {
+public:
+    using value_type = E;
+    using reference = const E&;
+    using const_reference = const E&;
+    using size_type = size_t;
+    using iterator = const E*;
+    using const_iterator = const E*;
+
+    constexpr initializer_list() noexcept = default;
+
+    constexpr size_t size() const noexcept { return m_size; }
+    constexpr const E* begin() const noexcept { return m_begin; }
+    constexpr const E* end() const noexcept { return m_begin + m_size; }
+
+private:
+    constexpr initializer_list(const E* begin, size_t size) noexcept
+        : m_begin(begin)
+        , m_size(size)
+    {
+    }
+
+    const E* m_begin { nullptr };
+    size_t m_size { 0 };
+};
+
+template <typename E> constexpr const E* begin(initializer_list<E> list) noexcept { return list.begin(); }
+template <typename E> constexpr const E* end(initializer_list<E> list) noexcept { return list.end(); }
+
+}

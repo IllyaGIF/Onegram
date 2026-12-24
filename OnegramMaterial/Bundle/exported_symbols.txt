@@ -1,0 +1,2 @@
+_OBJC_CLASS_$_OGMaterialRuntime
+_OBJC_METACLASS_$_OGMaterialRuntime

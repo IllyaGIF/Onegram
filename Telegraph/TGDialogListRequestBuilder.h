@@ -1,0 +1,35 @@
+/*
+ * This is the source code of Telegram for iOS v. 1.1
+ * It is licensed under GNU GPL v. 2 or later.
+ * You should have received a copy of the license in this archive (see LICENSE).
+ *
+ * Copyright Peter Iakovlev, 2013.
+ */
+
+#import "../submodules/LegacyComponents/LegacyComponents/ASActor.h"
+
+#import "TL/TLMetaScheme.h"
+#import "../submodules/LegacyComponents/LegacyComponents/SGraphListNode.h"
+
+@class SSignal;
+
+@interface TGDialogListSynchronizationNode : SGraphListNode
+
+@property (nonatomic) int32_t folderId;
+@property (nonatomic) bool complete;
+@property (nonatomic, strong) NSSet *removedPeerIds;
+
+@end
+
+@interface TGDialogListRequestBuilder : ASActor
+
++ (NSString *)genericPath;
+
+- (void)dialogListRequestSuccess:(TLmessages_Dialogs *)dialogs;
+- (void)dialogListRequestUnchanged;
+- (void)dialogListRequestFailed;
+- (void)startDialogListSynchronizationWithLimit:(int)limit folderId:(int32_t)folderId;
+
++ (SSignal *)signalForCompleteMessages:(NSArray *)completeMessages channels:(NSDictionary *)channels;
+
+@end

@@ -1,0 +1,326 @@
+#import "TGMediaOriginInfo.h"
+
+#import "TGStringUtils.h"
+#import "TGDocumentMediaAttachment.h"
+
+static NSNumber *TGMediaOriginLongField(NSArray *fields, NSUInteger index)
+{
+    return @(index < fields.count ? [fields[index] longLongValue] : 0LL);
+}
+
+static NSNumber *TGMediaOriginIntField(NSArray *fields, NSUInteger index)
+{
+    return @(index < fields.count ? [fields[index] intValue] : 0);
+}
+
+@implementation TGMediaOriginInfo
+
+- (instancetype)initWithCoder:(NSCoder *)aDecoder
+{
+    self = [super init];
+    if (self != nil)
+    {
+        _type = [aDecoder decodeInt32ForKey:@"t"];
+        
+        _fileReference = [aDecoder decodeObjectForKey:@"r"];
+        _fileReferences = [aDecoder decodeObjectForKey:@"rs"];
+        
+        _cid = [aDecoder decodeObjectForKey:@"mc"];
+        _mid = [aDecoder decodeObjectForKey:@"mi"];
+        
+        _stickerPackId = [aDecoder decodeObjectForKey:@"si"];
+        _stickerPackAccessHash = [aDecoder decodeObjectForKey:@"sa"];
+        
+        _profilePhotoUserId = [aDecoder decodeObjectForKey:@"pi"];
+        _profilePhotoOffset = [aDecoder decodeObjectForKey:@"po"];
+        
+        _webpageUrl = [aDecoder decodeObjectForKey:@"wu"];
+        
+        _wallpaperId = [aDecoder decodeObjectForKey:@"wi"];
+    }
+    return self;
+}
+
+- (void)encodeWithCoder:(NSCoder *)aCoder
+{
+    [aCoder encodeInt32:_type forKey:@"t"];
+    [aCoder encodeObject:_fileReference forKey:@"r"];
+    [aCoder encodeObject:_fileReferences forKey:@"rs"];
+    
+    [aCoder encodeObject:_cid forKey:@"mc"];
+    [aCoder encodeObject:_mid forKey:@"mi"];
+    
+    [aCoder encodeObject:_stickerPackId forKey:@"si"];
+    [aCoder encodeObject:_stickerPackAccessHash forKey:@"sa"];
+    
+    [aCoder encodeObject:_profilePhotoUserId forKey:@"pi"];
+    [aCoder encodeObject:_profilePhotoOffset forKey:@"po"];
+    
+    [aCoder encodeObject:_webpageUrl forKey:@"wu"];
+    
+    [aCoder encodeObject:_wallpaperId forKey:@"wi"];
+}
+
+- (NSData *)fileReferenceForVolumeId:(int64_t)volumeId localId:(int32_t)localId
+{
+    return _fileReferences[[NSString stringWithFormat:@"%lld_%d", volumeId, localId]];
+}
+
+- (NSData *)fileReferenceForDocumentId:(int64_t)documentId accessHash:(int64_t)accessHash
+{
+    return _fileReferences[[NSString stringWithFormat:@"%lld_%lld", documentId, accessHash]];
+}
+
++ (instancetype)mediaOriginInfoWithStringRepresentation:(NSString *)string
+{
+    if (string.length == 0)
+        return nil;
+    
+    NSArray *components = [string componentsSeparatedByString:@";"];
+    
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    
+    NSArray *keyComponents = [components[0] componentsSeparatedByString:@"|"];
+    info->_type = (TGMediaOriginType)[TGMediaOriginIntField(keyComponents, 0) intValue];
+    switch (info->_type)
+    {
+        case TGMediaOriginTypeUndefined:
+        case TGMediaOriginTypeRecentSticker:
+        case TGMediaOriginTypeRecentGif:
+        case TGMediaOriginTypeFavoriteSticker:
+        case TGMediaOriginTypeRecentMask:
+            break;
+            
+        case TGMediaOriginTypeMessage:
+            info->_cid = TGMediaOriginLongField(keyComponents, 1);
+            info->_mid = TGMediaOriginIntField(keyComponents, 2);
+            break;
+            
+        case TGMediaOriginTypeSticker:
+            info->_stickerPackId = TGMediaOriginLongField(keyComponents, 1);
+            info->_stickerPackAccessHash = TGMediaOriginLongField(keyComponents, 2);
+            break;
+            
+        case TGMediaOriginTypeProfilePhoto:
+            info->_profilePhotoUserId = TGMediaOriginLongField(keyComponents, 1);
+            info->_profilePhotoOffset = TGMediaOriginIntField(keyComponents, 2);
+            break;
+            
+        case TGMediaOriginTypeChatPhoto:
+            info->_chatPhotoPeerId = TGMediaOriginLongField(keyComponents, 1);
+            break;
+            
+        case TGMediaOriginTypeWebpage:
+        {
+            NSString *url = (__bridge_transfer NSString *)CFURLCreateStringByReplacingPercentEscapesUsingEncoding(NULL, (__bridge CFStringRef)keyComponents[1], CFSTR(""), kCFStringEncodingUTF8);
+            info->_webpageUrl = url;
+        }
+            break;
+        
+        case TGMediaOriginTypeWallpaper:
+            info->_wallpaperId = TGMediaOriginLongField(keyComponents, 1);
+            break;
+            
+        default:
+            return nil;
+    }
+    if (components.count > 1 && [components[1] length] > 0)
+        info->_fileReference = [NSData dataWithHexString:components[1]];
+
+    NSMutableDictionary *fileReferences = [[NSMutableDictionary alloc] init];
+    if (components.count > 2 && [components[2] length] > 0)
+    {
+        for (NSString *entry in [components[2] componentsSeparatedByString:@","])
+        {
+            NSArray *keyAndReference = [entry componentsSeparatedByString:@":"];
+            if (keyAndReference.count != 2)
+                continue;
+            NSData *reference = [NSData dataWithHexString:keyAndReference[1]];
+            fileReferences[keyAndReference[0]] = reference;
+        }
+    }
+    info->_fileReferences = fileReferences;
+    
+    return info;
+}
+
+- (NSString *)stringRepresentation
+{
+    NSString *fileReference = @"";
+    if (self.fileReference.length > 0)
+        fileReference = [self.fileReference stringByEncodingInHex];
+    NSMutableString *fileReferences = [[NSMutableString alloc] init];
+    if (self.fileReferences.count > 0)
+    {
+        [self.fileReferences enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSData *value, __unused BOOL *stop)
+        {
+            if (fileReferences.length > 0)
+                [fileReferences appendString:@","];
+            [fileReferences appendFormat:@"%@:%@", key, [value stringByEncodingInHex]];
+        }];
+    }
+    return [NSString stringWithFormat:@"%@;%@;%@", [self key], fileReference, fileReferences];
+}
+
+- (NSString *)key
+{
+    switch (_type)
+    {
+        case TGMediaOriginTypeUndefined:
+            return @"0";
+            
+        case TGMediaOriginTypeMessage:
+            return [NSString stringWithFormat:@"%d|%@|%@", _type, _cid, _mid];
+            
+        case TGMediaOriginTypeSticker:
+            return [NSString stringWithFormat:@"%d|%@|%@", _type, _stickerPackId, _stickerPackAccessHash];
+            
+        case TGMediaOriginTypeRecentSticker:
+        case TGMediaOriginTypeFavoriteSticker:
+        case TGMediaOriginTypeRecentGif:
+        case TGMediaOriginTypeRecentMask:
+            return [NSString stringWithFormat:@"%d", _type];
+            
+        case TGMediaOriginTypeProfilePhoto:
+            return [NSString stringWithFormat:@"%d|%@|%@", _type, _profilePhotoUserId, _profilePhotoOffset];
+            
+        case TGMediaOriginTypeChatPhoto:
+            return [NSString stringWithFormat:@"%d|%@", _type, _chatPhotoPeerId];
+            
+        case TGMediaOriginTypeWebpage:
+        {
+            NSString *url = [TGStringUtils stringByEscapingForURL:_webpageUrl];
+            return [NSString stringWithFormat:@"%d|%@", _type, url];
+        }
+            
+        case TGMediaOriginTypeWallpaper:
+            return [NSString stringWithFormat:@"%d|%@", _type, _wallpaperId];
+            
+        default:
+            return nil;
+    }
+}
+
++ (instancetype)mediaOriginInfoWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeUndefined;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    return info;
+}
+
++ (instancetype)mediaOriginInfoWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences cid:(int64_t)cid mid:(int32_t)mid
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeMessage;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    info->_cid = @(cid);
+    info->_mid = @(mid);
+    return info;
+}
+
++ (instancetype)mediaOriginInfoWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences stickerPackId:(int64_t)packId accessHash:(int64_t)accessHash
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeSticker;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    info->_stickerPackId = @(packId);
+    info->_stickerPackAccessHash = @(accessHash);
+    return info;
+}
+
++ (instancetype)mediaOriginInfoForRecentStickerWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeRecentSticker;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    return info;
+}
+
++ (instancetype)mediaOriginInfoForRecentMaskWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeRecentMask;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    return info;
+}
+
++ (instancetype)mediaOriginInfoForFavoriteStickerWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeFavoriteSticker;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    return info;
+}
+
++ (instancetype)mediaOriginInfoForRecentGifWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeRecentGif;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    return info;
+}
+
++ (instancetype)mediaOriginInfoWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences userId:(int64_t)userId offset:(int32_t)offset
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeProfilePhoto;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    info->_profilePhotoUserId = @(userId);
+    info->_profilePhotoOffset = @(offset);
+    return info;
+}
+
++ (instancetype)mediaOriginInfoWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences url:(NSString *)url
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeWebpage;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    info->_webpageUrl = url;
+    return info;
+}
+
++ (instancetype)mediaOriginInfoWithFileReference:(NSData *)fileReference fileReferences:(NSDictionary *)fileReferences peerId:(int64_t)peerId
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeChatPhoto;
+    info->_fileReference = fileReference;
+    info->_fileReferences = fileReferences;
+    info->_chatPhotoPeerId = @(peerId);
+    return info;
+}
+
++ (instancetype)mediaOriginInfoWithFileReferences:(NSDictionary *)fileReferences wallpaperId:(int32_t)wallpaperId
+{
+    TGMediaOriginInfo *info = [[TGMediaOriginInfo alloc] init];
+    info->_type = TGMediaOriginTypeWallpaper;
+    info->_fileReferences = fileReferences;
+    info->_wallpaperId = @(wallpaperId);
+    return info;
+}
+
+
++ (instancetype)mediaOriginInfoForDocumentAttachment:(TGDocumentMediaAttachment *)document
+{
+    if ([document.stickerPackReference isKindOfClass:[TGStickerPackIdReference class]])
+    {
+        TGStickerPackIdReference *reference = (TGStickerPackIdReference *)document.stickerPackReference;
+        return [TGMediaOriginInfo mediaOriginInfoWithFileReference:nil fileReferences:nil stickerPackId:reference.packId accessHash:reference.packAccessHash];
+    }
+    else if (document.isAnimated)
+    {
+        
+    }
+    return nil;
+}
+
+@end

@@ -1,0 +1,23 @@
+#import "../submodules/LegacyComponents/LegacyComponents/TGModernConversationAssociatedInputPanel.h"
+
+@class TGViewController;
+@class TGBotContextResults;
+@class TGBotContextResult;
+@class TGWebPageMediaAttachment;
+@class TGBotContextResultAttachment;
+@class TGExternalGifSearchResult;
+@class TGExternalImageSearchResult;
+
+FOUNDATION_EXPORT CGSize TGContextResultItemSize(CGSize contentSize, CGSize containerSize, UIEdgeInsets sectionInsets);
+
+@interface TGModernConversationMediaContextResultsAssociatedPanel : TGModernConversationAssociatedInputPanel
+
+@property (nonatomic) int64_t botId;
+
+@property (nonatomic, weak) TGViewController *controller;
+@property (nonatomic, copy) void (^resultSelected)(TGBotContextResults *results, TGBotContextResult *result);
+@property (nonatomic, copy) void (^activateSwitchPm)(NSString *startParam);
+
+- (void)setResults:(TGBotContextResults *)results reload:(bool)reload;
+
+@end
