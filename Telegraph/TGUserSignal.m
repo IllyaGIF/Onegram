@@ -260,11 +260,13 @@ static SSignal *TGIOS6ProfileSavedMusicSignal(TGUser *user)
                     TGBusinessInfo *businessInfo = [TGBusinessInfo businessInfoWithWorkHoursDesc:result.business_work_hours locationDesc:result.business_location introDesc:result.business_intro];
                     TGBotVerification *botVerification = [TGBotVerification botVerificationWithDesc:result.bot_verification];
                     [TGDatabaseInstance() updateCachedUserData:user.uid block:^TGCachedUserData *(TGCachedUserData *data) {
+                        TGCachedUserData *updatedData = nil;
                         if (data == nil) {
-                            return [[[[TGCachedUserData alloc] initWithAbout:result.about groupsInCommonCount:result.common_chats_count groupsInCommon:nil supportsCalls:result.flags & (1 << 4) callsPrivate:result.flags & (1 << 5)] updateBusinessInfo:businessInfo] updateBotVerification:botVerification];
+                            updatedData = [[[[TGCachedUserData alloc] initWithAbout:result.about groupsInCommonCount:result.common_chats_count groupsInCommon:nil supportsCalls:result.flags & (1 << 4) callsPrivate:result.flags & (1 << 5)] updateBusinessInfo:businessInfo] updateBotVerification:botVerification];
                         } else {
-                            return [[[[[[data updateAbout:result.about] updateGroupsInCommonCount:result.common_chats_count] updateSupportsCalls:result.flags & (1 << 4)] updateCallsPrivate:result.flags & (1 << 5)] updateBusinessInfo:businessInfo] updateBotVerification:botVerification];
+                            updatedData = [[[[[[data updateAbout:result.about] updateGroupsInCommonCount:result.common_chats_count] updateSupportsCalls:result.flags & (1 << 4)] updateCallsPrivate:result.flags & (1 << 5)] updateBusinessInfo:businessInfo] updateBotVerification:botVerification];
                         }
+                        return [result updateContactFieldsInCachedData:updatedData];
                     }];
 
                     if (result.saved_music != nil)

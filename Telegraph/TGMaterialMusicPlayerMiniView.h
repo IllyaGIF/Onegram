@@ -19,6 +19,7 @@
 + (bool)handlesStatus:(TGMusicPlayerStatus *)status;
 
 - (instancetype)initWithPresentation:(TGPresentation *)presentation;
+- (instancetype)initPreviewWithPresentation:(TGPresentation *)presentation;
 
 - (void)setPresentation:(TGPresentation *)presentation;
 - (void)setStatus:(TGMusicPlayerStatus *)status;

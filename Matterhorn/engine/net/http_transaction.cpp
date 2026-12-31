@@ -56,8 +56,10 @@ StringView methodName(HttpMethod method)
         return "PATCH";
     case HttpMethod::Options:
         return "OPTIONS";
+    case HttpMethod::Other:
+        break;
     }
-    return "GET";
+    return StringView();
 }
 
 bool isSafeMethod(HttpMethod method)
@@ -151,31 +153,38 @@ HttpTransaction::~HttpTransaction()
     releaseReadBuffer();
 }
 
+bool HttpTransaction::overridesHeader(StringView name) const
+{
+    return m_extraHeaders && m_extraHeaders->contains(name);
+}
+
 void HttpTransaction::buildHttp1Request()
 {
     m_request.clear();
-    appendText(m_request, methodName(m_method));
+    appendText(m_request, StringView(m_method.data(), m_method.size()));
     m_request.push(' ');
     appendText(m_request, StringView(m_target.data(), m_target.size()));
     appendText(m_request, " HTTP/1.1\r\nHost: ");
     appendText(m_request, StringView(m_authority.data(), m_authority.size()));
     appendText(m_request, "\r\nUser-Agent: ");
-    appendText(m_request, m_context.userAgent);
-    appendText(m_request, "\r\nAccept: ");
-    appendText(m_request, m_accept);
+    appendText(m_request, m_userAgent);
+    if (!overridesHeader("accept")) {
+        appendText(m_request, "\r\nAccept: ");
+        appendText(m_request, m_accept);
+    }
     appendText(m_request, "\r\n");
     if (m_hasBody) {
         char length[32];
         int written = snprintf(length, sizeof(length), "Content-Length: %llu\r\n", static_cast<unsigned long long>(m_bodyLength));
         m_request.append(length, static_cast<usize>(written));
     }
-    if (!m_context.acceptLanguage.isEmpty()) {
+    if (!m_context.acceptLanguage.isEmpty() && !overridesHeader("accept-language")) {
         appendText(m_request, "Accept-Language: ");
         appendText(m_request, m_context.acceptLanguage);
         appendText(m_request, "\r\n");
     }
     appendText(m_request, "Accept-Encoding: ");
-    appendText(m_request, acceptEncodingHeader(m_secure, m_allowBrotli));
+    appendText(m_request, overridesHeader("range") ? StringView("identity") : acceptEncodingHeader(m_secure, m_allowBrotli));
     appendText(m_request, "\r\nConnection: keep-alive\r\n");
     if (m_extraHeaders) {
         for (usize index = 0; index < m_extraHeaders->size(); ++index) {
@@ -231,11 +240,15 @@ bool HttpTransaction::start(const Url& url, HttpMethod method, const HttpRequest
     appendText(m_target, target.isEmpty() ? StringView("/") : target);
 
     m_requestStart = 0;
-    m_method = method;
+    m_method.clear();
+    appendText(m_method, method == HttpMethod::Other ? options.methodName : methodName(method));
     m_head = method == HttpMethod::Head;
     m_allowBrotli = options.allowBrotli;
+    m_urgency = options.urgency;
+    m_connectOnly = options.connectOnly;
     m_extraHeaders = options.headers;
     m_accept = options.accept.isEmpty() ? defaultAcceptHeader() : options.accept;
+    m_userAgent = options.userAgent.isEmpty() ? m_context.userAgent : options.userAgent;
     m_body = options.body;
     m_bodyLength = options.body ? options.bodyLength : 0;
     m_hasBody = options.hasBody || m_bodyLength || methodExpectsBody(method);
@@ -292,7 +305,7 @@ void HttpTransaction::acquire()
         platform::trace::requestStage(m_traceRequest, "pool.wait_pending");
         platform::trace::event("pool.wait", m_traceNavigation, "req=%u live=%u idle=%u h2_sessions=%u waiting=%u", m_traceRequest, static_cast<unsigned>(m_context.pool.liveCount()), static_cast<unsigned>(m_context.pool.idleCount()), static_cast<unsigned>(m_context.pool.sessionCount()), static_cast<unsigned>(m_context.pool.waitingCount()));
         m_phase = Phase::WaitingForSlot;
-        m_context.pool.wait(key(), this);
+        m_context.pool.wait(key(), this, m_urgency);
         return;
     }
     if (!openFreshConnection())
@@ -301,6 +314,10 @@ void HttpTransaction::acquire()
 
 bool HttpTransaction::openFreshConnection()
 {
+    if (m_connectOnly && (m_context.pool.liveCount(key()) || m_context.pool.liveCount() >= ConnectionPool::kMaximumLive / 2)) {
+        finish(NetError::None);
+        return true;
+    }
     m_connection = m_context.pool.createConnection(key());
     if (!m_connection) {
         platform::trace::requestStage(m_traceRequest, "pool.wait_slot");
@@ -308,7 +325,7 @@ bool HttpTransaction::openFreshConnection()
         m_phase = Phase::WaitingForSlot;
         m_context.loop.cancel(m_timer);
         m_timer = TimerId();
-        m_context.pool.wait(key(), this);
+        m_context.pool.wait(key(), this, m_urgency);
         return true;
     }
     m_reused = false;
@@ -550,6 +567,10 @@ void HttpTransaction::attachSession(HttpConnection* session, bool reused)
     m_session = session;
     m_reused = reused;
     m_protocol = HttpProtocol::Http2;
+    if (m_connectOnly) {
+        finish(NetError::None);
+        return;
+    }
     noteTls(session);
     m_phase = Phase::Streaming;
     touch();
@@ -577,20 +598,24 @@ bool HttpTransaction::submitStream()
     }
     Http2Header fields[kMaximumHttp2Fields];
     usize count = 0;
-    fields[count++] = Http2Header { ":method", methodName(m_method) };
+    fields[count++] = Http2Header { ":method", StringView(m_method.data(), m_method.size()) };
     fields[count++] = Http2Header { ":scheme", m_secure ? StringView("https") : StringView("http") };
     fields[count++] = Http2Header { ":authority", StringView(m_authority.data(), m_authority.size()) };
     fields[count++] = Http2Header { ":path", StringView(m_target.data(), m_target.size()) };
-    fields[count++] = Http2Header { "user-agent", m_context.userAgent };
-    fields[count++] = Http2Header { "accept", m_accept };
+    fields[count++] = Http2Header { "user-agent", m_userAgent };
+    if (!overridesHeader("accept"))
+        fields[count++] = Http2Header { "accept", m_accept };
     char contentLength[24];
     if (m_hasBody) {
         int written = snprintf(contentLength, sizeof(contentLength), "%llu", static_cast<unsigned long long>(m_bodyLength));
         fields[count++] = Http2Header { "content-length", StringView(contentLength, static_cast<usize>(written)) };
     }
-    if (!m_context.acceptLanguage.isEmpty())
+    if (!m_context.acceptLanguage.isEmpty() && !overridesHeader("accept-language"))
         fields[count++] = Http2Header { "accept-language", m_context.acceptLanguage };
-    fields[count++] = Http2Header { "accept-encoding", acceptEncodingHeader(m_secure, m_allowBrotli) };
+    fields[count++] = Http2Header { "accept-encoding", overridesHeader("range") ? StringView("identity") : acceptEncodingHeader(m_secure, m_allowBrotli) };
+    const char urgency[] = { 'u', '=', static_cast<char>('0' + m_urgency) };
+    if (m_urgency != kDefaultUrgency && !overridesHeader("priority"))
+        fields[count++] = Http2Header { "priority", StringView(urgency, sizeof(urgency)) };
     usize nameOffset = 0;
     if (extraCount) {
         for (usize index = 0; index < m_extraHeaders->size(); ++index) {
@@ -652,6 +677,17 @@ void HttpTransaction::onStreamData(const u8* data, usize length)
     m_delegate.onResponseData(data, length);
 }
 
+void HttpTransaction::onStreamBodySent(usize length)
+{
+    reportBodySent(m_bodySent + length);
+}
+
+void HttpTransaction::reportBodySent(usize total)
+{
+    m_bodySent = total;
+    m_delegate.onBodySent(total);
+}
+
 void HttpTransaction::onStreamClosed(StreamEnd end)
 {
     m_streamId = 0;
@@ -683,6 +719,11 @@ void HttpTransaction::onStreamClosed(StreamEnd end)
 
 void HttpTransaction::beginSending()
 {
+    if (m_connectOnly) {
+        m_reusableOnComplete = true;
+        finish(NetError::None);
+        return;
+    }
     platform::trace::event("http.connection", m_traceNavigation, "req=%u protocol=http1 reused=%u", m_traceRequest, m_reused ? 1u : 0u);
     platform::trace::requestStage(m_traceRequest, "http.send");
     buildHttp1Request();
@@ -723,7 +764,7 @@ void HttpTransaction::continueSending()
             if (head)
                 m_requestSent += result.bytes;
             else
-                m_bodySent += result.bytes;
+                reportBodySent(m_bodySent + result.bytes);
             touch();
             continue;
         }
@@ -773,6 +814,9 @@ void HttpTransaction::continueReceiving()
                 return;
             }
             if (parsed == Http1ResponseParser::Result::Failed) {
+                const StringView method(m_method.data(), m_method.size());
+                if (m_reused && !m_parser.hasStatus() && (method == "GET" || method == "HEAD") && retry())
+                    return;
                 finish(NetError::ProtocolError);
                 return;
             }
@@ -785,7 +829,7 @@ void HttpTransaction::continueReceiving()
         if (m_reused && !m_receivedAny && retry())
             return;
         if (result.status == platform::IoStatus::Closed) {
-            Http1ResponseParser::Result parsed = m_parser.finishAtEof();
+            Http1ResponseParser::Result parsed = m_parser.finishAtEof(!m_secure);
             finish(parsed == Http1ResponseParser::Result::Complete ? NetError::None : NetError::ConnectionClosed);
             return;
         }

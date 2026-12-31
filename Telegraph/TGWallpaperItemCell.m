@@ -10,6 +10,7 @@
 #import "TGCloudThemeWallpaper.h"
 
 static const CGFloat TGWallpaperItemMinimumContrast = 0.1f;
+static const CGFloat TGWallpaperItemMaterialCornerRadius = 16.0f;
 
 static CGFloat TGWallpaperItemLuminance(uint32_t rgb)
 {
@@ -44,6 +45,9 @@ static CGFloat TGWallpaperItemLuminance(uint32_t rgb)
 - (void)setWallpaperInfo:(TGWallpaperInfo *)wallpaperInfo
 {
     _wallpaperInfo = wallpaperInfo;
+    CGFloat cornerRadius = [TGPresentation materialStyle] ? TGWallpaperItemMaterialCornerRadius : 0.0f;
+    self.layer.cornerRadius = cornerRadius;
+    _imageView.layer.cornerRadius = cornerRadius;
     UIImage *thumbnailImage = [wallpaperInfo thumbnailImage];
     if (thumbnailImage != nil)
         [_imageView loadImage:thumbnailImage];

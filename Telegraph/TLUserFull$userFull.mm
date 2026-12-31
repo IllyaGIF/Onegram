@@ -1,6 +1,8 @@
 #import "TLUserFull$userFull.h"
 
 #import "TLMetaClassStore.h"
+#import "TGCachedUserData.h"
+#import "TGTLDynamic.h"
 
 
 @implementation TLUserFull$userFull
@@ -8,6 +10,13 @@
 - (void)TLserialize:(NSOutputStream *)__unused os
 {
     TGLog(@"***** TLUserFull$userFull serialization not supported");
+}
+
+- (TGCachedUserData *)updateContactFieldsInCachedData:(TGCachedUserData *)data
+{
+    NSString *contactNote = [self.note isKindOfClass:[TGTLDynamicObject class]] ? [(TGTLDynamicObject *)self.note stringField:@"text"] : nil;
+    data = [data updateCopyProtectedBySelf:(self.flags2 & (1 << 23)) != 0 byPeer:(self.flags2 & (1 << 24)) != 0];
+    return [[data updateContactNote:contactNote] updateHasPersonalPhoto:self.personal_photo != nil];
 }
 
 - (bool)blocked {

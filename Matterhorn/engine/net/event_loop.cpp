@@ -13,6 +13,7 @@ namespace {
 
 constexpr u32 kWaitForever = 0xffffffffu;
 constexpr u64 kMaximumIOBudgetMicroseconds = 100000;
+constexpr u64 kMaximumRefreshMeasurement = 5000000;
 
 short pollEventsFor(Interest interest)
 {
@@ -156,9 +157,76 @@ TimerId EventLoop::schedule(u32 delayMilliseconds, Task task, void* context)
     return enqueueTimer(m_timerHeap, platform::monotonicMilliseconds() + delayMilliseconds, task, context);
 }
 
+TimerId EventLoop::scheduleAt(u64 deadline, Task task, void* context)
+{
+    return enqueueTimer(m_timerHeap, deadline, task, context);
+}
+
 TimerId EventLoop::scheduleFrame(u64 deadline, Task task, void* context)
 {
     return enqueueTimer(m_frameHeap, deadline, task, context);
+}
+
+u64 EventLoop::refreshTime()
+{
+    platform::MutexLocker locker(m_refreshMutex);
+    const u64 now = platform::monotonicMicroseconds();
+    if (now >= m_refreshOrigin) {
+        const u64 refresh = now - (now - m_refreshOrigin) % m_refreshPeriod;
+        if (refresh > m_refreshTime)
+            m_refreshTime = refresh;
+    }
+    return m_refreshTime;
+}
+
+u64 EventLoop::nextRefresh(u32 delayMilliseconds)
+{
+    Task wanted = nullptr;
+    void* context = nullptr;
+    u64 refresh;
+    {
+        platform::MutexLocker locker(m_refreshMutex);
+        u64 after = platform::monotonicMicroseconds() + static_cast<u64>(delayMilliseconds) * 1000;
+        if (after < m_refreshTime + m_refreshPeriod / 2)
+            after = m_refreshTime + m_refreshPeriod / 2;
+        refresh = after < m_refreshOrigin ? m_refreshOrigin : after - (after - m_refreshOrigin) % m_refreshPeriod + m_refreshPeriod;
+        m_refreshRequested = true;
+        if (m_refreshWanted && !m_refreshTracked) {
+            m_refreshTracked = true;
+            wanted = m_refreshWanted;
+            context = m_refreshContext;
+        }
+    }
+    if (wanted)
+        wanted(context);
+    return (refresh + 999) / 1000;
+}
+
+void EventLoop::setRefreshSource(Task wanted, void* context)
+{
+    platform::MutexLocker locker(m_refreshMutex);
+    m_refreshWanted = wanted;
+    m_refreshContext = context;
+    m_refreshTracked = false;
+}
+
+bool EventLoop::synchronizeRefresh(u64 refreshMicroseconds, u32 periodMicroseconds)
+{
+    MH_CHECK(periodMicroseconds);
+    platform::MutexLocker locker(m_refreshMutex);
+    u32 period = periodMicroseconds;
+    const u64 elapsed = refreshMicroseconds > m_refreshOrigin ? refreshMicroseconds - m_refreshOrigin : 0;
+    const u64 count = (elapsed + period / 2) / period;
+    if (count && elapsed <= kMaximumRefreshMeasurement) {
+        const u32 measured = static_cast<u32>((elapsed + count / 2) / count);
+        if (measured >= period - period / 50 && measured <= period + period / 50)
+            period = measured;
+    }
+    m_refreshPeriod = period;
+    m_refreshOrigin = refreshMicroseconds;
+    m_refreshTracked = m_refreshRequested;
+    m_refreshRequested = false;
+    return m_refreshTracked;
 }
 
 void EventLoop::cancel(TimerId timer)

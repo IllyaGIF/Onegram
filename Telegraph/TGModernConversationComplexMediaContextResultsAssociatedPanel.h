@@ -11,6 +11,7 @@
 @interface TGModernConversationComplexMediaContextResultsAssociatedPanel : TGModernConversationAssociatedInputPanel
 
 @property (nonatomic) int64_t botId;
+@property (nonatomic) int64_t peerId;
 
 @property (nonatomic, weak) TGViewController *controller;
 @property (nonatomic, copy) void (^resultSelected)(TGBotContextResults *results, TGBotContextResult *result);

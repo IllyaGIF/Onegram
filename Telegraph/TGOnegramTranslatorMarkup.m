@@ -86,6 +86,10 @@ static NSString *TGOnegramMarkupTagForEntity(TGMessageEntity *entity)
         return @"a";
     if ([entity isKindOfClass:[TGMessageEntityCustomEmoji class]])
         return @"tg-emoji";
+    if ([entity isKindOfClass:[TGMessageEntityBlockquote class]])
+        return @"blockquote";
+    if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]])
+        return @"tg-time";
     return nil;
 }
 
@@ -192,6 +196,8 @@ static TGMessageEntity *TGOnegramMarkupEntityWithRange(TGMessageEntity *entity, 
         return [(TGMessageEntityTextUrl *)blank initWithRange:range url:[(TGMessageEntityTextUrl *)entity url]];
     if ([kind isSubclassOfClass:[TGMessageEntityPre class]])
         return [(TGMessageEntityPre *)blank initWithRange:range language:[(TGMessageEntityPre *)entity language]];
+    if ([kind isSubclassOfClass:[TGMessageEntityFormattedDate class]])
+        return [(TGMessageEntityFormattedDate *)blank initWithRange:range date:[(TGMessageEntityFormattedDate *)entity date] formatFlags:[(TGMessageEntityFormattedDate *)entity formatFlags]];
     return [(TGMessageEntity *)blank initWithRange:range];
 }
 
@@ -241,6 +247,8 @@ static TGMessageEntity *TGOnegramMarkupEntityWithRange(TGMessageEntity *entity, 
         return [[NSString alloc] initWithFormat:@"<span class=\"notranslate\" translate=\"no\" data-og=\"%@\">", keptKind];
     if ([entity isKindOfClass:[TGMessageEntityCustomEmoji class]])
         return [[NSString alloc] initWithFormat:@"<tg-emoji class=\"notranslate\" translate=\"no\" emoji-id=\"%lld\">", (long long)((TGMessageEntityCustomEmoji *)entity).documentId];
+    if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]])
+        return [[NSString alloc] initWithFormat:@"<tg-time unix=\"%d\" format=\"%d\">", ((TGMessageEntityFormattedDate *)entity).date, ((TGMessageEntityFormattedDate *)entity).formatFlags];
     if ([entity isKindOfClass:[TGMessageEntityPre class]] && ((TGMessageEntityPre *)entity).language.length != 0)
         return [[NSString alloc] initWithFormat:@"<pre class=\"notranslate\" translate=\"no\" lang=\"%@\">", TGOnegramMarkupEscape(((TGMessageEntityPre *)entity).language)];
     if ([entity isKindOfClass:[TGMessageEntityCode class]] || [entity isKindOfClass:[TGMessageEntityPre class]])
@@ -358,6 +366,10 @@ static TGMessageEntity *TGOnegramMarkupEntityWithRange(TGMessageEntity *entity, 
     }
     if ([name isEqualToString:@"span"])
         return TGOnegramMarkupKeptEntity([self attribute:@"data-og" inTag:tag], range);
+    if ([name isEqualToString:@"blockquote"])
+        return [[TGMessageEntityBlockquote alloc] initWithRange:range];
+    if ([name isEqualToString:@"tg-time"])
+        return [[TGMessageEntityFormattedDate alloc] initWithRange:range date:[[self attribute:@"unix" inTag:tag] intValue] formatFlags:[[self attribute:@"format" inTag:tag] intValue]];
     if ([name isEqualToString:@"tg-emoji"])
     {
         int64_t documentId = [[self attribute:@"emoji-id" inTag:tag] longLongValue];

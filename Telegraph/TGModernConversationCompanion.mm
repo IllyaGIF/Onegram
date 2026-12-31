@@ -5,6 +5,7 @@
 #import "TGMessageContextMenu.h"
 #import "../OnegramPlatform/OGPlatformMedia.h"
 #import "TGModernConversationCompanion.h"
+#import "TGMessageRangeDeletion.h"
 #import "../OnegramRuntime/OGRuntime.h"
 #import "../OnegramRuntime/OGStartupDiagnostics.h"
 
@@ -67,6 +68,9 @@
 #import <libkern/OSAtomic.h>
 
 #import "TGCustomAlertView.h"
+#import "TGStoryMediaAttachment.h"
+#import "TGStoryMessages.h"
+#import "TGStoryViewerController.h"
 #import "TGCustomActionSheet.h"
 #import "TGOpenInMenu.h"
 
@@ -89,6 +93,8 @@
 #import "TGStarGiftSheetView.h"
 #import "TGStarGiftUpgradeController.h"
 #import "TGStarGiftsSignals.h"
+#import "TGFormattedDate.h"
+#import "TGFormattedDateMenu.h"
 #import "TGPluginHost.h"
 #import "../OnegramRuntime/OGPluginAvailability.h"
 #if OG_PLUGINS_AVAILABLE
@@ -217,6 +223,7 @@ static const char *const TGConversationClassNames[] =
     "TGMessageEffectContentProperty",
     "TGMessageEffects",
     "TGMessageEntityEmail",
+    "TGMessageEntityFormattedDate",
     "TGMessageEntityMentionName",
     "TGMessageEntityPre",
     "TGMessageEntitySpoiler",
@@ -227,6 +234,7 @@ static const char *const TGConversationClassNames[] =
     "TGMessageImageViewOverlayLayer",
     "TGMessageImageViewOverlayView",
     "TGMessageIndex",
+    "TGMessageMediaSpoilerContentProperty",
     "TGMessageModernConversationItem",
     "TGMessageReactionsModel",
     "TGMessageSavedPeerContentProperty",
@@ -370,6 +378,13 @@ static int64_t OGConversationOptionPeerId(id options)
 static int64_t OGConversationOptionGroupedId(id options)
 {
     return [options[@"groupedId"] longLongValue];
+}
+
+static bool OGMessageInvolvesPeer(TGMessage *message, int64_t peerId)
+{
+    if (peerId == 0)
+        return true;
+    return message.cid == peerId || message.toUid == peerId || message.fromUid == peerId;
 }
 
 static TGMessage *OGConversationFindVisibleMessage(NSArray *items, int32_t mid, int64_t peerId, bool matchPeer)
@@ -1391,6 +1406,14 @@ static void TGUnsupportedMessageRequestFailed(int64_t peerId, int32_t messageId)
     
 }
 
+- (void)controllerWantsToSendRichMessage:(TGRichMessage *)__unused richMessage asReplyToMessageId:(int32_t)__unused replyMessageId
+{
+}
+
+- (void)controllerWantsToSendStructuredMedia:(TGStructuredMediaAttachment *)__unused attachment asReplyToMessageId:(int32_t)__unused replyMessageId
+{
+}
+
 - (void)controllerWantsToSendPoll:(TGPreparedPollMessage *)__unused pollMessage asReplyToMessageId:(int32_t)__unused replyMessageId
 {
 }
@@ -1511,6 +1534,11 @@ static void TGUnsupportedMessageRequestFailed(int64_t peerId, int32_t messageId)
     return true;
 }
 
+- (bool)contentIsCopyProtected
+{
+    return false;
+}
+
 - (bool)allowReplies {
     return true;
 }
@@ -1552,6 +1580,11 @@ static void TGUnsupportedMessageRequestFailed(int64_t peerId, int32_t messageId)
     return true;
 }
 
+- (bool)allowMediaSpoilers
+{
+    return true;
+}
+
 - (bool)allowSelfDescructingMedia
 {
     return false;
@@ -1565,6 +1598,11 @@ static void TGUnsupportedMessageRequestFailed(int64_t peerId, int32_t messageId)
 - (bool)allowMediaGrouping
 {
     return true;
+}
+
+- (bool)allowRichMessageSending
+{
+    return false;
 }
 
 - (bool)allowPollSending
@@ -1633,6 +1671,7 @@ static void TGUnsupportedMessageRequestFailed(int64_t peerId, int32_t messageId)
 - (void)clearCheckedMessages
 {
     [_checkedMessages removeAllObjects];
+    self.messagesLoadedForSelection = nil;
 }
 
 - (void)setMessageChecked:(TGMessageIndex *)messageIndex checked:(bool)checked
@@ -1675,6 +1714,17 @@ static void TGUnsupportedMessageRequestFailed(int64_t peerId, int32_t messageId)
         }
     }
     return checkedMessageIndices;
+}
+
+- (NSArray *)checkedMessagesLoadedForSelection
+{
+    NSMutableArray *messages = [[NSMutableArray alloc] init];
+    for (TGMessage *message in self.messagesLoadedForSelection)
+    {
+        if ([self _isMessageChecked:[TGMessageIndex indexWithPeerId:message.fromUid messageId:message.mid]])
+            [messages addObject:message];
+    }
+    return messages;
 }
 
 - (TGUser *)checkedMessageModerateUser {
@@ -3234,6 +3284,37 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
     [TGModernConversationCompanion dispatchOnMessageQueue:latencyCritical ? OGRuntimeLatencyCriticalBlock(addMessagesBlock) : addMessagesBlock];
 }
 
+- (void)hideMessagesForRangeDeletion:(TGMessageRangeDeletion *)deletion
+{
+    [TGModernConversationCompanion dispatchOnMessageQueue:^
+    {
+        NSMutableArray *hiddenMessages = [[NSMutableArray alloc] init];
+        NSMutableArray *messageIds = [[NSMutableArray alloc] init];
+        for (TGMessageModernConversationItem *item in _items)
+        {
+            TGMessage *message = item->_message;
+            if (message.mid <= 0 || message.mid >= TGMessageLocalMidBaseline || message.date < deletion.minTimestamp || message.date >= deletion.maxTimestamp)
+                continue;
+            [hiddenMessages addObject:message];
+            [messageIds addObject:@(message.mid)];
+        }
+        deletion.hiddenMessages = hiddenMessages;
+        if (messageIds.count != 0)
+            [self _deleteMessages:messageIds animated:true];
+    }];
+}
+
+- (void)restoreMessagesForRangeDeletion:(TGMessageRangeDeletion *)deletion
+{
+    [TGModernConversationCompanion dispatchOnMessageQueue:^
+    {
+        NSArray *hiddenMessages = deletion.hiddenMessages;
+        deletion.hiddenMessages = nil;
+        if (hiddenMessages.count != 0)
+            [self _addMessages:hiddenMessages animated:true intent:TGModernConversationAddMessageIntentGeneric];
+    }];
+}
+
 - (void)_deleteMessages:(NSArray *)messages animated:(bool)animated
 {    
     [TGModernConversationCompanion dispatchOnMessageQueue:^
@@ -3875,10 +3956,20 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
     else if ([action isEqualToString:@"openLinkWithOptionsRequested"])
     {
         TGModernConversationController *controller = self.controller;
+        if ([options[@"url"] hasPrefix:TGFormattedDateLinkPrefix])
+        {
+            [TGFormattedDateMenu presentForDate:[[options[@"url"] substringFromIndex:TGFormattedDateLinkPrefix.length] intValue] messageId:[options[@"mid"] intValue] peerId:[controller peerId] inController:controller];
+            return;
+        }
         [controller showActionsMenuForLink:options[@"url"] webPage:options[@"webPage"]];
     }
     else if ([action isEqualToString:@"openLinkRequested"])
     {
+        if ([options[@"url"] hasPrefix:TGFormattedDateLinkPrefix])
+        {
+            [self actionStageActionRequested:@"openLinkWithOptionsRequested" options:options];
+            return;
+        }
         if ([options[@"url"] rangeOfString:@"/socks?"].location != NSNotFound || [options[@"url"] rangeOfString:@"/proxy?"].location != NSNotFound) {
             TGModernConversationController *controller = self.controller;
             [controller endEditing];
@@ -4114,10 +4205,17 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
             return;
         }
         
+        if ([self openStoryFromMessageId:OGConversationOptionMid(options) peerId:OGConversationOptionPeerId(options)])
+            return;
+        
         TGModernConversationController *controller = self.controller;
         [controller openMediaFromMessage:OGConversationOptionMid(options) peerId:OGConversationOptionPeerId(options) instant:[options[@"instant"] boolValue]];
         
         [TGAppDelegateInstance.rootController.dialogListController maybeDismissSearchResults];
+    }
+    else if ([action isEqualToString:@"openStoryRequested"])
+    {
+        [self openStoryFromMessageId:OGConversationOptionMid(options) peerId:OGConversationOptionPeerId(options)];
     }
     else if ([action isEqualToString:@"openEmbedRequested"])
     {
@@ -4145,6 +4243,14 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
         TGModernConversationController *controller = self.controller;
         [controller showActionsMenuForUnsentMessage:[options[@"mid"] intValue] edit:_uploadingEditMessages[options[@"mid"]] != nil];
     }
+    else if ([action isEqualToString:@"diceTapped"])
+    {
+        [self.controller presentDiceTooltipForEmoji:options[@"emoji"]];
+    }
+    else if ([action isEqualToString:@"diceSucceeded"])
+    {
+        [self.controller animateDiceSuccessWithConfetti:[options[@"confetti"] boolValue]];
+    }
     else if ([action isEqualToString:@"stickerPackInfoRequested"])
     {
         TGModernConversationController *controller = self.controller;
@@ -4160,6 +4266,21 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
         TGModernConversationController *controller = self.controller;
         [controller _displayLocationPicker];
     }
+}
+
+- (bool)openStoryFromMessageId:(int32_t)messageId peerId:(int64_t)peerId
+{
+    for (TGMessageModernConversationItem *item in [self.controller _items])
+    {
+        if (item->_message.mid != messageId || !OGMessageInvolvesPeer(item->_message, peerId))
+            continue;
+        TGStoryMediaAttachment *story = [TGStoryMediaAttachment storyInMediaAttachments:item->_message.mediaAttachments];
+        if (story == nil)
+            return false;
+        [TGStoryViewerController presentStoryWithPeerId:story.peerId storyId:story.storyId fromController:self.controller];
+        return true;
+    }
+    return false;
 }
 
 - (void)actionStageResourceDispatched:(NSString *)path resource:(id)resource arguments:(id)__unused arguments
@@ -4394,6 +4515,7 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
             
             if (item->_message.mediaAttachments != nil)
             {
+                [TGStoryMessages loadStoryInMessage:item->_message];
                 for (TGMediaAttachment *attachment in item->_message.mediaAttachments)
                 {
                     if (attachment.type == TGWebPageMediaAttachmentType)
@@ -4519,7 +4641,7 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
                 TGMessageViewCountContentProperty *currentViewCount = item->_message.viewCount;
                 if (nViewCount != nil && (currentViewCount == nil || [nViewCount intValue] > currentViewCount.viewCount)) {
                     TGMessageModernConversationItem *updatedItem = [item deepCopy];
-                    updatedItem->_message.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:MAX(currentViewCount.viewCount, [nViewCount intValue])];
+                    updatedItem->_message.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:MAX(currentViewCount.viewCount, [nViewCount intValue]) forwardCount:currentViewCount.forwardCount];
                     [(NSMutableArray *)strongSelf->_items replaceObjectAtIndex:i withObject:updatedItem];
                     [updatedItems addObject:updatedItem];
                     [updatedItemIndices addObject:@(i)];
@@ -4965,6 +5087,14 @@ static const NSUInteger TGModernConversationStreamedInsertionChunk = 22;
 
 - (int64_t)attachedPeerId {
     return 0;
+}
+
+- (int32_t)forumTopicId {
+    return 0;
+}
+
+- (bool)isDiscussionThread {
+    return false;
 }
 
 - (int64_t)requestAccessHash {

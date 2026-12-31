@@ -104,8 +104,18 @@
                     updatedUser.phonebookLastName = originalUser.phonebookLastName;
                     updatedUser.hasPremium = originalUser.hasPremium;
                     updatedUser.emojiStatusId = originalUser.emojiStatusId;
+                    updatedUser.emojiStatusCollectibleId = originalUser.emojiStatusCollectibleId;
+                    updatedUser.emojiStatusUntil = originalUser.emojiStatusUntil;
                     if (updatedUser.nameColorId < 0)
                         updatedUser.nameColorId = originalUser.nameColorId;
+                    if (updatedUser.uid == TGTelegraphInstance.clientUserId)
+                    {
+                        updatedUser.photoUrlSmall = originalUser.photoUrlSmall;
+                        updatedUser.photoUrlMedium = originalUser.photoUrlMedium;
+                        updatedUser.photoUrlBig = originalUser.photoUrlBig;
+                        updatedUser.photoFileReferenceSmall = originalUser.photoFileReferenceSmall;
+                        updatedUser.photoFileReferenceBig = originalUser.photoFileReferenceBig;
+                    }
                 }
                 
                 [updateUsers addObject:updatedUser];

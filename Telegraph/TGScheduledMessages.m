@@ -4,7 +4,10 @@
 #import "../submodules/LegacyComponents/LegacyComponents/TGPeerIdAdapter.h"
 #import "../submodules/LegacyComponents/SSignalKitCompat/SSignalKit.h"
 
+#import "../submodules/LegacyComponents/LegacyComponents/TGProgressWindow.h"
+
 #import "TGAppDelegate.h"
+#import "TGCustomAlertView.h"
 #import "TGTelegraph.h"
 #import "TGDatabase.h"
 #import "TGTelegramNetworking.h"
@@ -405,6 +408,47 @@ static NSArray *TGScheduledMessagesSorted(NSArray *messages)
     return [[self requestWithMethod:@"messages.editMessage" peerId:peerId fields:fields] onNext:^(__unused id next)
     {
         [self refreshPeerId:peerId force:true];
+    }];
+}
+
++ (SSignal *)remindAboutMessageIds:(NSArray *)messageIds fromPeerId:(int64_t)peerId date:(int32_t)date
+{
+    if (messageIds.count == 0 || date == 0 || ![self supportsPeerId:peerId])
+        return [SSignal fail:nil];
+    
+    int64_t reminderPeerId = TGTelegraphInstance.clientUserId;
+    NSArray *sortedMessageIds = [messageIds sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray *randomIds = [[NSMutableArray alloc] init];
+    for (NSUInteger index = 0; index < sortedMessageIds.count; index++)
+        [randomIds addObject:@((int64_t)(((uint64_t)arc4random() << 32) | arc4random()))];
+    NSDictionary *parameters = @{
+        @"from_peer": [TGTelegraphInstance createInputPeerForConversation:peerId accessHash:0],
+        @"to_peer": [TGTelegraphInstance createInputPeerForConversation:reminderPeerId accessHash:0],
+        @"id": sortedMessageIds,
+        @"random_id": randomIds,
+        @"schedule_date": @(date)
+    };
+    return [[TGTLDynamicRpc requestSignalWithMethod:@"messages.forwardMessages" parameters:parameters dynamicTypes:[NSSet set]] mapToSignal:^SSignal *(id updates)
+    {
+        if (![updates isKindOfClass:[TLUpdates class]])
+            return [SSignal fail:nil];
+        [[TGTelegramNetworking instance] addUpdates:updates];
+        [self refreshPeerId:reminderPeerId force:true];
+        return [SSignal single:@true];
+    }];
+}
+
++ (void)presentReminderRequestForMessageIds:(NSArray *)messageIds fromPeerId:(int64_t)peerId date:(int32_t)date
+{
+    TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
+    [progressWindow show:true];
+    [[[self remindAboutMessageIds:messageIds fromPeerId:peerId date:date] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(__unused id error)
+    {
+        [progressWindow dismiss:true];
+        [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"Login.UnknownError") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:^
+    {
+        [progressWindow dismissWithSuccess];
     }];
 }
 

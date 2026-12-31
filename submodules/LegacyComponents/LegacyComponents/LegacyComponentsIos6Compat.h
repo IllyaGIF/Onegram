@@ -352,7 +352,6 @@ typedef PSTCollectionElementCategory UICollectionElementCategory;
 #define NSURLSessionDataTask OGCompatURLSessionDataTask
 
 #define UIKeyCommand OGCompatKeyCommand
-#define UIPercentDrivenInteractiveTransition OGCompatPercentDrivenInteractiveTransition
 #endif
 
 #if __IPHONE_OS_VERSION_MAX_ALLOWED < 80000
@@ -1219,16 +1218,6 @@ typedef NSUInteger UIRectEdge;
 
 - (BOOL)isCancelled;
 - (void)animateAlongsideTransition:(void (^)(id<UIViewControllerTransitionCoordinatorContext> context))animation completion:(void (^)(id<UIViewControllerTransitionCoordinatorContext> context))completion;
-
-@end
-
-@interface UIPercentDrivenInteractiveTransition : NSObject
-
-@property (nonatomic, readonly) CGFloat percentComplete;
-
-- (void)updateInteractiveTransition:(CGFloat)percentComplete;
-- (void)cancelInteractiveTransition;
-- (void)finishInteractiveTransition;
 
 @end
 

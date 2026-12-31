@@ -5,12 +5,14 @@
 @class TGMediaAttachment;
 @class TGDocumentMediaAttachment;
 @class TLInputMedia;
+@class TLMessageMedia;
 
 @interface TGPollAttachedMedia : NSObject
 
 @property (nonatomic, strong, readonly) TGMediaAttachment *attachment;
 @property (nonatomic, strong, readonly) TLInputMedia *inputMedia;
 @property (nonatomic, strong, readonly) UIImage *previewImage;
+@property (nonatomic, strong) TLMessageMedia *telegraphMedia;
 
 - (instancetype)initWithAttachment:(TGMediaAttachment *)attachment inputMedia:(TLInputMedia *)inputMedia previewImage:(UIImage *)previewImage;
 

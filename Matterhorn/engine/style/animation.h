@@ -157,6 +157,7 @@ struct AnimationInfo {
     u8 replaceState;
     u32 pendingEvents;
     bool reportedFinished;
+    bool retained;
 };
 
 AnimationSample sampleAnimation(const AnimationTiming& timing, double time, bool backwards = false);

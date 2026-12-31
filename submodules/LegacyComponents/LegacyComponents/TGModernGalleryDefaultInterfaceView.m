@@ -1,4 +1,5 @@
 #import "TGModernGalleryDefaultInterfaceView.h"
+#import "TGProgressSpinnerView.h"
 
 #import "LegacyComponentsInternal.h"
 #import "LegacyComponentsGlobals.h"
@@ -75,7 +76,7 @@ static UIImage *TGModernGalleryCurrentShadeImage(bool top)
     {
         if (iosMajorVersion() >= 7 && [TGViewController isWidescreen] && false)
         {
-            UIActivityIndicatorView *activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+            TGActivityIndicatorView *activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
             activityIndicator.alpha = 0.02f;
             [self addSubview:activityIndicator];
             [activityIndicator startAnimating];

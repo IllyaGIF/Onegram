@@ -58,6 +58,13 @@ static const CGFloat TGCacheUsageClearSideInset = 15.0f;
 - (void)updateTitle
 {
     UIColor *color = self.presentation.pallete.accentContrastColor ?: [UIColor whiteColor];
+    if (![_button respondsToSelector:@selector(setAttributedTitle:forState:)])
+    {
+        _button.titleLabel.font = TGSemiboldSystemFontOfSize(17.0f);
+        [_button setTitleColor:color forState:UIControlStateNormal];
+        [_button setTitle:_sizeText.length == 0 ? _title : [[NSString alloc] initWithFormat:@"%@  %@", _title ?: @"", _sizeText] forState:UIControlStateNormal];
+        return;
+    }
     NSMutableAttributedString *title = [[NSMutableAttributedString alloc] initWithString:_title ?: @"" attributes:@{NSFontAttributeName: TGSemiboldSystemFontOfSize(17.0f), NSForegroundColorAttributeName: color}];
     if (_sizeText.length != 0)
     {

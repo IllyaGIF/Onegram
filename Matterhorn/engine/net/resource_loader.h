@@ -67,6 +67,7 @@ enum class CacheMode : u8 {
 
 struct LoadOptions {
     HttpMethod method { HttpMethod::Get };
+    StringView methodName;
     CacheMode cacheMode { CacheMode::Default };
     RequestDestination destination { RequestDestination::Empty };
     RequestMode mode { RequestMode::NoCors };
@@ -77,19 +78,28 @@ struct LoadOptions {
     bool userActivated { false };
     bool streamingResponse { false };
     bool crossSiteCookies { false };
+    bool upgradeInsecure { false };
+    bool forcesPreflight { false };
+    bool streamedBody { false };
     const Url* siteForCookies { nullptr };
     const Url* initiator { nullptr };
     const Url* referrer { nullptr };
     const HeaderList* headers { nullptr };
     StringView lastEventId;
+    StringView userAgent;
     const u8* body { nullptr };
     usize bodyLength { 0 };
     Ref<BlobUrlEntry> blobEntry;
     Delivery delivery { Delivery::BetweenScripts };
     u32 traceNavigation { 0 };
+    LoadGroup* group { nullptr };
+    bool reconnects { false };
+    bool prefetch { false };
 };
 
-class ResourceLoader final : private HttpClientDelegate, private DecodedSink {
+void prepareConnection(NetworkContext& context, const Url& url, const Url& initiator, const Url& site, bool upgradeInsecure, ConnectionHint hint);
+
+class ResourceLoader final : private HttpClientDelegate, private DecodedSink, private LoadGroup::Member {
 public:
     ResourceLoader(NetworkContext& context, ResourceClient& client);
     ~ResourceLoader();
@@ -100,11 +110,22 @@ public:
     bool start(const Url& url, const LoadOptions& options);
     void cancel();
     void setReadPaused(bool paused);
+    void setClient(ResourceClient& client) { m_client = &client; }
+    void setUserAgent(StringView userAgent);
+    void detachFromGroup();
+    bool isActive() const { return m_active; }
 
     const Url& url() const { return m_url; }
     const HeaderList& responseHeaders() const { return m_headers; }
+    HttpMethod method() const { return m_method; }
+    const Vector<u8, Pool::Network>& requestBody() const { return m_body; }
+    StringView requestContentType() const { return m_extraHeaders.get("content-type"); }
+    const Url& initiator() const { return m_initiator; }
+    const Ref<BlobUrlEntry>& blobEntry() const { return m_blob; }
     const Url& responseOrigin() const { return m_blob ? m_blob->origin() : m_url; }
     u32 redirectCount() const { return m_redirects; }
+    const ResourceTiming& timing() const { return m_timing; }
+    usize uploadedBytes() const { return m_transaction.uploadedBytes(); }
     bool lastHopReusedConnection() const { return m_transaction.wasReused(); }
     HttpProtocol lastHopProtocol() const { return m_fromCache ? HttpProtocol::None : m_transaction.protocol(); }
     bool lastHopFromCache() const { return m_fromCache; }
@@ -137,6 +158,16 @@ private:
     static void reportPolicyFailure(void* self);
     static void resumeDecoded(void* self);
 
+    struct HeldTask {
+        TimerId* timer;
+        Task task;
+    };
+
+    void groupHeld() override;
+    void groupReleased() override;
+    void dropConnection() override;
+    static void reportDropped(void* self);
+    bool holdTask(TimerId& timer, Task task);
     TimerId scheduleIO(Task task);
     bool startHop();
     bool lookupCache();
@@ -149,6 +180,9 @@ private:
     void rewriteForRedirect();
     bool cacheUsable() const;
     bool isFresh(const CacheMetadata& metadata) const;
+    bool isServedStale(const CacheMetadata& metadata) const;
+    void refreshInBackground();
+    bool responseBlocked() const;
     bool varyMatches(const CacheMetadata& metadata) const;
     StringView requestHeaderValue(StringView name) const;
     void collectVary(HeaderList& vary) const;
@@ -164,12 +198,16 @@ private:
     void resumeSource();
     void handleDecodeStatus(DecodeStatus status);
     bool isRedirectStatus() const;
+    StringView methodText() const { return m_method == HttpMethod::Other ? StringView(m_methodName.data(), m_methodName.size()) : methodName(m_method); }
     bool needsPreflight() const;
+    void buildPreflightKey(Vector<char, Pool::Network>& key) const;
+    void addAuthorization();
+    bool answerAuthentication();
     bool preflightAllowed() const;
     void buildPreflightHeaders();
 
     NetworkContext& m_context;
-    ResourceClient& m_client;
+    ResourceClient* m_client;
     NetworkTransaction m_transaction;
     u32 m_traceRequest { 0 };
     ContentDecoder m_decoder;
@@ -179,6 +217,7 @@ private:
     HeaderList m_preflightHeaders;
     Vector<char, Pool::Network> m_origin;
     Vector<char, Pool::Network> m_lastEventId;
+    Vector<char, Pool::Network> m_userAgent;
     Vector<u8, Pool::Network> m_body;
     Vector<char, Pool::Network> m_referrerValue;
     Vector<char, Pool::Network> m_cookieHeader;
@@ -202,8 +241,12 @@ private:
     TimerId m_retryTimer;
     TimerId m_cacheTimer;
     TimerId m_decodeTimer;
+    Vector<HeldTask, Pool::Network> m_heldTasks;
     i64 m_requestTime { 0 };
     HttpMethod m_method { HttpMethod::Get };
+    Vector<char, Pool::Network> m_methodName;
+    bool m_forcesPreflight { false };
+    bool m_streamedBody { false };
     CacheMode m_cacheMode { CacheMode::Default };
     RequestDestination m_destination { RequestDestination::Empty };
     RequestMode m_mode { RequestMode::NoCors };
@@ -230,6 +273,8 @@ private:
     bool m_responsePending { false };
     bool m_brotliDisabled { false };
     bool m_retryingWithoutBrotli { false };
+    bool m_authenticated { false };
+    bool m_authenticating { false };
     bool m_bypassCache { false };
     bool m_fromCache { false };
     bool m_revalidating { false };
@@ -242,7 +287,10 @@ private:
     Delivery m_delivery { Delivery::BetweenScripts };
     bool m_streamingResponse { false };
     bool m_crossSiteCookies { false };
+    bool m_upgradeInsecure { false };
     bool m_finishPending { false };
+    bool m_reconnects { false };
+    bool m_prefetch { false };
 };
 
 }

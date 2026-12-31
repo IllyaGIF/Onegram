@@ -46,6 +46,9 @@ void applyDirective(StringView directive, CacheControl& control)
         control.mustRevalidate = true;
     } else if (name.equalsIgnoringAsciiCase("immutable")) {
         control.immutable = true;
+    } else if (name.equalsIgnoringAsciiCase("stale-while-revalidate")) {
+        if (!parseDeltaSeconds(value, control.staleWhileRevalidate))
+            control.staleWhileRevalidate = 0;
     } else if (name.equalsIgnoringAsciiCase("max-age")) {
         i64 seconds;
         if (parseDeltaSeconds(value, seconds)) {
@@ -141,7 +144,7 @@ bool isStorableResponse(u16 status, const HeaderList& headers, const CacheContro
     bool explicitFreshness = control.maxAge >= 0 || headers.contains("expires");
     if (!explicitFreshness && !isHeuristicallyCacheable(status))
         return false;
-    return hasValidators(headers) || freshnessLifetime(status, headers, control) > 0;
+    return hasValidators(headers) || freshnessLifetime(status, headers, control) + control.staleWhileRevalidate > 0;
 }
 
 i64 freshnessLifetime(u16 status, const HeaderList& headers, const CacheControl& control)

@@ -4,38 +4,18 @@
 
 #include "net/mime_type.h"
 #include "net/hsts.h"
+#include "platform/browser_identity.h"
 #include "platform/clock.h"
+#include "platform/system_memory.h"
 #include "platform/trace.h"
 
 namespace mh::page {
 
 namespace {
 
-enum class ResponseKind : u8 {
-    Html,
-    Xml,
-    Text,
-    Image,
-    Unsupported,
-};
-
-ResponseKind classify(StringView essence)
-{
-    if (essence.isEmpty() || essence == StringView("text/html"))
-        return ResponseKind::Html;
-    if (dom::isXmlMimeType(essence))
-        return ResponseKind::Xml;
-    if (essence == "image/png" || essence == "image/apng" || essence == "image/jpeg" ||
-        essence == "image/gif" || essence == "image/webp")
-        return ResponseKind::Image;
-    if (essence.startsWith("text/") || essence == StringView("application/json") || essence == StringView("application/javascript") || essence == StringView("application/xml") || essence == StringView("application/ecmascript") || essence.endsWith("+json") || essence.endsWith("+xml"))
-        return ResponseKind::Text;
-    return ResponseKind::Unsupported;
-}
-
 bool isNavigableScheme(StringView scheme)
 {
-    return scheme == StringView("http") || scheme == StringView("https") || scheme == StringView("data") || scheme == StringView("about");
+    return scheme == StringView("http") || scheme == StringView("https") || scheme == StringView("data") || scheme == StringView("about") || scheme == StringView("blob");
 }
 
 bool isAsciiDigit(char c)
@@ -100,76 +80,136 @@ void appendQueryComponent(Vector<char>& output, StringView text)
     }
 }
 
-u8 hexValue(char c)
-{
-    if (isAsciiDigit(c))
-        return static_cast<u8>(c - '0');
-    char lower = static_cast<char>(c | 0x20);
-    if (lower >= 'a' && lower <= 'f')
-        return static_cast<u8>(lower - 'a' + 10);
-    return 0xff;
-}
-
-void percentDecode(StringView text, Vector<char>& output)
-{
-    for (usize index = 0; index < text.length(); ++index) {
-        if (text[index] == '%' && index + 2 < text.length()) {
-            u8 high = hexValue(text[index + 1]);
-            u8 low = hexValue(text[index + 2]);
-            if (high != 0xff && low != 0xff) {
-                output.push(static_cast<char>((high << 4) | low));
-                index += 2;
-                continue;
-            }
-        }
-        output.push(text[index]);
-    }
-}
-
-StringView fragmentOf(const net::Url& url)
-{
-    StringView hash = url.hash();
-    return hash.startsWith("#") ? hash.substring(1) : hash;
-}
-
 bool hasFragment(const net::Url& url)
 {
     return !url.hash().isEmpty();
+}
+
+u32 allocateDocumentId()
+{
+    static u32 last;
+    return __atomic_add_fetch(&last, 1u, __ATOMIC_RELAXED);
 }
 
 constexpr StringView kSearchPrefix = "https://html.duckduckgo.com/html/?q=";
 
 }
 
+static u32 nextWindowSet()
+{
+    static u32 last = 0;
+    return __atomic_add_fetch(&last, 1u, __ATOMIC_RELAXED);
+}
+
+Page::WindowSet::WindowSet()
+    : id(nextWindowSet())
+{
+}
+
+void Page::WindowSet::destroy(WindowSet* set)
+{
+    destroyAt(set);
+    memory::deallocate(Pool::Base, set, sizeof(WindowSet));
+}
+
 Page::Page(net::NetworkContext& network, text::FontContext& fonts, PageClient& client, script::ScriptRuntime* runtime, bool compositeFixed)
-    : m_network(network)
+    : m_windows(Ref<WindowSet>::adopt(constructAt<WindowSet>(memory::allocate(Pool::Base, sizeof(WindowSet)))))
+    , m_network(network)
     , m_fonts(fonts)
     , m_client(client)
     , m_runtime(runtime)
     , m_compositeFixed(compositeFixed)
     , m_loader(network, *this)
 {
+    m_contextId = contentAllocateContext();
+    m_group = m_contextId;
+    m_windows->focusedContext = m_contextId;
+    m_windows->pages.push(this);
+    if (m_runtime) {
+        m_session = m_runtime->openSession();
+        m_runtime->addExhaustionHandler(&memoryExhausted, this);
+    }
+}
+
+Page::Page(Page& opener, PageClient& client)
+    : m_windows(opener.m_windows)
+    , m_network(opener.m_network)
+    , m_fonts(opener.m_fonts)
+    , m_client(client)
+    , m_runtime(opener.m_runtime)
+    , m_compositeFixed(opener.m_compositeFixed)
+    , m_loader(opener.m_network, *this)
+{
+    m_scriptOpened = true;
+    m_privateStorage = opener.m_privateStorage;
+    m_windows->pages.push(this);
+    if (m_runtime) {
+        m_session = m_runtime->openSession();
+        m_runtime->addExhaustionHandler(&memoryExhausted, this);
+    }
 }
 
 Page::~Page()
 {
-    for (auto* window : m_windows) {
-        destroyAt(window);
-        memory::deallocate(Pool::Base, window, sizeof(Page));
+    if (!m_scriptOpened && !m_keepsWindows) {
+        for (usize index = m_windows->pages.size(); index; --index) {
+            Page* window = m_windows->pages[index - 1];
+            if (window != this)
+                destroyWindow(*window);
+        }
     }
     m_network.loop.cancel(m_scriptTimer);
+    m_network.loop.cancel(m_traversalTimer);
+    m_network.loop.cancel(m_connectionTimer);
     m_loader.cancel();
     discardPending(false);
+    leaveReader();
     if (m_current) {
         destroyAt(m_current);
         memory::deallocate(Pool::Base, m_current, sizeof(Content));
     }
+    for (usize index = 0; index < m_windows->pages.size(); ++index) {
+        if (m_windows->pages[index] == this) {
+            m_windows->pages.remove(index);
+            break;
+        }
+    }
+    if (m_runtime) {
+        m_runtime->removeExhaustionHandler(this);
+        m_runtime->closeSession(m_session);
+    }
+}
+
+void Page::destroyWindow(Page& window)
+{
+    MH_CHECK(window.m_scriptOpened);
+    window.m_closed = true;
+    window.m_loader.cancel();
+    window.discardPending(false);
+    window.leaveReader();
+    if (window.m_current)
+        window.m_current->unload();
+    window.m_client.pageClosed(window);
+    destroyAt(&window);
+    memory::deallocate(Pool::Base, &window, sizeof(Page));
+}
+
+void Page::memoryExhausted(void* self, u32 session)
+{
+    Page& page = *static_cast<Page*>(self);
+    if (page.m_windows->pages.isEmpty() || page.m_windows->pages[0] != &page)
+        return;
+    bool concerned = !session;
+    for (const Page* window : page.m_windows->pages)
+        concerned = concerned || window->m_session == session;
+    if (concerned)
+        page.scheduleScriptAction(ScriptAction::ReleaseMemory);
 }
 
 Content* Page::createContent(const net::Url& url)
 {
     ContentClient& client = *this;
-    auto* content = constructAt<Content>(memory::allocate(Pool::Base, sizeof(Content)), m_network, m_fonts, client, m_runtime, url.clone(), m_screen, m_owner->m_nextDocumentId++, m_compositeFixed);
+    auto* content = constructAt<Content>(memory::allocate(Pool::Base, sizeof(Content)), m_network, m_fonts, m_windows->sheets, client, m_runtime, url.clone(), m_screen, allocateDocumentId(), m_compositeFixed);
     content->m_sandboxFlags = m_popupSandbox;
     content->m_opaqueOrigin = (m_popupSandbox & Content::kSandboxOrigin) || (url.scheme() != "http" && url.scheme() != "https");
     if (content->m_opaqueOrigin) {
@@ -177,21 +217,24 @@ Content* Page::createContent(const net::Url& url)
         net::Url::parse("about:blank", nullptr, origin);
         content->setOriginOverride(origin);
     }
+    content->m_desktopLayout = m_desktopMode;
     content->m_frameId = m_contextId;
     content->setVisible(m_visible, false);
+    content->setFrozen(m_frozen);
     return content;
 }
 
 u32 Page::contentAllocateContext()
 {
-    return m_owner->m_nextContextId ? m_owner->m_nextContextId++ : 0;
+    static u32 next = 1;
+    u32 id = __atomic_load_n(&next, __ATOMIC_RELAXED);
+    while (id && !__atomic_compare_exchange_n(&next, &id, id + 1, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
+    return id;
 }
 
 Page* Page::windowPage(u32 id) const
 {
-    if (m_owner->m_contextId == id)
-        return m_owner;
-    for (auto* page : m_owner->m_windows) {
+    for (auto* page : m_windows->pages) {
         if (page->m_contextId == id)
             return page;
     }
@@ -203,12 +246,10 @@ Content* Page::contentWindow(u32 id) const
     auto find = [&](Page* page) -> Content* {
         if (page->m_closed || page->m_group != m_group)
             return nullptr;
-        auto* active = page->m_pendingEntered && page->m_pending ? page->m_pending : page->m_current ? page->m_current : page->m_pending;
+        auto* active = page->m_pendingEntered && page->m_pending ? page->m_pending : page->m_current ? page->document() : page->m_pending;
         return active ? active->contextInTree(id, true) : nullptr;
     };
-    if (auto* content = find(m_owner))
-        return content;
-    for (auto* page : m_owner->m_windows) {
+    for (auto* page : m_windows->pages) {
         if (auto* content = find(page))
             return content;
     }
@@ -218,61 +259,60 @@ Content* Page::contentWindow(u32 id) const
 u32 Page::contentNamedWindow(StringView name) const
 {
     auto find = [&](Page* page) {
-        auto* content = page->m_current ? page->m_current : page->m_pending;
+        auto* content = page->m_current ? page->document() : page->m_pending;
         return !page->m_closed && !page->m_closing && page->m_group == m_group && content ? content->namedContextInTree(name) : ~0u;
     };
-    if (auto id = find(m_owner); id != ~0u)
-        return id;
-    for (auto* page : m_owner->m_windows) {
+    for (auto* page : m_windows->pages) {
         if (auto id = find(page); id != ~0u)
             return id;
     }
     return ~0u;
 }
 
-bool Page::contentOpenWindow(Content& source, StringView name, const net::Url* url, u32& id, bool create, bool noopener, StringView policy)
+bool Page::contentOpenWindow(Content& source, StringView name, NavigationRequest* request, u32& id, bool noopener, bool popup)
 {
-    auto* page = create ? nullptr : windowPage(id);
-    if (create) {
-        id = contentAllocateContext();
-        if (!id)
-            return false;
-        page = constructAt<Page>(memory::allocate(Pool::Base, sizeof(Page)), m_network, m_fonts, m_client, m_runtime, m_compositeFixed);
-        page->m_owner = m_owner;
-        page->m_group = noopener ? id : m_group;
-        page->m_contextId = id;
-        page->m_scriptOpened = true;
-        page->m_opener = noopener ? ~0u : source.m_frameId;
-        page->m_popupSandbox = source.m_sandboxFlags & Content::kSandboxPropagate ? source.m_sandboxFlags : 0;
-        page->m_screen = m_screen;
-        if (!name.equalsIgnoringAsciiCase("_blank"))
-            page->m_name.append(name.data(), name.length());
-        m_owner->m_windows.push(page);
-        net::Url blank;
-        net::Url::parse("about:blank", nullptr, blank);
-        page->m_pending = page->createContent(blank);
-        page->m_pending->inheritWindow(source, page->m_popupSandbox);
-        page->m_pending->m_initialWindow = true;
-        page->m_pending->begin(ContentKind::Html, "UTF-8");
-        page->m_pending->finish();
-        if (page->m_current && page->m_current->m_script) {
-            page->m_current->m_contentLoaded = true;
-            page->m_current->m_windowLoaded = true;
-            page->m_current->m_script->dispatchWindowEvent("DOMContentLoaded");
-            page->m_current->m_script->dispatchWindowEvent("load");
-        }
-        m_owner->m_focusedContext = id;
-        m_client.pageFocus(*page);
-    }
-    if (!page || page->m_closed || (!create && page->m_group != m_group))
+    id = contentAllocateContext();
+    if (!id)
         return false;
-    if (url && (!create || url->href() != "about:blank")) {
-        NavigationRequest request;
-        request.url = url->clone();
-        request.initiator = source.scriptOriginUrl().clone();
-        request.referrer = source.m_url.clone();
-        request.referrerPolicy = net::parseReferrerPolicy(policy, source.m_documentReferrerPolicy);
-        page->contentNavigate(*page->m_current, move(request));
+    PageClient* client = m_client.pageOpening(*this, popup, noopener);
+    if (!client)
+        return false;
+    auto* page = new (memory::allocate(Pool::Base, sizeof(Page)), PlacementTag {}) Page(*this, *client);
+    page->m_group = noopener ? id : m_group;
+    page->m_contextId = id;
+    if (m_runtime && !noopener)
+        m_runtime->copySession(m_session, page->m_session);
+    page->m_popup = popup;
+    page->m_opener = noopener ? ~0u : source.m_frameId;
+    page->m_popupSandbox = source.m_sandboxFlags & Content::kSandboxPropagate ? source.m_sandboxFlags : 0;
+    page->m_screen = m_screen;
+    page->m_desktopMode = m_desktopMode;
+    page->m_loads.setUserAgent(m_loads.userAgent());
+    if (!name.equalsIgnoringAsciiCase("_blank"))
+        page->m_name.append(name.data(), name.length());
+    net::Url blank;
+    net::Url::parse("about:blank", nullptr, blank);
+    page->m_pending = page->createContent(blank);
+    page->m_pending->m_openerPolicy = source.m_frameTree->m_openerPolicy;
+    page->m_pending->inheritWindow(source.source(), page->m_popupSandbox);
+    page->m_pending->m_initialWindow = true;
+    page->m_pending->begin(ContentKind::Html, "UTF-8");
+    page->m_pending->finish();
+    if (page->m_current && page->m_current->m_script) {
+        page->m_current->m_contentLoaded = true;
+        page->m_current->m_windowLoaded = true;
+        page->m_current->m_script->dispatchWindowEvent("DOMContentLoaded");
+        page->m_current->m_script->dispatchWindowEvent("load");
+    }
+    m_windows->focusedContext = id;
+    client->pageFocus(*page);
+    if (page->m_closed)
+        return false;
+    if (request && request->url.href() != "about:blank") {
+        if (request->url.scheme() != "javascript")
+            page->contentNavigate(*page->m_current, move(*request));
+        else if (source.sharesOrigin(*page->m_current))
+            page->m_current->queueJavascriptUrl(request->url);
     }
     return true;
 }
@@ -313,13 +353,14 @@ void Page::contentWindowAction(u32 id, u32 action)
         page->m_closing = true;
         page->scheduleScriptAction(ScriptAction::Close);
     } else if (action == 1) {
-        m_owner->m_focusedContext = id;
-        m_client.pageFocus(*page);
+        m_windows->focusedContext = id;
+        page->m_client.pageFocus(*page);
     }
 }
 
 bool Page::closeWindow()
 {
+    leaveReader();
     if (m_current && !m_current->prepareToUnload()) {
         m_closing = false;
         return false;
@@ -335,10 +376,12 @@ bool Page::closeWindow()
         m_current = nullptr;
     }
     auto* focus = windowPage(m_opener);
-    if (m_owner->m_focusedContext == m_contextId) {
-        auto* target = focus && !focus->m_closed ? focus : m_owner;
-        m_owner->m_focusedContext = target->m_contextId;
-        m_client.pageFocus(*target);
+    if (m_windows->focusedContext == m_contextId) {
+        auto* target = focus && !focus->m_closed ? focus : m_windows->pages[0];
+        if (target != this) {
+            m_windows->focusedContext = target->m_contextId;
+            target->m_client.pageFocus(*target);
+        }
     }
     return true;
 }
@@ -353,13 +396,14 @@ void Page::discardPending(bool restoreVisibility)
     m_pendingImage = false;
     bool entered = m_pendingEntered;
     m_pendingEntered = false;
+    m_pendingRecorded = false;
     if (entered && restoreVisibility && m_current)
         m_current->setVisible(m_visible);
 }
 
 void Page::setScreen(const Screen& screen)
 {
-    if (screen.width == m_screen.width && screen.height == m_screen.height && screen.pixelRatio == m_screen.pixelRatio && screen.darkColorScheme == m_screen.darkColorScheme)
+    if (screen == m_screen)
         return;
     m_screen = screen;
     if (m_pending)
@@ -438,20 +482,25 @@ void Page::stop()
 {
     if (!m_loading)
         return;
+    if (m_pendingEntered || m_currentReceiving) {
+        activeContent()->scriptStop();
+        return;
+    }
     m_loader.cancel();
     discardPending();
     m_loading = false;
-    m_client.pageNavigationFinished(net::NetError::Aborted);
+    abandonNavigation(net::NetError::Aborted);
 }
 
 void Page::purgeSvgCache()
 {
-    for (auto* window : m_windows)
-        window->purgeSvgCache();
-    if (m_current)
-        m_current->purgeSvgCache();
-    if (m_pending)
-        m_pending->purgeSvgCache();
+    m_windows->sheets.releaseUnused();
+    for (auto* window : m_windows->pages) {
+        if (window->m_current)
+            window->m_current->purgeSvgCache();
+        if (window->m_pending)
+            window->m_pending->purgeSvgCache();
+    }
 }
 
 void Page::reset()
@@ -463,7 +512,9 @@ void Page::reset()
     m_loader.cancel();
     discardPending();
     m_loading = false;
+    m_currentReceiving = false;
     m_pendingUrl = net::Url();
+    leaveReader();
     if (m_current) {
         m_client.pageTextInput(TextInputState {});
         destroyAt(m_current);
@@ -472,14 +523,126 @@ void Page::reset()
     }
     m_history.clear();
     m_historyIndex = 0;
+    m_network.loop.cancel(m_traversalTimer);
+    m_traversalTimer = net::TimerId();
+    m_traversals.clear();
     ++m_generation;
+}
+
+FindResult Page::findText(StringView text, bool forward)
+{
+    FindResult result;
+    Vector<u16, Pool::Layout> folded;
+    Content::foldSearchText(text, folded);
+    if (!m_current || folded.isEmpty()) {
+        resetFind();
+        return result;
+    }
+    Vector<TextMatch, Pool::Layout> matches;
+    m_current->findText(folded, matches);
+    const usize count = matches.size();
+    const bool continues = m_findDocument == m_current->documentId();
+    const bool repeats = continues && folded.size() == m_findText.size() && !memcmp(folded.data(), m_findText.data(), folded.size() * sizeof(u16));
+    usize selected = count;
+    for (usize index = 0; continues && index < count; ++index) {
+        const auto& previous = matches[index].content->textMatch().start;
+        if (previous.node && previous.node == matches[index].range.start.node && previous.offset == matches[index].range.start.offset) {
+            selected = !repeats ? index : forward ? (index + 1) % count : (index + count - 1) % count;
+            break;
+        }
+    }
+    const auto place = [&](const TextMatch& match, PlaneRect& rect) {
+        if (!match.content->textMatchRect(match.range, rect))
+            return false;
+        for (const Content* content = match.content; content != m_current; content = content->m_embedder) {
+            PlaneTransform transform;
+            if (!content->m_embedder || !content->frameToParent(transform))
+                return false;
+            rect = transform.bounds(rect.x, rect.y, rect.width, rect.height);
+        }
+        return true;
+    };
+    for (usize index = 0; selected == count && index < count; ++index) {
+        PlaneRect rect;
+        if (place(matches[index], rect) && rect.y + rect.height > 0)
+            selected = index;
+    }
+    if (selected == count)
+        selected = 0;
+    m_current->clearTextMatch();
+    m_findText = move(folded);
+    m_findDocument = m_current->documentId();
+    if (!count)
+        return result;
+    const TextMatch& match = matches[selected];
+    match.content->showTextMatch(match.range);
+    result.count = static_cast<u32>(count);
+    result.index = static_cast<u32>(selected + 1);
+    if (place(match, result.rect)) {
+        result.rect.x += m_current->scrollX();
+        result.rect.y += m_current->scrollY();
+    }
+    flush();
+    return result;
+}
+
+void Page::resetFind()
+{
+    m_findText.clear();
+    m_findDocument = 0;
+    if (m_current) {
+        m_current->clearTextMatch();
+        flush();
+    }
+}
+
+bool Page::selectedText(Vector<char>& text)
+{
+    return m_current && m_current->selectedText(text);
+}
+
+bool Page::selectTextAt(float x, float y)
+{
+    return m_current && m_current->selectTextAt(x, y);
+}
+
+void Page::clearSelection()
+{
+    if (m_current)
+        m_current->clearSelection();
+}
+
+void Page::setPrivateStorage(const Ref<script::PrivateStorage>& storage)
+{
+    MH_CHECK(!m_current && !m_pending);
+    m_privateStorage = storage;
+}
+
+bool Page::chooseDesktopMode(const net::Url& url)
+{
+    if (url.scheme() != "http" && url.scheme() != "https")
+        return false;
+    const bool desktop = m_client.pageWantsDesktop(url);
+    if (desktop == m_desktopMode)
+        return false;
+    m_desktopMode = desktop;
+    m_loads.setUserAgent(desktop ? platform::desktopCompatibilityUserAgent() : StringView());
+    return true;
+}
+
+void Page::abandonNavigation(net::NetError error)
+{
+    if (m_current)
+        chooseDesktopMode(m_current->url());
+    m_client.pageNavigationFinished(error);
 }
 
 void Page::reload()
 {
     if (m_history.isEmpty())
         return;
-    startNavigation(m_history[m_historyIndex].url, NavigationKind::Reload, m_historyIndex, true, false);
+    const net::Url url = m_history[m_historyIndex].page->url.clone();
+    startNavigation(url, NavigationKind::Reload, m_historyIndex, true, false);
 }
 
 bool Page::goBack()
@@ -500,30 +663,41 @@ bool Page::traverse(usize index)
 {
     if (index >= m_history.size())
         return false;
-    const HistoryEntry& entry = m_history[index];
-    if (m_current && entry.documentId == m_current->documentId()) {
-        m_loader.cancel();
-        discardPending();
-        if (m_loading) {
-            m_loading = false;
-            m_client.pageNavigationFinished(net::NetError::Aborted);
-        }
-        bool hashChanged = entry.url.hash() != m_current->url().hash();
-        m_current->replaceUrl(entry.url.clone());
-        m_historyIndex = index;
-        m_client.pageContentChanged();
-        if (hasFragment(entry.url))
-            scrollToFragment(*m_current, fragmentOf(entry.url));
-        m_current->dispatchHistoryEvents(true, hashChanged);
-        return true;
+    leaveReader();
+    Content* content = activeContent();
+    if (!content || m_history[index].page->documentId != content->m_history->documentId) {
+        const net::Url url = m_history[index].page->url.clone();
+        return startNavigation(url, NavigationKind::History, index, content && content->scriptHasUserActivation(), false);
     }
-    return startNavigation(entry.url, NavigationKind::History, index, true, false);
+    cancelPendingNavigation(*content);
+    if (content == m_pending)
+        enterPendingHistory();
+    saveScrollPosition();
+    const Ref<HistoryRecord> page = m_history[index].page;
+    Vector<Ref<HistoryRecord>> frames;
+    for (const auto& record : m_history[index].frames)
+        frames.push(record);
+    m_historyIndex = index;
+    if (content->m_history.get() != page.get())
+        content->showHistory(page);
+    content->traverseFrames(frames);
+    m_client.pageContentChanged();
+    return true;
 }
 
 void Page::setScrollPosition(float x, float y)
 {
+    if (!m_current)
+        return;
+    if (x != m_current->scrollX() || y != m_current->scrollY())
+        m_restoringScroll = false;
+    m_current->acceptScrollPosition(x, y);
+}
+
+void Page::setVisualViewport(float scale, float width, float height)
+{
     if (m_current)
-        m_current->setScrollPosition(x, y);
+        m_current->setVisualViewport(scale, width, height);
 }
 
 void Page::scrollPannedElement(u64 scroller, float x, float y)
@@ -536,6 +710,12 @@ void Page::resumeAnimations()
 {
     if (m_current)
         m_current->resumeAnimations();
+}
+
+void Page::repaintLiveCanvases()
+{
+    if (m_current)
+        m_current->repaintLiveCanvases();
 }
 
 void Page::setAnchorsDetached(u32 documentId, bool detached)
@@ -568,6 +748,206 @@ void Page::setVisible(bool visible)
         m_current->setVisible(visible);
     if (m_pending)
         m_pending->setVisible(visible);
+    if (m_pending && visible)
+        m_pending->showParsedContent();
+}
+
+void Page::setFrozen(bool frozen)
+{
+    if (m_frozen == frozen)
+        return;
+    m_frozen = frozen;
+    if (m_current)
+        m_current->setFrozen(frozen);
+    if (m_pending)
+        m_pending->setFrozen(frozen);
+    m_network.loop.cancel(m_connectionTimer);
+    m_connectionTimer = {};
+    if (frozen) {
+        m_loads.hold();
+        m_connectionTimer = m_network.loop.schedule(kFrozenConnectionLifetime, &dropConnections, this);
+    } else {
+        m_loads.release();
+    }
+}
+
+void Page::dropConnections(void* opaque)
+{
+    auto& page = *static_cast<Page*>(opaque);
+    page.m_connectionTimer = {};
+    page.m_loads.dropConnections();
+}
+
+void Page::copyHistory(Vector<HistoryEntry>& entries, usize& index)
+{
+    saveScrollPosition();
+    index = 0;
+    const HistoryRecord* previous = nullptr;
+    for (usize step = 0; step < m_history.size(); ++step) {
+        const HistoryRecord* record = m_history[step].page.get();
+        if (record != previous) {
+            HistoryEntry entry;
+            entry.url = record->url.clone();
+            entry.title.append(record->title.data(), record->title.size());
+            entry.state.append(record->state.data(), record->state.size());
+            entry.document = record->documentId;
+            entry.scrollX = record->scrollX;
+            entry.scrollY = record->scrollY;
+            entry.manualScrollRestoration = record->manualScrollRestoration;
+            entries.push(move(entry));
+            previous = record;
+        }
+        if (step == m_historyIndex)
+            index = entries.size() - 1;
+    }
+}
+
+bool Page::restoreHistory(const Vector<HistoryEntry>& entries, usize index)
+{
+    if (index >= entries.size() || entries.size() > kMaximumHistory)
+        return false;
+    reset();
+    u32 previous = 0;
+    u32 documentId = 0;
+    for (usize step = 0; step < entries.size(); ++step) {
+        const HistoryEntry& entry = entries[step];
+        if (!step || entry.document != previous)
+            documentId = allocateDocumentId();
+        previous = entry.document;
+        auto record = HistoryRecord::create(0, documentId, entry.url);
+        record->title.append(entry.title.data(), entry.title.size());
+        record->state.append(entry.state.data(), entry.state.size());
+        record->scrollX = entry.scrollX;
+        record->scrollY = entry.scrollY;
+        record->manualScrollRestoration = entry.manualScrollRestoration;
+        m_history.push(HistoryStep { move(record), {} });
+    }
+    m_historyIndex = index;
+    const net::Url url = entries[index].url.clone();
+    return startNavigation(url, NavigationKind::History, index, false, false);
+}
+
+bool Page::targetAt(float x, float y, PageTarget& target)
+{
+    return m_current && m_current->targetAt(x, y, target.link, target.linkText, target.image);
+}
+
+bool Page::hasArticle()
+{
+    if (!m_current || m_covered || m_pending)
+        return false;
+    flush();
+    return ArticleParser(*m_current).find();
+}
+
+bool Page::showReader(const ReaderStyle& style)
+{
+    if (m_covered) {
+        restyleReader(style);
+        return true;
+    }
+    if (!m_current || m_pending)
+        return false;
+    flush();
+    Vector<char> markup;
+    {
+        ArticleParser parser(*m_current);
+        if (!parser.find())
+            return false;
+        parser.write(style, markup);
+    }
+    Content* reader = createContent(m_current->url());
+    reader->m_runtime = nullptr;
+    reader->m_desktopLayout = false;
+    reader->m_sandboxFlags = static_cast<u16>(~0u);
+    reader->m_opaqueOrigin = true;
+    net::Url origin;
+    net::Url::parse("about:blank", nullptr, origin);
+    reader->setOriginOverride(origin);
+    reader->m_documentReferrerPolicy = m_current->m_documentReferrerPolicy;
+    reader->m_upgradesInsecure = m_current->m_upgradesInsecure;
+    reader->begin(ContentKind::Html, "utf-8");
+    reader->append(reinterpret_cast<const u8*>(markup.data()), markup.size());
+    reader->finish();
+    reader->layout(m_screen);
+    saveScrollPosition();
+    m_restoringScroll = false;
+    if (m_current->wantsFullscreen())
+        m_client.pageFullscreenRequested(false);
+    m_client.pageTextInput(TextInputState {});
+    resetFind();
+    m_covered = m_current;
+    m_current = reader;
+    m_readerStyle = style;
+    m_covered->setVisible(false);
+    if (m_windows->pages.size() == 1)
+        m_covered->setFrozen(true);
+    ++m_generation;
+    m_client.pageContentChanged();
+    return true;
+}
+
+void Page::restyleReader(const ReaderStyle& style)
+{
+    if (m_readerStyle == style)
+        return;
+    m_readerStyle = style;
+    dom::Element* first = nullptr;
+    float before[4] {};
+    dom::Element* body = dom::lastElementChild(dom::asNode(m_current->m_document.documentElement()));
+    for (dom::Element* element = body ? dom::firstElementChild(dom::asNode(body)) : nullptr; element && m_current->scrollY() > 0; element = dom::nextElementSibling(element)) {
+        if (m_current->scriptElementRect(element, before) && before[1] + before[3] > 0) {
+            first = element;
+            break;
+        }
+    }
+    const char size[] = { '-', static_cast<char>('0' + (style.textStep < 0 ? -style.textStep : style.textStep)) };
+    const StringView step(style.textStep < 0 ? size : size + 1, style.textStep < 0 ? 2 : 1);
+    const StringView theme = style.dark ? StringView("dark") : StringView("light");
+    dom::Element* root = m_current->m_document.documentElement();
+    const auto write = [&](StringView name, StringView value) {
+        lxb_dom_element_set_attribute(root, reinterpret_cast<const lxb_char_t*>(name.data()), name.length(), reinterpret_cast<const lxb_char_t*>(value.data()), value.length());
+    };
+    write("data-size", step);
+    write("data-theme", theme);
+    m_current->layoutChanged();
+    m_current->update();
+    float after[4] {};
+    if (first && before[3] > 0 && m_current->scriptElementRect(first, after)) {
+        const float passed = before[1] < 0 ? -before[1] / before[3] : 0;
+        const float lead = before[1] < 0 ? 0 : before[1];
+        m_current->applyViewportScroll(m_current->scrollX(), m_current->scrollY() + after[1] + passed * after[3] - lead);
+    }
+    ++m_generation;
+    m_client.pageContentChanged();
+}
+
+void Page::leaveReader()
+{
+    if (!m_covered)
+        return;
+    resetFind();
+    m_client.pageTextInput(TextInputState {});
+    Content* reader = m_current;
+    m_current = m_covered;
+    m_covered = nullptr;
+    reader->unload();
+    destroyAt(reader);
+    memory::deallocate(Pool::Base, reader, sizeof(Content));
+    m_current->setFrozen(m_frozen);
+    if (m_current->m_screen != m_screen)
+        m_current->layout(m_screen);
+    m_current->setVisible(m_visible);
+    ++m_generation;
+}
+
+void Page::hideReader()
+{
+    if (!m_covered)
+        return;
+    leaveReader();
+    flush();
+    m_client.pageContentChanged();
 }
 
 bool Page::flush()
@@ -578,6 +958,7 @@ bool Page::flush()
         return false;
     ++m_generation;
     m_client.pageContentChanged();
+    restoreScrollPosition(false);
     return true;
 }
 
@@ -587,10 +968,22 @@ void Page::dialogKey(StringView key)
         m_current->dialogKey(key);
 }
 
-void Page::editTextInput(u32 documentId, u32 session, u32 revision, StringView value, u32 start, u32 end, bool finish, bool submit)
+void Page::finishChoices(u32 documentId, u32 frame, u32 session, bool accepted, StringView chosen)
 {
     if (m_current && m_current->documentId() == documentId)
-        m_current->editTextInput(session, revision, value, start, end, finish, submit);
+        m_current->finishChoices(frame, session, accepted, chosen);
+}
+
+void Page::finishFiles(u32 documentId, u32 frame, u32 session, const Vector<ChosenFile>& files)
+{
+    if (m_current && m_current->documentId() == documentId)
+        m_current->finishFiles(frame, session, files);
+}
+
+void Page::editTextInput(u32 documentId, const TextInputEdit& edit, StringView text)
+{
+    if (m_current && m_current->documentId() == documentId)
+        m_current->editTextInput(edit, text);
 }
 
 bool Page::activate(float x, float y)
@@ -604,11 +997,17 @@ bool Page::activate(float x, float y)
     if (!m_current->linkAt(x, y, target, context))
         return false;
     if (target.scheme() == StringView("javascript"))
-        return true;
+        return m_current->navigateLinkTarget(context, target);
     if (!context.isEmpty() && !context.equalsIgnoringAsciiCase("_self") && !context.equalsIgnoringAsciiCase("_parent")
         && !context.equalsIgnoringAsciiCase("_top"))
         return m_current->navigateLinkTarget(context, target);
-    return startNavigation(target, NavigationKind::Normal, 0, true, false);
+    if (m_covered && isFragmentNavigation(m_current->url(), target)) {
+        m_current->navigateToFragment(target, false);
+        return true;
+    }
+    NavigationRequest request;
+    request.source = document()->source();
+    return startNavigation(target, NavigationKind::Normal, 0, true, false, &request);
 }
 
 void Page::touch(TouchPhase phase, const TouchInput* contacts, usize count, u32 documentId)
@@ -626,17 +1025,25 @@ bool Page::startNavigation(const net::Url& input, NavigationKind kind, usize his
         m_client.pageOpenExternal(url);
         return true;
     }
+    leaveReader();
     bool post = request && request->post;
     bool replace = (request && request->replace) || (m_current && m_current->m_initialWindow);
     m_network.loop.cancel(m_scriptTimer);
     m_scriptTimer = net::TimerId();
     m_scriptAction = ScriptAction::None;
-    if (!post && kind != NavigationKind::Reload && m_current && hasFragment(url) && url.withoutFragment() == m_current->url().withoutFragment())
-        return navigateWithinDocument(url, kind, historyIndex, replace);
+    if (Content* content = activeContent(); !post && kind == NavigationKind::Normal && content && isFragmentNavigation(content->url(), url)) {
+        cancelPendingNavigation(*content);
+        content->navigateToFragment(url, replace);
+        return true;
+    }
     if (m_current && !m_current->prepareToUnload())
         return false;
     m_loader.cancel();
     discardPending();
+    if (m_currentReceiving) {
+        m_currentReceiving = false;
+        m_current->endInput();
+    }
     m_pendingBody.clear();
     m_pendingHeaders.clear();
     m_pendingReplace = replace;
@@ -646,6 +1053,21 @@ bool Page::startNavigation(const net::Url& input, NavigationKind kind, usize his
     m_navigationInitialBlank = m_current && m_current->m_initialWindow;
     m_navigationGroupSwitch = false;
     m_pendingUrl = url.clone();
+    m_pendingSource = request ? request->source : Ref<DocumentSource>();
+    if (kind != NavigationKind::Normal && historyIndex < m_history.size())
+        m_pendingSource = m_history[historyIndex].page->source;
+    m_pendingInitiator = net::Url();
+    m_pendingReferrer = net::Url();
+    m_pendingReferrerPolicy = request ? request->referrerPolicy : net::LoadOptions().referrerPolicy;
+    if (kind != NavigationKind::Normal && historyIndex < m_history.size()) {
+        const HistoryRecord& record = *m_history[historyIndex].page;
+        m_pendingInitiator = record.initiator.clone();
+        m_pendingReferrer = record.referrer.clone();
+        m_pendingReferrerPolicy = record.referrerPolicy;
+    } else if (!typed && m_current) {
+        m_pendingInitiator = request && request->initiator.isValid() ? request->initiator.clone() : m_current->url().clone();
+        m_pendingReferrer = request && request->referrer.isValid() ? request->referrer.clone() : m_current->url().clone();
+    }
     m_pendingKind = kind;
     m_pendingHistoryIndex = historyIndex;
     m_pendingError = net::NetError::None;
@@ -654,6 +1076,8 @@ bool Page::startNavigation(const net::Url& input, NavigationKind kind, usize his
     m_navigationTiming.type = kind == NavigationKind::Reload ? 1 : kind == NavigationKind::History ? 2 : 0;
     m_httpsUpgradeFallback = typed;
     m_loading = true;
+    if (chooseDesktopMode(url) && m_current && m_current->url().hostname() == url.hostname())
+        m_modeChanged = true;
     m_client.pageNavigationStarted(url);
     if (url.scheme() == StringView("about")) {
         loadGenerated(url, StringView(), StringView());
@@ -661,19 +1085,23 @@ bool Page::startNavigation(const net::Url& input, NavigationKind kind, usize his
     }
     net::LoadOptions options;
     options.traceNavigation = m_traceNavigation;
+    options.group = &m_loads;
     options.topLevelNavigation = true;
     options.userActivated = userActivated;
     options.siteForCookies = &url;
-    if (kind == NavigationKind::Reload)
+    if (m_modeChanged)
+        options.cacheMode = net::CacheMode::Reload;
+    else if (kind == NavigationKind::Reload)
         options.cacheMode = net::CacheMode::NoCache;
     else if (kind == NavigationKind::History)
         options.cacheMode = net::CacheMode::ForceCache;
-    if (!typed && kind == NavigationKind::Normal && m_current) {
-        options.initiator = request && request->initiator.isValid() ? &request->initiator : &m_current->url();
-        options.referrer = request && request->referrer.isValid() ? &request->referrer : &m_current->url();
-        if (request)
-            options.referrerPolicy = request->referrerPolicy;
+    if (kind != NavigationKind::Reload) {
+        options.initiator = m_pendingInitiator.isValid() ? &m_pendingInitiator : nullptr;
+        options.referrer = m_pendingReferrer.isValid() ? &m_pendingReferrer : nullptr;
+        options.referrerPolicy = m_pendingReferrerPolicy;
     }
+    if (request && !typed && m_current)
+        options.blobEntry = request->blob;
     if (post) {
         m_pendingBody = move(request->body);
         m_pendingHeaders.add("Content-Type", StringView(request->contentType.data(), request->contentType.size()));
@@ -688,58 +1116,138 @@ bool Page::startNavigation(const net::Url& input, NavigationKind kind, usize his
     return true;
 }
 
-bool Page::navigateWithinDocument(const net::Url& url, NavigationKind kind, usize historyIndex, bool replace)
+void Page::cancelPendingNavigation(const Content& content)
 {
+    if (&content == m_pending || m_currentReceiving)
+        return;
     m_loader.cancel();
     discardPending();
     if (m_loading) {
         m_loading = false;
-        m_client.pageNavigationFinished(net::NetError::Aborted);
+        abandonNavigation(net::NetError::Aborted);
     }
-    bool hashChanged = url.hash() != m_current->url().hash();
-    m_current->replaceUrl(url.clone());
-    if (kind == NavigationKind::History)
-        m_historyIndex = historyIndex;
-    else
-        recordHistory(url, m_current->documentId(), replace);
-    m_client.pageContentChanged();
-    scrollToFragment(*m_current, fragmentOf(url));
-    m_current->dispatchHistoryEvents(true, hashChanged);
-    return true;
 }
 
-void Page::recordHistory(const net::Url& url, u32 documentId, bool replace)
+bool Page::restoresScroll(const HistoryRecord& record) const
 {
-    if (replace && !m_history.isEmpty()) {
-        m_history[m_historyIndex].url = url.clone();
-        m_history[m_historyIndex].documentId = documentId;
+    return m_pendingKind != NavigationKind::Normal && !record.manualScrollRestoration && (record.scrollX || record.scrollY);
+}
+
+void Page::saveScrollPosition()
+{
+    Content* content = m_pendingRecorded ? m_pending : m_current;
+    if (!content || m_historyIndex >= m_history.size() || (content == m_current && m_restoringScroll))
+        return;
+    HistoryStep& step = m_history[m_historyIndex];
+    if (step.page.get() != content->m_history.get())
+        return;
+    if (content == m_pending && restoresScroll(*step.page))
+        return;
+    content->saveHistoryScroll();
+    content->saveFrameScroll(step.frames);
+}
+
+void Page::restoreScrollPosition(bool loaded)
+{
+    if (!m_restoringScroll || !m_current)
+        return;
+    if (!loaded) {
+        script::ViewportMetrics metrics;
+        m_current->scriptViewport(metrics);
+        if (m_current->contentHeight() - metrics.height < m_restoreY || m_current->contentWidth() - metrics.width < m_restoreX)
+            return;
+    }
+    m_restoringScroll = false;
+    m_current->applyViewportScroll(m_restoreX, m_restoreY);
+}
+
+void Page::contentHistoryChanged(Content& content)
+{
+    if (&content == m_current)
+        m_client.pageContentChanged();
+}
+
+void Page::addHistoryStep(const Ref<HistoryRecord>& record, const Ref<HistoryRecord>& previous, bool replace)
+{
+    if (m_history.isEmpty()) {
+        if (!record->frameId)
+            m_history.push(HistoryStep { record, {} });
         return;
     }
-    if (!m_history.isEmpty()) {
-        while (m_history.size() > m_historyIndex + 1)
-            m_history.pop();
+    const auto setFrame = [&](HistoryStep& step, const Ref<HistoryRecord>& value) {
+        for (auto& frame : step.frames) {
+            if (frame->frameId == value->frameId) {
+                frame = value;
+                return;
+            }
+        }
+        step.frames.push(value);
+    };
+    const auto setPage = [&](HistoryStep& step) {
+        if (step.page->documentId != record->documentId)
+            step.frames.clear();
+        step.page = record;
+    };
+    if (replace) {
+        for (auto& step : m_history) {
+            if (previous && step.page.get() == previous.get())
+                setPage(step);
+            for (auto& frame : step.frames) {
+                if (previous && frame.get() == previous.get())
+                    frame = record;
+            }
+        }
+        if (record->frameId)
+            setFrame(m_history[m_historyIndex], record);
+        else
+            setPage(m_history[m_historyIndex]);
+        return;
     }
+    if (record->frameId && previous)
+        setFrame(m_history[m_historyIndex], previous);
+    HistoryStep next { m_history[m_historyIndex].page, {} };
+    for (const auto& frame : m_history[m_historyIndex].frames)
+        next.frames.push(frame);
+    if (record->frameId)
+        setFrame(next, record);
+    else
+        setPage(next);
+    while (m_history.size() > m_historyIndex + 1)
+        m_history.pop();
     if (m_history.size() >= kMaximumHistory)
         m_history.remove(0);
-    m_history.push(HistoryEntry { url.clone(), documentId });
+    m_history.push(move(next));
     m_historyIndex = m_history.size() - 1;
 }
 
-bool Page::scrollToFragment(const Content& content, StringView fragment)
+void Page::mergeHistorySteps()
 {
-    Vector<char> decoded;
-    percentDecode(fragment, decoded);
-    StringView name(decoded.data(), decoded.size());
-    float x = 0;
-    float y = 0;
-    if (name.isEmpty() || name.equalsIgnoringAsciiCase("top")) {
-        m_client.pageScrollRequested(0, 0);
-        return true;
+    for (usize index = 1; index < m_history.size();) {
+        const HistoryStep& step = m_history[index];
+        const HistoryStep& before = m_history[index - 1];
+        bool same = step.page.get() == before.page.get();
+        for (const auto& frame : step.frames) {
+            for (const auto& other : before.frames)
+                same = same && (other->frameId != frame->frameId || other.get() == frame.get());
+        }
+        if (!same) {
+            ++index;
+            continue;
+        }
+        const usize merged = m_historyIndex == index - 1 ? index : index - 1;
+        m_history.remove(merged);
+        if (m_historyIndex > index - 1)
+            --m_historyIndex;
     }
-    if (!content.fragmentPosition(name, x, y) && !content.fragmentPosition(fragment, x, y))
-        return false;
-    m_client.pageScrollRequested(x, y);
-    return true;
+}
+
+void Page::adoptHistory(Content& content)
+{
+    if (m_pendingKind == NavigationKind::Normal || m_pendingHistoryIndex >= m_history.size())
+        return;
+    const auto& record = m_history[m_pendingHistoryIndex].page;
+    if (content.accepts(*record))
+        content.setHistory(record);
 }
 
 void Page::enforceOpenerPolicy(const net::Url& url, const net::HeaderList& headers)
@@ -760,10 +1268,42 @@ void Page::replaceBrowsingContext()
     m_group = m_contextId;
     m_opener = ~0u;
     m_name.clear();
-    if (m_owner->m_focusedContext == previous)
-        m_owner->m_focusedContext = m_contextId;
+    if (m_windows->focusedContext == previous)
+        m_windows->focusedContext = m_contextId;
     if (m_pending)
         m_pending->m_frameId = m_contextId;
+}
+
+void Page::enterPendingHistory()
+{
+    if (m_pendingRecorded)
+        return;
+    saveScrollPosition();
+    m_pendingRecorded = true;
+    const Ref<HistoryRecord> record = m_pending->m_history;
+    record->initiator = m_pendingInitiator.clone();
+    record->referrer = m_pendingReferrer.clone();
+    record->referrerPolicy = m_pendingReferrerPolicy;
+    if (m_pendingKind == NavigationKind::Normal || m_pendingHistoryIndex >= m_history.size()) {
+        addHistoryStep(record, {}, m_pendingReplace);
+        return;
+    }
+    m_historyIndex = m_pendingHistoryIndex;
+    const Ref<HistoryRecord> previous = m_history[m_historyIndex].page;
+    const u32 documentId = previous->documentId;
+    for (auto& step : m_history) {
+        if (step.page.get() == previous.get()) {
+            step.page = record;
+            step.frames.clear();
+        } else if (step.page->documentId == documentId && m_pending->accepts(*step.page)) {
+            step.page->documentId = m_pending->documentId();
+            step.page->origin = record->origin.clone();
+            step.frames.clear();
+        }
+    }
+    record->documentId = m_pending->documentId();
+    record->url = m_pending->url().clone();
+    mergeHistorySteps();
 }
 
 void Page::onResourceRedirect(const net::Url& url, u16)
@@ -773,6 +1313,8 @@ void Page::onResourceRedirect(const net::Url& url, u16)
     ++m_navigationTiming.redirects;
     m_pendingUrl = url.clone();
     m_httpsUpgradeFallback = false;
+    if (chooseDesktopMode(url))
+        m_loader.setUserAgent(m_loads.userAgent());
     m_client.pageNavigationStarted(url);
 }
 
@@ -781,18 +1323,26 @@ void Page::onResourceResponse(const net::Url& url, u16 status, const net::Header
     if (status == 204 || status == 205) {
         m_loader.cancel();
         m_loading = false;
-        m_client.pageNavigationFinished(net::NetError::None);
+        abandonNavigation(net::NetError::None);
         return;
     }
     net::MimeType mime;
-    StringView typeHeader = headers.get("content-type");
-    bool parsed = !typeHeader.isEmpty() && net::MimeType::parse(typeHeader, mime);
+    bool parsed = net::MimeType::extract(headers, mime);
     StringView essence = parsed ? mime.essence() : StringView();
     StringView disposition = headers.get("content-disposition").trimmedAsciiWhitespace();
-    ResponseKind kind = classify(essence);
-    if (disposition.length() >= 10 && disposition.substring(0, 10).equalsIgnoringAsciiCase("attachment"))
-        kind = ResponseKind::Unsupported;
-    if (kind == ResponseKind::Unsupported) {
+    ContentKind contentKind;
+    const bool attachment = disposition.length() >= 10 && disposition.substring(0, 10).equalsIgnoringAsciiCase("attachment");
+    if (!contentKindForType(essence, contentKind) || attachment) {
+        if (status < 400 && !(m_popupSandbox & Content::kSandboxDownloads) && contentDownload(downloadFromResponse(m_loader, url, headers))) {
+            m_loader.cancel();
+            m_loading = false;
+            abandonNavigation(net::NetError::None);
+            if (m_scriptOpened && !m_closing && (!m_current || m_current->m_initialWindow)) {
+                m_closing = true;
+                scheduleScriptAction(ScriptAction::Close);
+            }
+            return;
+        }
         net::Url target = url.clone();
         m_loader.cancel();
         Vector<char> message;
@@ -814,12 +1364,15 @@ void Page::onResourceResponse(const net::Url& url, u16 status, const net::Header
         loadGenerated(url, "Page unavailable", "The document's opener policy is incompatible with its inherited sandbox.");
         return;
     }
+    m_modeChanged = false;
     m_pending = createContent(url);
     m_pending->m_openerPolicy = m_navigationOpenerPolicy;
     m_pending->setReferrer(m_loader.requestReferrer());
     m_pending->setReferrerPolicy(headers.get("referrer-policy"));
+    m_pending->setInsecureRequestPolicy(headers);
     m_pending->setLastModified(headers.get("last-modified"));
     m_pending->setServerTiming(headers);
+    m_pending->setPermissionsPolicy(headers);
     if (url.scheme() == "blob") {
         const auto& origin = m_loader.responseOrigin();
         m_pending->setOriginOverride(origin);
@@ -832,11 +1385,13 @@ void Page::onResourceResponse(const net::Url& url, u16 status, const net::Header
         net::Url::parse("about:blank", nullptr, origin);
         m_pending->setOriginOverride(origin);
     }
+    adoptHistory(*m_pending);
     m_navigationTiming.responseStart = platform::monotonicMicroseconds();
+    m_navigationTiming.fetchStart = m_loader.timing().fetchStart;
+    m_navigationTiming.requestStart = m_loader.timing().requestStart;
+    m_navigationTiming.protocol = m_loader.lastHopProtocol();
     m_pending->setNavigationTiming(m_navigationTiming);
     StringView charset = parsed ? mime.parameter("charset") : StringView();
-    const auto contentKind = kind == ResponseKind::Html ? ContentKind::Html
-        : kind == ResponseKind::Xml ? ContentKind::Xml : kind == ResponseKind::Image ? ContentKind::Image : ContentKind::Text;
     m_pendingImage = contentKind == ContentKind::Image;
     m_pending->m_miniAppBridge = status >= 200 && status < 300 && contentKind == ContentKind::Html
         && !m_pending->m_opaqueOrigin && m_miniAppOrigin.isValid()
@@ -848,7 +1403,7 @@ void Page::onResourceResponse(const net::Url& url, u16 status, const net::Header
         m_current->unload();
     if (m_navigationGroupSwitch)
         replaceBrowsingContext();
-    if (!m_pending->begin(contentKind, charset, kind == ResponseKind::Xml ? essence : StringView(), reuseWindow ? m_current : nullptr)) {
+    if (!m_pending->begin(contentKind, charset, contentKind == ContentKind::Html ? StringView() : essence, reuseWindow ? m_current : nullptr)) {
         m_loader.cancel();
         discardPending();
         loadGenerated(url, "Page unavailable", StringView::fromCString(net::describeNetError(net::NetError::OutOfMemory)));
@@ -863,9 +1418,11 @@ void Page::onResourceResponse(const net::Url& url, u16 status, const net::Header
 
 void Page::onResourceData(const u8* data, usize length)
 {
-    if (m_pending && !m_pending->append(data, length)) {
-        net::Url url = m_pending->url().clone();
+    Content* content = m_pending ? m_pending : m_currentReceiving ? m_current : nullptr;
+    if (content && !content->append(data, length)) {
+        net::Url url = content->url().clone();
         m_loader.cancel();
+        m_currentReceiving = false;
         discardPending();
         loadGenerated(url, "Page unavailable", StringView::fromCString(net::describeNetError(net::NetError::OutOfMemory)));
     }
@@ -878,11 +1435,17 @@ void Page::onResourceFinished(net::NetError error)
         return;
     if (m_pending) {
         m_pendingError = error;
-        m_pending->finishNavigationTiming();
+        m_pending->finishNavigationTiming(m_loader.timing());
         if (m_pendingImage)
             m_pending->finishImage(error == net::NetError::None);
         else
             m_pending->finish();
+        return;
+    }
+    if (m_currentReceiving) {
+        m_pendingError = error;
+        m_current->finishNavigationTiming(m_loader.timing());
+        m_current->finish();
         return;
     }
     if (error == net::NetError::None)
@@ -900,6 +1463,7 @@ void Page::onResourceFinished(net::NetError error)
         }
     }
     net::Url url = m_loader.url().isValid() ? m_loader.url().clone() : m_pendingUrl.clone();
+    m_pendingError = error;
     loadGenerated(url, "Page unavailable", StringView::fromCString(net::describeNetError(error)));
 }
 
@@ -908,16 +1472,20 @@ void Page::loadGenerated(const net::Url& url, StringView title, StringView messa
     discardPending();
     m_pending = createContent(url);
     const bool home = url.href() == "about:home" || url.href() == "about:matterhorn";
-    if (home || !title.isEmpty())
+    if (home || !title.isEmpty()) {
         m_pending->m_runtime = nullptr;
-    if (title.isEmpty() && url.href() == "about:blank" && m_current) {
-        m_pending->inheritWindow(*m_current, m_popupSandbox);
+        m_pending->m_desktopLayout = false;
+    }
+    if (title.isEmpty() && url.scheme() == "about" && url.pathname() == "blank" && m_pendingSource) {
+        m_pending->m_openerPolicy = m_navigationOpenerPolicy;
+        m_pending->inheritWindow(m_pendingSource, m_popupSandbox);
     } else {
         m_pending->m_opaqueOrigin = true;
         net::Url origin;
         net::Url::parse("about:blank", nullptr, origin);
         m_pending->setOriginOverride(origin);
     }
+    adoptHistory(*m_pending);
     Vector<char> html;
     if (!title.isEmpty()) {
         appendText(html, "<!DOCTYPE html><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>");
@@ -969,14 +1537,47 @@ void Page::loadGenerated(const net::Url& url, StringView title, StringView messa
 
 void Page::contentReady(Content& content)
 {
-    if (&content == m_pending)
+    if (&content == m_pending) {
         commit();
+        finishCommitted();
+    } else if (&content == m_current && m_currentReceiving) {
+        flush();
+        finishCommitted();
+    }
+}
+
+bool Page::contentShowable(Content& content)
+{
+    const bool returning = m_released.record.get() == content.m_history.get() && (m_released.scrollX || m_released.scrollY);
+    if (&content != m_pending || !m_pendingEntered || returning || restoresScroll(*content.m_history))
+        return false;
+    commit();
+    m_currentReceiving = true;
+    return true;
 }
 
 void Page::contentInvalidated(Content& content)
 {
     if (&content == m_current)
         flush();
+}
+
+void Page::traversalFired(void* opaque)
+{
+    Page& page = *static_cast<Page*>(opaque);
+    if (page.m_runtime && page.m_runtime->isRunning()) {
+        page.m_traversalTimer = page.m_network.loop.schedule(1, &traversalFired, &page);
+        return;
+    }
+    page.m_traversalTimer = net::TimerId();
+    if (page.m_traversals.isEmpty())
+        return;
+    const auto target = static_cast<usize>(page.m_traversals[0]);
+    page.m_traversals.remove(0);
+    if (!page.m_traversals.isEmpty())
+        page.m_traversalTimer = page.m_network.loop.schedule(0, &traversalFired, &page);
+    if (target != page.m_historyIndex)
+        page.traverse(target);
 }
 
 void Page::scheduleScriptAction(ScriptAction action)
@@ -1000,15 +1601,7 @@ void Page::scriptActionFired(void* opaque)
     case ScriptAction::Close: {
         if (!page.closeWindow())
             break;
-        auto& windows = page.m_owner->m_windows;
-        for (usize index = 0; index < windows.size(); ++index) {
-            if (windows[index] == &page) {
-                windows.remove(index);
-                break;
-            }
-        }
-        destroyAt(&page);
-        memory::deallocate(Pool::Base, &page, sizeof(Page));
+        destroyWindow(page);
         break;
     }
     case ScriptAction::None:
@@ -1021,15 +1614,53 @@ void Page::scriptActionFired(void* opaque)
     case ScriptAction::Reload:
         page.reload();
         break;
-    case ScriptAction::Traverse: {
-        i64 target = static_cast<i64>(page.m_historyIndex) + page.m_scriptDelta;
-        if (page.m_scriptDelta == 0)
-            page.reload();
-        else if (target >= 0 && static_cast<u64>(target) < page.m_history.size())
-            page.traverse(static_cast<usize>(target));
+    case ScriptAction::ReleaseMemory: {
+        page.releaseForMemory("script heap limit");
         break;
     }
     }
+}
+
+void Page::restPausedMedia()
+{
+    if (m_current && m_current->playsMedia())
+        m_current->restPausedMedia();
+}
+
+void Page::releaseForMemory(const char* reason)
+{
+    platform::SystemMemory memory;
+    platform::readSystemMemory(memory);
+    platform::trace::notice("Matterhorn closed a page for lack of memory: %s, available %u of %u MB, own %u MB, scripts %u MB, windows %u",
+        reason, static_cast<unsigned>(memory.available >> 20), static_cast<unsigned>(memory.total >> 20), static_cast<unsigned>(memory.used >> 20),
+        m_runtime ? static_cast<unsigned>(js::heapSize(m_runtime->raw()) >> 20) : 0u, static_cast<unsigned>(m_windows->pages.size()));
+    for (auto* window : m_windows->pages)
+        window->releaseDocument();
+    if (m_runtime)
+        m_runtime->recoverFromExhaustion();
+}
+
+void Page::releaseDocument()
+{
+    leaveReader();
+    Content* content = m_pending ? m_pending : m_current;
+    if (!content || !content->runsScripts())
+        return;
+    m_loader.cancel();
+    if (content == m_current && m_historyIndex < m_history.size()) {
+        m_released = {};
+        content->saveHistoryScroll();
+        content->collectTypedFields(m_released.fields);
+        m_released.record = m_history[m_historyIndex].page;
+        m_released.scrollX = m_released.record->scrollX;
+        m_released.scrollY = m_released.record->scrollY;
+        m_pendingKind = NavigationKind::Reload;
+        m_pendingHistoryIndex = m_historyIndex;
+    }
+    platform::trace::event("page.released", m_traceNavigation, "doc=%u", content->documentId());
+    const net::Url url = content->url().clone();
+    m_pendingError = net::NetError::OutOfMemory;
+    loadGenerated(url, "Page unavailable", "This page used too much memory and was stopped.");
 }
 
 void Page::contentCancelNavigation(Content& content)
@@ -1039,22 +1670,37 @@ void Page::contentCancelNavigation(Content& content)
     m_scriptTimer = {};
     m_scriptAction = ScriptAction::None;
     m_scriptRequest = {};
+    const bool aborted = m_loading && &content == m_current && !m_currentReceiving;
     m_loading = false;
     if (m_pending && m_pending != &content)
         discardPending();
+    if (aborted)
+        abandonNavigation(net::NetError::Aborted);
 }
 
 usize Page::contentHistoryLength(const Content& content) const
 {
-    if (m_pendingEntered && m_pending == &content && m_pendingKind == NavigationKind::Normal && !m_pendingReplace)
+    if (m_pendingEntered && !m_pendingRecorded && m_pending == &content && m_pendingKind == NavigationKind::Normal && !m_pendingReplace)
         return m_history.isEmpty() ? 1 : m_historyIndex + 2;
     return m_history.isEmpty() ? 1 : m_history.size();
 }
 
 void Page::contentNavigate(Content& content, NavigationRequest&& request)
 {
-    if (&content != m_current && &content != m_pending)
+    if ((&content != m_current && &content != m_pending) || request.url.scheme() == "data")
         return;
+    if (&content == activeContent() && !request.post && isFragmentNavigation(content.url(), request.url)) {
+        content.navigateToFragment(request.url, request.replace);
+        return;
+    }
+    if (!request.post && request.url.href() == content.url().href() && request.initiator.isValid() && net::isSameOrigin(request.initiator, content.scriptOriginUrl()))
+        request.replace = true;
+    if (m_covered) {
+        request.initiator = net::Url();
+        request.referrer = net::Url();
+        request.replace = false;
+        request.source = m_covered->source();
+    }
     m_scriptRequest = move(request);
     scheduleScriptAction(ScriptAction::Navigate);
 }
@@ -1067,24 +1713,102 @@ void Page::contentReload(Content& content)
 
 void Page::contentTraverse(Content& content, i32 delta)
 {
-    if (&content != m_current)
+    if (&content != activeContent())
         return;
-    m_scriptDelta = delta;
-    scheduleScriptAction(ScriptAction::Traverse);
+    if (!delta) {
+        contentReload(content);
+        return;
+    }
+    const i64 base = m_traversals.isEmpty() ? static_cast<i64>(m_historyIndex) : m_traversals.last();
+    const i64 target = base + delta;
+    if (target < 0 || static_cast<u64>(target) >= m_history.size())
+        return;
+    m_traversals.push(static_cast<i32>(target));
+    if (!m_traversalTimer.isValid())
+        m_traversalTimer = m_network.loop.schedule(0, &traversalFired, this);
 }
 
-void Page::contentPushState(Content& content, const net::Url& url, bool replace)
+void Page::contentAddHistory(Content& content, const Ref<HistoryRecord>& record, bool replace)
+{
+    if (&content != activeContent() || m_covered)
+        return;
+    if (&content == m_pending)
+        enterPendingHistory();
+    saveScrollPosition();
+    addHistoryStep(record, content.m_history, replace || content.m_initialWindow);
+}
+
+void Page::contentAddFrameHistory(Content& root, const Ref<HistoryRecord>& record, const Ref<HistoryRecord>& previous, bool replace)
+{
+    if (&root != activeContent())
+        return;
+    if (&root == m_pending)
+        enterPendingHistory();
+    saveScrollPosition();
+    addHistoryStep(record, previous, replace);
+    m_client.pageContentChanged();
+}
+
+void Page::contentFrameRemoved(Content& root, u32 frameId)
+{
+    if (&root != activeContent())
+        return;
+    for (auto& step : m_history) {
+        for (usize index = step.frames.size(); index; --index) {
+            if (step.frames[index - 1]->frameId == frameId)
+                step.frames.remove(index - 1);
+        }
+    }
+    mergeHistorySteps();
+}
+
+void Page::contentLoadComplete(Content& content)
 {
     if (&content != m_current)
         return;
-    recordHistory(url, content.documentId(), replace);
-    m_client.pageContentChanged();
+    flush();
+    restoreScrollPosition(true);
+}
+
+void Page::contentReplaceDocument(Content& content, StringView markup)
+{
+    if (&content != m_current)
+        return;
+    m_loader.cancel();
+    discardPending();
+    m_currentReceiving = false;
+    m_pendingKind = NavigationKind::Normal;
+    m_pendingReplace = true;
+    m_pendingError = net::NetError::None;
+    m_navigationGroupSwitch = false;
+    m_loading = true;
+    m_client.pageNavigationStarted(content.url());
+    m_pending = createContent(content.url());
+    m_pending->m_sandboxFlags = content.m_sandboxFlags;
+    m_pending->m_openerPolicy = content.m_openerPolicy;
+    m_pending->m_opaqueOrigin = content.m_opaqueOrigin;
+    m_pending->m_opaqueOriginId = content.m_opaqueOriginId;
+    m_pending->m_frameBase = content.m_frameBase.clone();
+    m_pending->m_documentReferrerPolicy = content.m_documentReferrerPolicy;
+    m_pending->setOriginOverride(content.scriptOriginUrl());
+    m_pending->m_history->source = content.m_history->source;
+    m_pending->setReferrer(content.scriptReferrer());
+    content.unload();
+    if (!m_pending->begin(ContentKind::Html, "utf-8")) {
+        const net::Url url = content.url().clone();
+        loadGenerated(url, "Page unavailable", StringView::fromCString(net::describeNetError(net::NetError::OutOfMemory)));
+        return;
+    }
+    m_pendingEntered = true;
+    m_pending->append(reinterpret_cast<const u8*>(markup.data()), markup.length());
+    m_pending->finish();
 }
 
 void Page::contentScroll(Content& content, float x, float y)
 {
     if (&content == m_current) {
-        if (m_owner->m_focusedContext == m_contextId) m_client.pageScrollRequested(x, y);
+        m_restoringScroll = false;
+        if (m_windows->focusedContext == m_contextId) m_client.pageScrollRequested(x, y);
         else content.setScrollPosition(x, y);
     }
 }
@@ -1097,7 +1821,7 @@ void Page::contentZoom(Content& content, const TouchZoom& zoom)
 
 bool Page::contentPan(Content& content, const PanGesture& gesture)
 {
-    return &content == m_current && m_owner->m_focusedContext == m_contextId && m_client.pagePanStarted(gesture);
+    return &content == m_current && m_windows->focusedContext == m_contextId && m_client.pagePanStarted(gesture);
 }
 
 void Page::contentPanMoved(Content& content, u64 scroller, float x, float y)
@@ -1115,47 +1839,73 @@ bool Page::contentDialog(Content& content, script::DialogKind kind, StringView m
 
 void Page::contentTextInput(Content& content, TextInputState&& state)
 {
-    if (&content == m_current && m_owner->m_focusedContext == m_contextId)
+    if (&content == m_current && m_windows->focusedContext == m_contextId)
         m_client.pageTextInput(move(state));
+}
+
+void Page::contentChoices(ChoiceList&& list)
+{
+    if (m_current && m_current->documentId() == list.documentId)
+        m_client.pageChoices(move(list));
+}
+
+void Page::contentChooseFiles(FileRequest&& request)
+{
+    if (m_current && m_current->documentId() == request.documentId)
+        m_client.pageChooseFiles(move(request));
 }
 
 void Page::commit()
 {
     platform::trace::Scope timing("page.commit", m_traceNavigation, {}, true);
     platform::trace::event("page.document", m_traceNavigation, "doc=%u", m_pending ? m_pending->documentId() : 0);
+    enterPendingHistory();
     Content* content = m_pending;
     m_pending = nullptr;
+    m_pendingRecorded = false;
     m_pendingEntered = false;
     m_pendingImage = false;
     content->layout(m_screen);
     if (m_current) {
+        if (m_current->wantsFullscreen())
+            m_client.pageFullscreenRequested(false);
         m_current->unload();
+        if (m_current->m_frameId == content->m_frameId)
+            m_current->releaseWindow();
         m_client.pageTextInput(TextInputState {});
         destroyAt(m_current);
         memory::deallocate(Pool::Base, m_current, sizeof(Content));
+        if (m_runtime)
+            m_runtime->collectClosedPages();
     }
     m_current = content;
-    switch (m_pendingKind) {
-    case NavigationKind::Normal:
-        recordHistory(content->url(), content->documentId(), m_pendingReplace);
-        break;
-    case NavigationKind::Reload:
-    case NavigationKind::History:
-        if (m_pendingHistoryIndex < m_history.size()) {
-            m_historyIndex = m_pendingHistoryIndex;
-            m_history[m_historyIndex] = HistoryEntry { content->url().clone(), content->documentId() };
-        } else {
-            recordHistory(content->url(), content->documentId(), false);
-        }
-        break;
+    HistoryRecord& record = *content->m_history;
+    if (content->runsScripts() && m_released.record.get() == &record) {
+        record.scrollX = m_released.scrollX;
+        record.scrollY = m_released.scrollY;
+        content->setTypedFields(move(m_released.fields));
+        m_released = {};
     }
+    m_restoringScroll = restoresScroll(record);
+    m_restoreX = record.scrollX;
+    m_restoreY = record.scrollY;
     m_pendingReplace = false;
     m_pendingBody = Vector<u8>();
     ++m_generation;
-    m_loading = false;
     m_client.pageContentChanged();
-    if (hasFragment(content->url()))
-        scrollToFragment(*content, fragmentOf(content->url()));
+}
+
+void Page::finishCommitted()
+{
+    m_loading = false;
+    m_currentReceiving = false;
+    const Content* content = m_current;
+    if (m_restoringScroll)
+        restoreScrollPosition(content->m_windowLoaded);
+    else if (content->scrollX() || content->scrollY())
+        contentScroll(*m_current, content->scrollX(), content->scrollY());
+    else if (hasFragment(content->url()))
+        m_current->followFragment(false);
     m_client.pageNavigationFinished(m_pendingError);
 }
 

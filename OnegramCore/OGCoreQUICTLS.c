@@ -63,6 +63,7 @@ struct OGQUICTLS {
     uint8_t clientSecrets[OGQUICLevelCount][32];
     uint8_t serverSecrets[OGQUICLevelCount][32];
     uint8_t handshakeSecret[32];
+    uint8_t exporterSecret[32];
     uint8_t *peerParameters;
     size_t peerParametersLength;
     uint8_t *certificates[OGTLSCertificateLimit];
@@ -121,10 +122,10 @@ void OGQUICHKDFExtract(const uint8_t *salt, size_t saltLength, const uint8_t *se
     HMAC(EVP_sha256(), saltLength ? salt : zero, saltLength ? (int)saltLength : 32, secretLength ? secret : zero, secretLength ? secretLength : 32, out, &written);
 }
 
-void OGQUICHKDFExpandLabel(const uint8_t secret[32], const char *label, const uint8_t *context, size_t contextLength, uint8_t *out, size_t length)
+static void OGTLSExpandLabel(const uint8_t secret[32], const uint8_t *label, size_t labelLength, const uint8_t *context, size_t contextLength, uint8_t *out, size_t length)
 {
     uint8_t info[2 + 1 + 255 + 1 + 255 + 1], block[32];
-    size_t labelLength = strlen(label), infoLength = 0, produced = 0;
+    size_t infoLength = 0, produced = 0;
     uint8_t counter = 1;
     info[infoLength++] = (uint8_t)(length >> 8);
     info[infoLength++] = (uint8_t)length;
@@ -154,6 +155,11 @@ void OGQUICHKDFExpandLabel(const uint8_t secret[32], const char *label, const ui
         produced += chunk;
         counter++;
     }
+}
+
+void OGQUICHKDFExpandLabel(const uint8_t secret[32], const char *label, const uint8_t *context, size_t contextLength, uint8_t *out, size_t length)
+{
+    OGTLSExpandLabel(secret, (const uint8_t *)label, strlen(label), context, contextLength, out, length);
 }
 
 static void OGTLSDeriveSecret(const uint8_t secret[32], const char *label, const uint8_t hash[32], uint8_t out[32])
@@ -321,6 +327,34 @@ static void OGTLSPatch24(OGQUICBuffer *buffer, size_t position)
     buffer->data[position + 2] = (uint8_t)value;
 }
 
+static size_t OGTLSEncodeProtocols(const char *protocols, uint8_t *out, size_t capacity)
+{
+    size_t length = 0;
+    while (*protocols) {
+        size_t size = strcspn(protocols, ",");
+        if (size) {
+            if (size > 255 || length + 1 + size > capacity) return 0;
+            out[length++] = (uint8_t)size;
+            memcpy(out + length, protocols, size);
+            length += size;
+        }
+        protocols += size;
+        if (*protocols) protocols++;
+    }
+    return length;
+}
+
+static int OGTLSOffersProtocol(const char *protocols, const uint8_t *name, size_t length)
+{
+    while (*protocols) {
+        size_t size = strcspn(protocols, ",");
+        if (size && size == length && !memcmp(protocols, name, length)) return 1;
+        protocols += size;
+        if (*protocols) protocols++;
+    }
+    return 0;
+}
+
 int OGQUICTLSStart(OGQUICTLS *tls)
 {
     static const uint8_t prefix[] = {OGTLSClientHello, 0, 0, 0, 3, 3};
@@ -330,11 +364,11 @@ int OGQUICTLSStart(OGQUICTLS *tls)
     static const uint8_t signatures[] = {0, 13, 0, 18, 0, 16, 4, 3, 8, 4, 4, 1, 5, 3, 8, 5, 5, 1, 8, 6, 6, 1};
     static const uint8_t versions[] = {0, 43, 0, 3, 2, 3, 4};
     OGQUICBuffer hello = {0};
-    uint8_t random[32], publicKey[32], address[16];
+    uint8_t random[32], publicKey[32], address[16], protocols[512];
     size_t extensions;
-    size_t serverNameLength = strlen(tls->serverName), alpnLength = strlen(tls->alpn);
+    size_t serverNameLength = strlen(tls->serverName), protocolsLength = OGTLSEncodeProtocols(tls->alpn, protocols, sizeof(protocols));
     int ok, curve;
-    if (!alpnLength || alpnLength > 255 || serverNameLength > 255) return 0;
+    if (!protocolsLength || serverNameLength > 255) return 0;
     if (tls->options.offerSecp256r1 && !OGTLSGenerateCurveShare(tls)) return 0;
     curve = tls->curveKey != NULL;
     OGTLSRandom(random, sizeof(random));
@@ -344,7 +378,7 @@ int OGQUICTLSStart(OGQUICTLS *tls)
     ok = ok && OGQUICBufferAppend(&hello, (const uint8_t *)"\0", 1) && OGQUICBufferAppend(&hello, ciphers, sizeof(ciphers));
     extensions = hello.length;
     ok = ok && OGTLSPut16(&hello, 0);
-    if (ok && serverNameLength && inet_pton(AF_INET, tls->serverName, address) != 1 && inet_pton(AF_INET6, tls->serverName, address) != 1) {
+    if (ok && serverNameLength && !tls->options.omitServerName && inet_pton(AF_INET, tls->serverName, address) != 1 && inet_pton(AF_INET6, tls->serverName, address) != 1) {
         ok = OGTLSPut16(&hello, 0) && OGTLSPut16(&hello, serverNameLength + 5) && OGTLSPut16(&hello, serverNameLength + 3) &&
             OGQUICBufferAppend(&hello, (const uint8_t *)"\0", 1) && OGTLSPut16(&hello, serverNameLength) &&
             OGQUICBufferAppend(&hello, (const uint8_t *)tls->serverName, serverNameLength);
@@ -357,11 +391,8 @@ int OGQUICTLSStart(OGQUICTLS *tls)
     if (ok && curve)
         ok = OGTLSPut16(&hello, 0x17) && OGTLSPut16(&hello, sizeof(tls->curvePublic)) &&
             OGQUICBufferAppend(&hello, tls->curvePublic, sizeof(tls->curvePublic));
-    ok = ok && OGTLSPut16(&hello, 16) && OGTLSPut16(&hello, alpnLength + 3) && OGTLSPut16(&hello, alpnLength + 1);
-    if (ok) {
-        uint8_t length = (uint8_t)alpnLength;
-        ok = OGQUICBufferAppend(&hello, &length, 1) && OGQUICBufferAppend(&hello, (const uint8_t *)tls->alpn, alpnLength);
-    }
+    ok = ok && OGTLSPut16(&hello, 16) && OGTLSPut16(&hello, protocolsLength + 2) && OGTLSPut16(&hello, protocolsLength) &&
+        OGQUICBufferAppend(&hello, protocols, protocolsLength);
     ok = ok && OGTLSPut16(&hello, 57) && OGTLSPut16(&hello, tls->transportParametersLength) &&
         OGQUICBufferAppend(&hello, tls->transportParameters, tls->transportParametersLength);
     if (!ok) {
@@ -461,7 +492,7 @@ static int OGTLSHandleEncryptedExtensions(OGQUICTLS *tls, const uint8_t *body, s
         if (offset + 4 + size > end) return OGTLSFail(tls, "bad extension");
         if (type == 16 && size >= 3) {
             size_t protocolLength = data[2];
-            alpnMatched = protocolLength + 3 <= size && protocolLength == strlen(tls->alpn) && !memcmp(data + 3, tls->alpn, protocolLength);
+            alpnMatched = protocolLength + 3 <= size && OGTLSOffersProtocol(tls->alpn, data + 3, protocolLength);
         }
         if (type == 57) {
             free(tls->peerParameters);
@@ -681,6 +712,7 @@ static int OGTLSHandleFinished(OGQUICTLS *tls, const uint8_t *body, size_t lengt
     OGQUICHKDFExtract(derived, 32, NULL, 0, master);
     OGTLSDeriveSecret(master, "c ap traffic", hash, tls->clientSecrets[OGQUICLevelApplication]);
     OGTLSDeriveSecret(master, "s ap traffic", hash, tls->serverSecrets[OGQUICLevelApplication]);
+    OGTLSDeriveSecret(master, "exp master", hash, tls->exporterSecret);
     if (tls->certificateRequested) {
         if (!OGTLSSendClientIdentity(tls)) {
             crypto_wipe(master, sizeof(master));
@@ -744,6 +776,19 @@ int OGQUICTLSSecrets(const OGQUICTLS *tls, int level, uint8_t clientSecret[32], 
     if (level <= OGQUICLevelInitial || level >= OGQUICLevelCount || !tls->secretsReady[level]) return 0;
     memcpy(clientSecret, tls->clientSecrets[level], 32);
     memcpy(serverSecret, tls->serverSecrets[level], 32);
+    return 1;
+}
+
+int OGQUICTLSExportKeyingMaterial(const OGQUICTLS *tls, const uint8_t *label, size_t labelLength, const uint8_t *context, size_t contextLength, uint8_t *out, size_t length)
+{
+    uint8_t secret[32], hash[32];
+    if (tls->state != OGTLSStateComplete || !labelLength || labelLength > 249 || !length || length > 255 * 32) return 0;
+    SHA256((const unsigned char *)"", 0, hash);
+    OGTLSExpandLabel(tls->exporterSecret, label, labelLength, hash, sizeof(hash), secret, sizeof(secret));
+    SHA256(contextLength ? context : (const uint8_t *)"", contextLength, hash);
+    OGQUICHKDFExpandLabel(secret, "exporter", hash, sizeof(hash), out, length);
+    crypto_wipe(secret, sizeof(secret));
+    crypto_wipe(hash, sizeof(hash));
     return 1;
 }
 

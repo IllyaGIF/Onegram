@@ -26,6 +26,7 @@
 #import "TGAppDelegate.h"
 
 #import "TGCustomAlertView.h"
+#import "TGCrashReportCenter.h"
 
 @interface TGSettingsController () <UITableViewDataSource, UITableViewDelegate, MFMailComposeViewControllerDelegate>
 
@@ -395,6 +396,7 @@
         if (okButtonPressed) {
             [TGDatabaseInstance() _dropChannels];
             TGDispatchAfter(1.0, dispatch_get_main_queue(), ^{
+                [TGCrashReportCenter prepareForExpectedTermination];
                 _exit(0);
             });
         }

@@ -599,7 +599,7 @@ static bool OGModernMessageHasSecondFlags(int32_t signature)
     {
         result.views = [is readInt32];
         if (modern)
-            OGModernDiscardInt32(is);
+            result.forwards = [is readInt32];
     }
     
     if (modernWord & (1 << 23))

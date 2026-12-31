@@ -135,7 +135,7 @@
         if (data == nil) {
             data = [[TGCachedUserData alloc] initWithAbout:nil groupsInCommonCount:0 groupsInCommon:nil supportsCalls:0 callsPrivate:0];
         }
-        return [[[[[data updateGroupsInCommonCount:userDesc.common_chats_count] updateSupportsCalls:userDesc.flags & (1 << 4)] updateCallsPrivate:userDesc.flags & (1 << 5)] updateBusinessInfo:businessInfo] updateBotVerification:botVerification];
+        return [userDesc updateContactFieldsInCachedData:[[[[[data updateGroupsInCommonCount:userDesc.common_chats_count] updateSupportsCalls:userDesc.flags & (1 << 4)] updateCallsPrivate:userDesc.flags & (1 << 5)] updateBusinessInfo:businessInfo] updateBotVerification:botVerification]];
     }];
     
     NSMutableDictionary *resultDict = [[NSMutableDictionary alloc] init];

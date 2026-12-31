@@ -52,7 +52,7 @@ ONEGRAM_WEB_APPS ?= 1
 ifneq ($(filter-out 0 1,$(ONEGRAM_WEB_APPS)),)
 $(error Unsupported ONEGRAM_WEB_APPS $(ONEGRAM_WEB_APPS); expected 0 or 1)
 endif
-ifeq ($(ONEGRAM_ARCH),armv7)
+ifneq ($(ONEGRAM_ARCH),armv6)
 ifeq ($(ONEGRAM_WEB_APPS),0)
 THEOS_OBJ_DIR_NAME := $(THEOS_OBJ_DIR_NAME)-nowebapps
 endif
@@ -122,6 +122,7 @@ CORE_JOBS ?= 8
 ARMV6_JOBS ?= $(CORE_JOBS)
 MATERIAL_JOBS ?= auto
 MATERIAL_SHARE ?= 1
+V8_JOBS ?= $(CORE_JOBS)
 XCODE_ARCLITE ?= $(ONEGRAM_ROOT)/theos/lib/libarclite_iphoneos.a
 XCODE_COMPILER_RT ?= $(ONEGRAM_ROOT)/theos/lib/libclang_rt.ios.a
 ifeq ($(ONEGRAM_ARCH),armv6)
@@ -180,11 +181,12 @@ ifeq ($(XCODE_TARGET),libLegacyComponents)
 libLegacyComponents_CFLAGS += -I$(ONEGRAM_ROOT)/OnegramPlatform
 endif
 ifeq ($(XCODE_TARGET),Telegram)
-ifeq ($(ONEGRAM_ARCH),armv7)
+ifneq ($(ONEGRAM_ARCH),armv6)
 ifeq ($(ONEGRAM_WEB_APPS),1)
 MATTERHORN_DIR := $(ONEGRAM_ROOT)/Matterhorn
 MATTERHORN_BUILD_DIR := $(abspath .theos/$(THEOS_OBJ_DIR_NAME)/matterhorn)
-MATTERHORN_OBJECT := $(MATTERHORN_BUILD_DIR)/Matterhorn.o
+MATTERHORN_OBJECT := $(MATTERHORN_BUILD_DIR)/Matterhorn.a
+V8_OUTPUT_DIR := $(abspath $(GENERATED_DIR))
 Telegram_LDFLAGS += "$(MATTERHORN_OBJECT)" '-Wl,-u,_OBJC_CLASS_$$_MHBrowserController' -framework CoreMedia -framework CoreVideo -lxml2
 Telegram_LINK_INPUTS += $(MATTERHORN_OBJECT)
 endif
@@ -199,7 +201,7 @@ Telegram_CFLAGS += -I$(ONEGRAM_ROOT)/OnegramRuntime -I$(ONEGRAM_ROOT)/OnegramPla
 Telegram_CFLAGS += -I$(ONEGRAM_ROOT)/theos/$(GENERATED_DIR)/libvpx/include
 Telegram_CFLAGS += -I$(ONEGRAM_ROOT)/theos/$(GENERATED_DIR)/pocketsphinx-config-$(ONEGRAM_ARCH) -I$(ONEGRAM_ROOT)/theos/$(GENERATED_DIR)/dependency-sources/pocketsphinx-5.0.4/include
 ifeq ($(ONEGRAM_MATERIAL),1)
-ONEGRAM_MATERIAL_SOURCES := ../Telegraph/TGMaterialBundle.m ../Telegraph/TGMaterialTheme.m ../Telegraph/TGMaterialRootController.m ../Telegraph/TGMaterialChatController.m ../Telegraph/TGMaterialChatAttachments.m ../Telegraph/TGMaterialFormRows.m ../Telegraph/TGMaterialFormView.m ../Telegraph/TGMaterialListView.m ../Telegraph/TGMaterialDialogPickerController.m ../Telegraph/TGMaterialNavigationBarDecorator.m ../Telegraph/TGMaterialImageSource.m ../Telegraph/TGMaterialMusicPlayerView.m ../Telegraph/TGMaterialMusicPlayerBarView.m ../Telegraph/TGMaterialMusicPlayerMiniView.m ../Telegraph/TGMaterialPlayerCoverView.m ../Telegraph/TGMaterialPlayerGlyphs.m ../Telegraph/TGMaterialPlayerIconButton.m ../Telegraph/TGMaterialRingPlayButton.m
+ONEGRAM_MATERIAL_SOURCES := ../Telegraph/TGMaterialBundle.m ../Telegraph/TGMaterialTheme.m ../Telegraph/TGMaterialColors.m ../Telegraph/TGMaterialPersonalColors.m ../Telegraph/TGMaterialColorChoicesItem.m ../Telegraph/TGMaterialColorsController.m ../Telegraph/TGMaterialRootController.m ../Telegraph/TGMaterialChatController.m ../Telegraph/TGMaterialChatAttachments.m ../Telegraph/TGMaterialChatMedia.m ../Telegraph/TGMaterialChatRecorder.m ../Telegraph/TGMaterialChatKeyboard.m ../Telegraph/TGMaterialFormRows.m ../Telegraph/TGMaterialFormView.m ../Telegraph/TGMaterialListView.m ../Telegraph/TGMaterialDialogPickerController.m ../Telegraph/TGMaterialNavigationBarDecorator.m ../Telegraph/TGMaterialImageSource.m ../Telegraph/TGMaterialMusicCover.m ../Telegraph/TGMaterialMusicPlayerView.m ../Telegraph/TGMaterialMusicPlayerBarView.m ../Telegraph/TGMaterialMusicPlayerMiniView.m ../Telegraph/TGMaterialPlayerCoverView.m ../Telegraph/TGMaterialPlayerLyricsView.m ../Telegraph/TGMaterialPlayerQueueView.m ../Telegraph/TGMaterialPlayerStyle.m ../Telegraph/TGMaterialPlayerStyleEditorView.m ../Telegraph/TGMaterialRingPlayButton.m
 Telegram_FILES += $(ONEGRAM_MATERIAL_SOURCES)
 $(foreach source,$(ONEGRAM_MATERIAL_SOURCES),$(eval $(source)_CFLAGS = -fobjc-arc -std=gnu99))
 Telegram_CFLAGS += -DONEGRAM_MATERIAL=1
@@ -295,9 +297,12 @@ before-all::
 	if test "$(ONEGRAM_MATERIAL)" = 1; then python3 scripts/build_material.py --arch "$(ONEGRAM_ARCH)" --deployment "$(ONEGRAM_DEPLOYMENT)" --sdk "$(ISYSROOT)" --toolchain "$(XCODE_TOOLCHAIN_DIR)" --arclite "$(XCODE_ARCLITE)" --tools generated/material-tools --output "$(GENERATED_DIR)/material" --jobs "$(MATERIAL_JOBS)" --share "$(MATERIAL_SHARE)"; fi && \
 	if test "$(ONEGRAM_PLUGINS)" = 1; then python3 scripts/build_python.py --arch "$(ONEGRAM_ARCH)" --sdk "$(ISYSROOT)" --toolchain "$(XCODE_TOOLCHAIN_DIR)" --deployment "$(ONEGRAM_DEPLOYMENT)" --jobs "$(CORE_JOBS)"; fi && \
 	if test "$(ONEGRAM_CHECKS)" = 1; then python3 scripts/preflight.py --toolchain "$(XCODE_TOOLCHAIN_DIR)" --sdk "$(ISYSROOT)" --sdk-version "$(ONEGRAM_SDK_VERSION)" --arclite "$(XCODE_ARCLITE)" --compiler-rt "$(XCODE_COMPILER_RT)"; fi
-ifeq ($(ONEGRAM_ARCH),armv7)
+ifneq ($(ONEGRAM_ARCH),armv6)
 ifeq ($(ONEGRAM_WEB_APPS),1)
-	@$(MAKE) --no-print-directory -C "$(MATTERHORN_DIR)" BUILD_DIR="$(MATTERHORN_BUILD_DIR)" ARCH="$(ONEGRAM_ARCH)" DEPLOYMENT="$(ONEGRAM_DEPLOYMENT)" SDK="$(ISYSROOT)" TOOLCHAIN="$(XCODE_TOOLCHAIN_DIR)"
+	@echo "V8 $(ONEGRAM_ARCH): $(V8_OUTPUT_DIR)/v8" >&$${ONEGRAM_LIVE_FD:-1}
+	@python3 "$(MATTERHORN_DIR)/tools/v8/build_v8.py" --arch "$(ONEGRAM_ARCH)" --sdk "$(ISYSROOT)" --toolchain "$(XCODE_TOOLCHAIN_DIR)" --deployment "$(ONEGRAM_DEPLOYMENT)" --host generated/v8-host --tools generated/material-tools --output "$(V8_OUTPUT_DIR)" --jobs "$(V8_JOBS)"
+	@echo "V8 $(ONEGRAM_ARCH) ready" >&$${ONEGRAM_LIVE_FD:-1}
+	@$(MAKE) --no-print-directory -C "$(MATTERHORN_DIR)" -f engine.mk BUILD_DIR="$(MATTERHORN_BUILD_DIR)" ARCH="$(ONEGRAM_ARCH)" DEPLOYMENT="$(ONEGRAM_DEPLOYMENT)" SDK="$(ISYSROOT)" TOOLCHAIN="$(XCODE_TOOLCHAIN_DIR)" V8_BUILD="$(V8_OUTPUT_DIR)/v8"
 endif
 endif
 	@$(MAKE) --no-print-directory _THEOS_MAKE_PARALLEL=yes onegram-libraries
@@ -342,11 +347,11 @@ $(ONEGRAM_SLICE_GOALS): onegram-slice-%:
 	$(MAKE) ONEGRAM_ARCH=$* ONEGRAM_SDK= ONEGRAM_PACKAGE_IPA=0 _THEOS_MAKE_PARALLEL= all
 .PHONY: universal
 universal:
-	$(MAKE) ONEGRAM_EDITION=onegram ONEGRAM_ARCH=armv7 _THEOS_MAKE_PARALLEL=yes CORE_JOBS=$$((($(CORE_JOBS) + 1) / 2)) MATERIAL_SHARE=2 onegram-slice-armv7 onegram-slice-arm64
+	$(MAKE) ONEGRAM_EDITION=onegram ONEGRAM_ARCH=armv7 _THEOS_MAKE_PARALLEL=yes CORE_JOBS=$$((($(CORE_JOBS) + 1) / 2)) V8_JOBS=$$((($(V8_JOBS) + 1) / 2)) MATERIAL_SHARE=2 onegram-slice-armv7 onegram-slice-arm64
 	python3 scripts/package_universal.py --ldid "$(TARGET_CODESIGN)" --toolchain "$(XCODE_TOOLCHAIN_DIR)"
 .PHONY: universal3
 universal3:
-	$(MAKE) ONEGRAM_EDITION=classic ONEGRAM_ARCH=armv7 _THEOS_MAKE_PARALLEL=yes CORE_JOBS=$$((($(CORE_JOBS) + 2) / 3)) ARMV6_JOBS=$$((($(ARMV6_JOBS) + 2) / 3)) MATERIAL_SHARE=2 $(ONEGRAM_SLICE_GOALS)
+	$(MAKE) ONEGRAM_EDITION=classic ONEGRAM_ARCH=armv7 _THEOS_MAKE_PARALLEL=yes CORE_JOBS=$$((($(CORE_JOBS) + 2) / 3)) ARMV6_JOBS=$$((($(ARMV6_JOBS) + 2) / 3)) V8_JOBS=$$((($(V8_JOBS) + 1) / 2)) MATERIAL_SHARE=2 $(ONEGRAM_SLICE_GOALS)
 	python3 scripts/package_universal.py --ldid "$(TARGET_CODESIGN)" --toolchain "$(XCODE_TOOLCHAIN_DIR)" --architectures armv6 armv7 arm64
 .PHONY: armv6
 armv6:

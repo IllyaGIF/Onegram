@@ -163,6 +163,28 @@ enum
 
 @end
 
+UIImage *OGStickerImageWithRoundedCorners(UIImage *image, CGFloat radiusFraction)
+{
+    CGRect bounds = CGRectMake(0.0f, 0.0f, image.size.width, image.size.height);
+    CGFloat radius = MIN(bounds.size.width, bounds.size.height) * MIN(0.5f, radiusFraction);
+    if (radius < FLT_EPSILON)
+        return image;
+    UIGraphicsBeginImageContextWithOptions(bounds.size, false, image.scale);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextBeginPath(context);
+    CGContextMoveToPoint(context, radius, 0.0f);
+    CGContextAddArcToPoint(context, CGRectGetMaxX(bounds), 0.0f, CGRectGetMaxX(bounds), CGRectGetMaxY(bounds), radius);
+    CGContextAddArcToPoint(context, CGRectGetMaxX(bounds), CGRectGetMaxY(bounds), 0.0f, CGRectGetMaxY(bounds), radius);
+    CGContextAddArcToPoint(context, 0.0f, CGRectGetMaxY(bounds), 0.0f, 0.0f, radius);
+    CGContextAddArcToPoint(context, 0.0f, 0.0f, CGRectGetMaxX(bounds), 0.0f, radius);
+    CGContextClosePath(context);
+    CGContextClip(context);
+    [image drawInRect:bounds];
+    UIImage *result = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return result ?: image;
+}
+
 @implementation TGStickerImageDataSource
 
 + (void)load
@@ -489,6 +511,10 @@ enum
         if (![args[@"inhibitBlur"] boolValue])
             image = TGBlurredAlphaImage(image, CGSizeMake(size.width / 2.0f, size.height / 2.0f));
     }
+    
+    int cornerPermille = [args[@"cornerPermille"] intValue];
+    if (image != nil && cornerPermille > 0)
+        image = OGStickerImageWithRoundedCorners(image, cornerPermille / 1000.0f);
     
     thumbnailSourceImage = image;
     

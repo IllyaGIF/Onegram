@@ -1974,8 +1974,40 @@ bool Table::setFunc(u32 index, const FuncRefEntry& entry, u64 rawHandle)
     if (index >= m_entries.size())
         return false;
     m_funcs[index] = entry;
+    m_funcs[index].hasCallable = false;
     m_entries[index] = entry.isNull ? kNullRef : rawHandle;
     return true;
+}
+
+bool Table::addReferencedInstance(Instance& instance)
+{
+    for (usize index = m_referencedInstances.size(); index > 0; --index) {
+        if (m_referencedInstances[index - 1] == &instance)
+            return false;
+    }
+    m_referencedInstances.push(&instance);
+    return true;
+}
+
+bool Table::pruneReferencedInstances()
+{
+    if (m_referencedInstances.size() < m_pruneThreshold)
+        return false;
+    for (const FuncRefEntry& entry : m_funcs) {
+        if (entry.instance)
+            entry.instance->setReferenced(true);
+    }
+    usize kept = 0;
+    for (usize index = 0; index < m_referencedInstances.size(); ++index) {
+        Instance* instance = m_referencedInstances[index];
+        if (instance->isReferenced() || instance->isExecuting())
+            m_referencedInstances[kept++] = instance;
+        instance->setReferenced(false);
+    }
+    const bool removed = kept < m_referencedInstances.size();
+    m_referencedInstances.resize(kept);
+    m_pruneThreshold = kept * 2 > 16 ? kept * 2 : 16;
+    return removed;
 }
 
 Ref<Global> Global::create(const GlobalType& type, Value initial)
@@ -1990,7 +2022,7 @@ void Global::destroy(Global* global)
     memory::deallocate(Pool::Script, global, sizeof(Global));
 }
 
-Ref<Instance> Instance::instantiate(Ref<Module> module, const HostImports& imports, Error& error)
+Ref<Instance> Instance::create(Ref<Module> module, const HostInterface& host, const ImportedObjects& imports, Error& error)
 {
     if (!module) {
         error.set(ErrorKind::Link, "Invalid WebAssembly.Module");
@@ -1998,7 +2030,8 @@ Ref<Instance> Instance::instantiate(Ref<Module> module, const HostImports& impor
     }
     Instance* inst = constructAt<Instance>(memory::allocate(Pool::Script, sizeof(Instance)), move(module));
     Ref<Instance> ref = Ref<Instance>::adopt(inst);
-    if (!inst->initializeState(imports, error))
+    inst->m_host = host;
+    if (!inst->allocateState(imports, error))
         return {};
     return ref;
 }
@@ -2086,11 +2119,30 @@ bool Instance::evalInitExpr(const InitExpr& expr, Value& out, Error& error)
     return false;
 }
 
-bool Instance::initializeState(const HostImports& imports, Error& error)
+void Instance::storeFunc(Table& table, u32 index, u64 functionReference)
 {
-    m_hostContext = imports.hostContext;
-    m_hostCallback = imports.callHostFunc;
+    FuncRefEntry entry {};
+    if (functionReference != kNullRef) {
+        entry.isNull = false;
+        entry.instance = this;
+        entry.funcIndex = static_cast<u32>(functionReference);
+        m_host.retainInTable(m_activation, table, *this);
+    }
+    table.setFunc(index, entry, functionReference);
+}
 
+void Instance::copyTableEntry(Table& destination, u32 destinationIndex, const Table& source, u32 sourceIndex)
+{
+    const FuncRefEntry entry = *source.getFunc(sourceIndex);
+    if (entry.instance && &destination != &source)
+        m_host.retainInTable(m_activation, destination, *entry.instance);
+    destination.setRaw(destinationIndex, source.getRaw(sourceIndex));
+    if (destination.type().elemType == ValType::FuncRef)
+        destination.setFunc(destinationIndex, entry, source.getRaw(sourceIndex));
+}
+
+bool Instance::allocateState(const ImportedObjects& imports, Error& error)
+{
     if (imports.memories.size() != m_module->importedMemoryCount()
         || imports.tables.size() != m_module->importedTableCount()
         || imports.globals.size() != m_module->importedGlobalCount()) {
@@ -2125,6 +2177,20 @@ bool Instance::initializeState(const HostImports& imports, Error& error)
         m_globals.push(Global::create(decl.type, initVal));
     }
 
+    return true;
+}
+
+bool Instance::initialize(void* activation, Error& error)
+{
+    void* previousActivation = m_activation;
+    m_activation = activation;
+    const bool initialized = fillState(error);
+    m_activation = previousActivation;
+    return initialized && (!m_module->hasStart() || invoke(activation, m_module->startFunc(), nullptr, 0, nullptr, 0, error));
+}
+
+bool Instance::fillState(Error& error)
+{
     m_droppedData.resize(m_module->datas().size());
     for (usize i = 0; i < m_module->datas().size(); ++i)
         m_droppedData[i] = m_module->datas()[i].dropped;
@@ -2156,13 +2222,7 @@ bool Instance::initializeState(const HostImports& imports, Error& error)
                 return false;
             u32 slot = static_cast<u32>(offset + k);
             if (seg.elemType == ValType::FuncRef) {
-                FuncRefEntry entry {};
-                if (elemVal.ref_ != kNullRef) {
-                    entry.isNull = false;
-                    entry.instance = this;
-                    entry.funcIndex = static_cast<u32>(elemVal.ref_);
-                }
-                tbl.setFunc(slot, entry, elemVal.ref_);
+                storeFunc(tbl, slot, elemVal.ref_);
             } else {
                 tbl.setRaw(slot, elemVal.ref_);
             }
@@ -2192,10 +2252,6 @@ bool Instance::initializeState(const HostImports& imports, Error& error)
         m_droppedData[i] = true;
     }
 
-    if (m_module->hasStart()) {
-        if (!invoke(m_module->startFunc(), nullptr, 0, nullptr, 0, error))
-            return false;
-    }
     return true;
 }
 
@@ -2204,7 +2260,7 @@ namespace {
 constexpr u32 kNoInstruction = ~0u;
 constexpr u32 kValueStackSize = 65536;
 constexpr u32 kMaximumSlot = 0xFFFF;
-constexpr u32 kBackwardBranchBudget = 500000000u;
+constexpr u32 kBackwardBranchesPerCheck = 1u << 20;
 constexpr u32 kMaxBranchTableSize = 65536;
 
 enum : u16 {
@@ -3006,14 +3062,18 @@ Instance::~Instance()
         munmap(m_valueStack, kValueStackSize * sizeof(Value));
 }
 
-bool Instance::invoke(u32 funcIndex, const Value* args, u32 argCount, Value* results, u32 resultCount, Error& error)
+bool Instance::invoke(void* activation, u32 funcIndex, const Value* args, u32 argCount, Value* results, u32 resultCount, Error& error)
 {
     const FuncType* sig = m_module->funcSignature(funcIndex);
     if (!sig || sig->params.size() != argCount || sig->results.size() != resultCount) {
         error.set(ErrorKind::Runtime, "WebAssembly function signature mismatch");
         return false;
     }
-    return enterFunction(funcIndex, args, argCount, results, resultCount, 0, error);
+    void* previousActivation = m_activation;
+    m_activation = activation;
+    const bool succeeded = enterFunction(funcIndex, args, argCount, results, resultCount, 0, error);
+    m_activation = previousActivation;
+    return succeeded;
 }
 
 bool Instance::enterFunction(u32 funcIndex, const Value* args, u32 argCount, Value* results, u32 resultCount, u32 depth, Error& error)
@@ -3034,7 +3094,9 @@ bool Instance::enterFunction(u32 funcIndex, const Value* args, u32 argCount, Val
     }
     for (u32 i = 0; i < argCount; ++i)
         frame[i] = args[i];
+    ++m_activeEntries;
     const bool succeeded = callFunctionIndex(funcIndex, frame, depth, error);
+    --m_activeEntries;
     m_valueStackTop = frame;
     if (!succeeded)
         return false;
@@ -3050,7 +3112,7 @@ bool Instance::callFunctionIndex(u32 funcIndex, Value* frame, u32 depth, Error& 
         return false;
     }
     if (funcIndex < m_module->importedFuncCount()) {
-        if (!m_hostCallback) {
+        if (!m_host.call) {
             error.set(ErrorKind::Runtime, "Missing host import callback");
             return false;
         }
@@ -3060,7 +3122,7 @@ bool Instance::callFunctionIndex(u32 funcIndex, Value* frame, u32 depth, Error& 
             return false;
         }
         m_valueStackTop = frame + (sig->params.size() > sig->results.size() ? sig->params.size() : sig->results.size());
-        return m_hostCallback(m_hostContext, funcIndex, *sig, frame, frame, error);
+        return m_host.call(m_host.context, m_activation, funcIndex, *sig, frame, frame, error);
     }
     u32 localIdx = funcIndex - m_module->importedFuncCount();
     if (localIdx >= m_module->codes().size()) {
@@ -3122,7 +3184,7 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
 
     const Instruction* const code = function->code.data();
     const Instruction* next = code;
-    u32 budget = kBackwardBranchBudget;
+    u32 branchesUntilCheck = kBackwardBranchesPerCheck;
     for (;;) {
         const Instruction& instruction = *next++;
         switch (instruction.op) {
@@ -3228,9 +3290,13 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
         case kJump:
         jump: {
             const Instruction* target = code + instruction.a;
-            if (target < next && MH_UNLIKELY(--budget == 0)) {
-                error.set(ErrorKind::Runtime, "WebAssembly execution budget exceeded");
-                return false;
+            if (target < next && MH_UNLIKELY(--branchesUntilCheck == 0)) {
+                branchesUntilCheck = kBackwardBranchesPerCheck;
+                if (!m_host.shouldContinue(m_activation)) {
+                    error.set(ErrorKind::Runtime, "WebAssembly execution was interrupted");
+                    return false;
+                }
+                refreshMemory();
             }
             next = target;
             break;
@@ -3279,7 +3345,11 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
                     return false;
             } else {
                 m_valueStackTop = arguments + params;
-                if (!callee->enterFunction(funcIndex, arguments, params, arguments, static_cast<u32>(expected.results.size()), depth, error))
+                void* previousActivation = callee->m_activation;
+                callee->m_activation = m_activation;
+                const bool succeeded = callee->enterFunction(funcIndex, arguments, params, arguments, static_cast<u32>(expected.results.size()), depth, error);
+                callee->m_activation = previousActivation;
+                if (!succeeded)
                     return false;
             }
             refreshMemory();
@@ -3340,13 +3410,7 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
                 return false;
             }
             if (m_tables[tIdx]->type().elemType == ValType::FuncRef) {
-                FuncRefEntry entry {};
-                if (refVal.ref_ != kNullRef) {
-                    entry.isNull = false;
-                    entry.instance = this;
-                    entry.funcIndex = static_cast<u32>(refVal.ref_);
-                }
-                m_tables[tIdx]->setFunc(eIdx, entry, refVal.ref_);
+                storeFunc(*m_tables[tIdx], eIdx, refVal.ref_);
             } else {
                 m_tables[tIdx]->setRaw(eIdx, refVal.ref_);
             }
@@ -3729,22 +3793,11 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
                     return false;
                 }
                 if (dOff <= sOff) {
-                    for (u32 k = 0; k < len; ++k) {
-                        u64 raw = m_tables[srcT]->getRaw(sOff + k);
-                        if (const auto* fe = m_tables[srcT]->getFunc(sOff + k))
-                            m_tables[dstT]->setFunc(dOff + k, *fe, raw);
-                        else
-                            m_tables[dstT]->setRaw(dOff + k, raw);
-                    }
+                    for (u32 k = 0; k < len; ++k)
+                        copyTableEntry(*m_tables[dstT], dOff + k, *m_tables[srcT], sOff + k);
                 } else {
-                    for (u32 k = len; k > 0; --k) {
-                        u32 i = k - 1;
-                        u64 raw = m_tables[srcT]->getRaw(sOff + i);
-                        if (const auto* fe = m_tables[srcT]->getFunc(sOff + i))
-                            m_tables[dstT]->setFunc(dOff + i, *fe, raw);
-                        else
-                            m_tables[dstT]->setRaw(dOff + i, raw);
-                    }
+                    for (u32 k = len; k > 0; --k)
+                        copyTableEntry(*m_tables[dstT], dOff + k - 1, *m_tables[srcT], sOff + k - 1);
                 }
                 break;
             }
@@ -3752,7 +3805,13 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
                 const u32 tIdx = instruction.a;
                 u32 delta = stack.last().i32_; stack.pop();
                 u64 fillVal = stack.last().ref_;
-                stack.last() = Value::makeI32(static_cast<u32>(m_tables[tIdx]->grow(delta, fillVal)));
+                Table& table = *m_tables[tIdx];
+                const i32 previousSize = table.grow(delta, fillVal);
+                if (previousSize >= 0 && table.type().elemType == ValType::FuncRef) {
+                    for (u32 k = static_cast<u32>(previousSize); k < table.size(); ++k)
+                        storeFunc(table, k, fillVal);
+                }
+                stack.last() = Value::makeI32(static_cast<u32>(previousSize));
                 break;
             }
             case 16: {
@@ -3769,8 +3828,13 @@ bool Instance::executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Erro
                     error.set(ErrorKind::Runtime, "Out of bounds table.fill");
                     return false;
                 }
-                for (u32 k = 0; k < len; ++k)
-                    m_tables[tIdx]->setRaw(off + k, val);
+                Table& table = *m_tables[tIdx];
+                for (u32 k = 0; k < len; ++k) {
+                    if (table.type().elemType == ValType::FuncRef)
+                        storeFunc(table, off + k, val);
+                    else
+                        table.setRaw(off + k, val);
+                }
                 break;
             }
             default:

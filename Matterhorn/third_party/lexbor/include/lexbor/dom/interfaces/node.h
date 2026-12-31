@@ -84,20 +84,17 @@ lxb_dom_node_type_t;
 struct lxb_dom_node {
     lxb_dom_event_target_t event_target;
 
-    /* For example: <LalAla:DiV Fix:Me="value"> */
-
-    uintptr_t              local_name; /* , lowercase, without prefix: div */
     uintptr_t              prefix;     /* lowercase: lalala */
-    uintptr_t              ns;         /* namespace */
-
-    lxb_dom_document_t     *owner_document;
-
-    lxb_dom_node_t         *next;
-    lxb_dom_node_t         *prev;
-    lxb_dom_node_t         *parent;
-    lxb_dom_node_t         *first_child;
     lxb_dom_node_t         *last_child;
+    lxb_dom_node_t         *prev;
+    void                   *script;
+    lxb_dom_document_t     *owner_document;
+    uintptr_t              ns;         /* namespace */
+    uintptr_t              local_name; /* , lowercase, without prefix: div */
     void                   *user;
+    lxb_dom_node_t         *first_child;
+    lxb_dom_node_t         *next;
+    lxb_dom_node_t         *parent;
 
     lxb_dom_node_type_t    type;
 
@@ -132,6 +129,15 @@ lxb_dom_node_clone(lxb_dom_node_t *node, bool deep);
 
 LXB_API const lxb_char_t *
 lxb_dom_node_name(lxb_dom_node_t *node, size_t *len);
+
+LXB_API unsigned
+lxb_dom_mutation_version(bool with_attributes);
+
+LXB_API unsigned
+lxb_dom_id_version(void);
+
+LXB_API void
+lxb_dom_nodes_released(void);
 
 LXB_API void
 lxb_dom_node_insert_child_wo_events(lxb_dom_node_t *to, lxb_dom_node_t *node);

@@ -27,8 +27,15 @@ extern NSString *const TGTLDynamicErrorDomain;
 
 @end
 
+@interface TGTLDynamicObject (Serialization)
+
+- (NSData *)serializedData;
+
+@end
+
 @interface TGTLDynamicObject (MessageActionParsing)
 
++ (NSString *)constructorNameForSignature:(int32_t)signature;
 + (instancetype)parseObjectFromStream:(NSInputStream *)stream signature:(int32_t)signature error:(NSError **)error;
 
 @end
@@ -44,6 +51,7 @@ extern NSString *const TGTLDynamicErrorDomain;
 
 + (SSignal *)requestSignalWithMethod:(NSString *)method parameters:(NSDictionary *)parameters;
 + (NSString *)methodNameForPayload:(NSData *)payload;
++ (NSString *)sensitiveMethodNameForPayload:(NSData *)payload;
 + (SSignal *)requestSignalWithMethod:(NSString *)method parameters:(NSDictionary *)parameters dynamicTypes:(NSSet *)dynamicTypes;
 + (SSignal *)requestSignalWithMethod:(NSString *)method parameters:(NSDictionary *)parameters dynamicTypes:(NSSet *)dynamicTypes failOnFloodErrors:(bool)failOnFloodErrors;
 

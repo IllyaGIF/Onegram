@@ -10,6 +10,9 @@
 #import "TGVideoDownloadActor.h"
 #import "TGPreparedLocalDocumentMessage.h"
 #import "OGMediaFetchDescriptor+Telegraph.h"
+#import "OGTorrentAlbum.h"
+#import "OGMusicCollection.h"
+#import "TGMusicPlayerItem.h"
 
 static const NSUInteger TGOnegramDownloadsRecentLimit = 200;
 static const CFAbsoluteTime TGOnegramDownloadsRequestTimeout = 20.0;
@@ -260,6 +263,7 @@ static bool TGOnegramDownloadMediaIdentity(TGMediaAttachment *media, int32_t *me
         return false;
 
     _removedThrough = 0;
+    bool musicRecorded = false;
     NSArray *stored = [[NSArray alloc] initWithContentsOfFile:[self storagePathForUserId:userId]];
     for (id value in stored)
     {
@@ -269,6 +273,11 @@ static bool TGOnegramDownloadMediaIdentity(TGMediaAttachment *media, int32_t *me
         if (dictionary[@"removedThrough"] != nil)
         {
             _removedThrough = [dictionary[@"removedThrough"] doubleValue];
+            continue;
+        }
+        if (dictionary[@"musicRecorded"] != nil)
+        {
+            musicRecorded = [dictionary[@"musicRecorded"] boolValue];
             continue;
         }
         TGOnegramDownloadEntry *entry = [[TGOnegramDownloadEntry alloc] init];
@@ -285,7 +294,33 @@ static bool TGOnegramDownloadMediaIdentity(TGMediaAttachment *media, int32_t *me
     }
     for (TGOnegramDownloadEntry *entry in _recent)
         [self resolveEntry:entry];
+    if (!musicRecorded)
+    {
+        [self recordMusicOfEntries:_recent.reverseObjectEnumerator.allObjects];
+        [self persist];
+    }
     return true;
+}
+
+- (void)recordMusicOfEntries:(NSArray *)entries
+{
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    for (TGOnegramDownloadEntry *entry in entries)
+    {
+        if (!entry.available || entry.message == nil || TGPeerIdIsSecretChat(entry.peerId))
+            continue;
+        TGMusicPlayerItem *item = [TGMusicPlayerItem itemWithMessage:entry.message author:nil];
+        if ([OGMusicChatTrack keepsItem:item])
+            [items addObject:item];
+    }
+    if (items.count == 0)
+        return;
+    [OGMusicChatTrack recordItems:items];
+    TGDispatchOnMainThread(^
+    {
+        for (TGMusicPlayerItem *item in items)
+            [OGMusicCollection reloadThumbnailForItem:item];
+    });
 }
 
 - (void)persist
@@ -293,6 +328,7 @@ static bool TGOnegramDownloadMediaIdentity(TGMediaAttachment *media, int32_t *me
     if (_userId == 0)
         return;
     NSMutableArray *serialized = [[NSMutableArray alloc] initWithCapacity:_recent.count];
+    [serialized addObject:@{@"musicRecorded": @true}];
     if (_removedThrough > 0)
         [serialized addObject:@{@"removedThrough": @(_removedThrough)}];
     for (TGOnegramDownloadEntry *entry in _recent)
@@ -529,6 +565,7 @@ static bool TGOnegramDownloadMediaIdentity(TGMediaAttachment *media, int32_t *me
     while (_recent.count > TGOnegramDownloadsRecentLimit)
         [_recent removeLastObject];
     [self persist];
+    [self recordMusicOfEntries:@[entry]];
 }
 
 - (void)processManagerItems:(NSDictionary *)items completedIds:(NSArray *)completedIds failedIds:(NSArray *)failedIds

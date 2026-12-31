@@ -12,6 +12,8 @@
 @class TLWebDocument;
 @class TLPhoto;
 @class TLDocument;
+@class TLPeer;
+@class TGTLDynamicObject;
 
 @interface TLMessageMedia : NSObject <TLObject>
 
@@ -81,6 +83,21 @@
 
 @property (retain, nonatomic) TLGeoPoint *geo;
 @property (assign, nonatomic) int32_t period;
+
+@end
+
+@interface TLMessageMedia$messageMediaStory : TLMessageMedia
+
+@property (assign, nonatomic) bool viaMention;
+@property (retain, nonatomic) TLPeer *peer;
+@property (assign, nonatomic) int32_t storyId;
+@property (retain, nonatomic) TGTLDynamicObject *story;
+
+@end
+
+@interface TLMessageMedia$messageMediaDynamic : TLMessageMedia
+
+@property (retain, nonatomic) TGTLDynamicObject *object;
 
 @end
 

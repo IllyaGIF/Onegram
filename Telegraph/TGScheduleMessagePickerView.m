@@ -21,6 +21,9 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
     bool _reminder;
     bool _allowsWhenOnline;
     bool _completed;
+    bool _formatsDate;
+    bool _editsFormattedDate;
+    NSString *_deadlineTitle;
     
     UIButton *_dismissButton;
     UIView *_panelView;
@@ -30,6 +33,7 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
     UIDatePicker *_datePicker;
     UIButton *_doneButton;
     UIButton *_onlineButton;
+    UIButton *_removeButton;
 }
 
 @property (nonatomic, copy) void (^completion)(int32_t date);
@@ -45,7 +49,33 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
     
     [view endEditing:true];
     
-    TGScheduleMessagePickerView *pickerView = [[TGScheduleMessagePickerView alloc] initWithFrame:view.bounds reminder:reminder allowsWhenOnline:allowsWhenOnline currentDate:currentDate];
+    [self presentPicker:[[TGScheduleMessagePickerView alloc] initWithFrame:view.bounds reminder:reminder allowsWhenOnline:allowsWhenOnline formatsDate:false currentDate:currentDate] inView:view completion:completion];
+}
+
++ (void)presentDateFormatInView:(UIView *)view currentDate:(int32_t)currentDate completion:(void (^)(int32_t date))completion
+{
+    if (view == nil)
+        return;
+    
+    [view endEditing:true];
+    
+    [self presentPicker:[[TGScheduleMessagePickerView alloc] initWithFrame:view.bounds reminder:false allowsWhenOnline:false formatsDate:true currentDate:currentDate] inView:view completion:completion];
+}
+
++ (void)presentDeadlineInView:(UIView *)view title:(NSString *)title completion:(void (^)(int32_t date))completion
+{
+    if (view == nil)
+        return;
+    
+    [view endEditing:true];
+    
+    TGScheduleMessagePickerView *pickerView = [[TGScheduleMessagePickerView alloc] initWithFrame:view.bounds reminder:false allowsWhenOnline:false formatsDate:false currentDate:0];
+    [pickerView setDeadlineTitle:title];
+    [self presentPicker:pickerView inView:view completion:completion];
+}
+
++ (void)presentPicker:(TGScheduleMessagePickerView *)pickerView inView:(UIView *)view completion:(void (^)(int32_t date))completion
+{
     pickerView.completion = completion;
     [view addSubview:pickerView];
     [pickerView animateIn];
@@ -93,13 +123,15 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
     return [[NSString alloc] initWithFormat:TGLocalized(reminder ? @"Conversation.SetReminder.RemindOn" : @"Conversation.ScheduleMessage.SendOn"), [self dayTitleForDate:date], time];
 }
 
-- (instancetype)initWithFrame:(CGRect)frame reminder:(bool)reminder allowsWhenOnline:(bool)allowsWhenOnline currentDate:(int32_t)currentDate
+- (instancetype)initWithFrame:(CGRect)frame reminder:(bool)reminder allowsWhenOnline:(bool)allowsWhenOnline formatsDate:(bool)formatsDate currentDate:(int32_t)currentDate
 {
     self = [super initWithFrame:frame];
     if (self != nil)
     {
         _reminder = reminder;
         _allowsWhenOnline = allowsWhenOnline && !reminder;
+        _formatsDate = formatsDate;
+        _editsFormattedDate = formatsDate && currentDate != 0;
         
         TGPresentationPallete *pallete = [TGPresentation current].pallete;
         
@@ -123,7 +155,7 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
         _titleLabel.font = TGMediumSystemFontOfSize(17.0f);
         _titleLabel.textColor = pallete.textColor;
         _titleLabel.textAlignment = NSTextAlignmentCenter;
-        _titleLabel.text = TGLocalized(reminder ? @"Conversation.SetReminder.Title" : @"Conversation.ScheduleMessage.Title");
+        _titleLabel.text = TGLocalized(formatsDate ? @"Conversation.FormatDate.Title" : reminder ? @"Conversation.SetReminder.Title" : @"Conversation.ScheduleMessage.Title");
         [_panelView addSubview:_titleLabel];
         
         _cancelButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -169,6 +201,16 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
             [_panelView addSubview:_onlineButton];
         }
         
+        if (_editsFormattedDate)
+        {
+            _removeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+            _removeButton.titleLabel.font = TGSystemFontOfSize(17.0f);
+            [_removeButton setTitle:TGLocalized(@"Conversation.FormatDate.RemoveDate") forState:UIControlStateNormal];
+            [_removeButton setTitleColor:pallete.accentColor forState:UIControlStateNormal];
+            [_removeButton addTarget:self action:@selector(removePressed) forControlEvents:UIControlEventTouchUpInside];
+            [_panelView addSubview:_removeButton];
+        }
+        
         [self resetDateLimitsWithCurrentDate:currentDate];
         [self updateDoneTitle];
     }
@@ -177,6 +219,12 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
 
 - (void)resetDateLimitsWithCurrentDate:(int32_t)currentDate
 {
+    if (_formatsDate)
+    {
+        _datePicker.date = currentDate != 0 ? [NSDate dateWithTimeIntervalSince1970:currentDate] : [NSDate date];
+        return;
+    }
+    
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSTimeInterval currentMinute = floor(now / 60.0) * 60.0;
     NSDate *minimumDate = [NSDate dateWithTimeIntervalSince1970:currentMinute + 60.0];
@@ -195,12 +243,31 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
 
 - (int32_t)selectedDate
 {
+    if (_formatsDate)
+        return (int32_t)MAX(1.0, MIN((NSTimeInterval)INT32_MAX, floor([_datePicker.date timeIntervalSince1970] / 60.0) * 60.0));
     NSTimeInterval localDate = floor([_datePicker.date timeIntervalSince1970] / 60.0) * 60.0;
     return (int32_t)(localDate + [TGScheduleMessagePickerView clockOffset]);
 }
 
+- (void)setDeadlineTitle:(NSString *)deadlineTitle
+{
+    _deadlineTitle = deadlineTitle;
+    _titleLabel.text = deadlineTitle;
+    [self updateDoneTitle];
+}
+
 - (void)updateDoneTitle
 {
+    if (_deadlineTitle != nil)
+    {
+        [_doneButton setTitle:_deadlineTitle forState:UIControlStateNormal];
+        return;
+    }
+    if (_formatsDate)
+    {
+        [_doneButton setTitle:TGLocalized(_editsFormattedDate ? @"Conversation.FormatDate.EditDate" : @"Conversation.FormatDate.AddDate") forState:UIControlStateNormal];
+        return;
+    }
     [_doneButton setTitle:[TGScheduleMessagePickerView actionTitleForDate:[self selectedDate] reminder:_reminder] forState:UIControlStateNormal];
 }
 
@@ -226,7 +293,8 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
     
     CGFloat panelWidth = floating ? TGScheduleMessagePickerMaxWidth : size.width;
     CGFloat contentHeight = TGScheduleMessagePickerHeaderHeight + TGScheduleMessagePickerWheelHeight + TGScheduleMessagePickerInset + TGScheduleMessagePickerButtonHeight + TGScheduleMessagePickerInset;
-    if (_onlineButton != nil)
+    UIButton *secondaryButton = _onlineButton ?: _removeButton;
+    if (secondaryButton != nil)
         contentHeight += TGScheduleMessagePickerSecondaryButtonHeight;
     CGFloat bottomInset = floating ? 0.0f : safeAreaInset.bottom;
     CGFloat panelHeight = contentHeight + bottomInset;
@@ -252,8 +320,8 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
     
     CGFloat buttonY = TGScheduleMessagePickerHeaderHeight + TGScheduleMessagePickerWheelHeight + TGScheduleMessagePickerInset;
     _doneButton.frame = CGRectMake(sideInset + TGScheduleMessagePickerInset, buttonY, contentWidth - TGScheduleMessagePickerInset * 2.0f, TGScheduleMessagePickerButtonHeight);
-    if (_onlineButton != nil)
-        _onlineButton.frame = CGRectMake(sideInset + TGScheduleMessagePickerInset, buttonY + TGScheduleMessagePickerButtonHeight + 6.0f, contentWidth - TGScheduleMessagePickerInset * 2.0f, TGScheduleMessagePickerSecondaryButtonHeight);
+    if (secondaryButton != nil)
+        secondaryButton.frame = CGRectMake(sideInset + TGScheduleMessagePickerInset, buttonY + TGScheduleMessagePickerButtonHeight + 6.0f, contentWidth - TGScheduleMessagePickerInset * 2.0f, TGScheduleMessagePickerSecondaryButtonHeight);
 }
 
 - (void)animateIn
@@ -323,7 +391,7 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
 
 - (void)donePressed
 {
-    if ([_datePicker.date timeIntervalSince1970] < [[NSDate date] timeIntervalSince1970])
+    if (!_formatsDate && [_datePicker.date timeIntervalSince1970] < [[NSDate date] timeIntervalSince1970])
     {
         [self resetDateLimitsWithCurrentDate:0];
         [self updateDoneTitle];
@@ -331,6 +399,11 @@ static const NSTimeInterval TGScheduleMessagePickerMaxInterval = 365.0 * 24.0 * 
         return;
     }
     [self completeWithDate:[self selectedDate]];
+}
+
+- (void)removePressed
+{
+    [self completeWithDate:0];
 }
 
 - (void)onlinePressed

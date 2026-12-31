@@ -1,6 +1,7 @@
 #include "text/glyph_cache.h"
 
 #include "base/memory.h"
+#include "text/color_glyph.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -8,6 +9,7 @@
 #include FT_MULTIPLE_MASTERS_H
 #include FT_OUTLINE_H
 #include FT_STROKER_H
+#include <math.h>
 #include <string.h>
 
 namespace mh::text {
@@ -62,19 +64,59 @@ void GlyphCache::clear()
     m_bytes = 0;
 }
 
-FT_FaceRec_* GlyphCache::faceFor(const RasterFont& font)
+GlyphCache::Face* GlyphCache::faceEntry(const RasterFont& font)
 {
     for (Face& entry : m_faces) {
         if (entry.data.get() == font.data.get() && entry.index == font.faceIndex)
-            return entry.ft;
+            return &entry;
     }
     if (!m_library)
         return nullptr;
     FT_Face created = nullptr;
     if (FT_New_Memory_Face(m_library, font.data->bytes, static_cast<FT_Long>(font.data->size), static_cast<FT_Long>(font.faceIndex), &created) != 0)
         return nullptr;
-    m_faces.push({ font.data, font.faceIndex, created });
-    return created;
+    SfntFont tables;
+    const bool colored = tables.open(font.data->bytes, font.data->size, font.faceIndex) && tables.hasTable(makeTag('s', 'b', 'i', 'x'));
+    m_faces.push({ font.data, font.faceIndex, created, tables, colored });
+    return &m_faces.last();
+}
+
+FT_FaceRec_* GlyphCache::faceFor(const RasterFont& font)
+{
+    const Face* entry = faceEntry(font);
+    return entry ? entry->ft : nullptr;
+}
+
+bool GlyphCache::hasColors(const RasterFont& font)
+{
+    const Face* entry = faceEntry(font);
+    return entry && entry->colored;
+}
+
+u8* GlyphCache::reservePixels(usize size)
+{
+    if (!size || size > kGlyphCacheBudget)
+        return nullptr;
+    if (m_bytes + size > kGlyphCacheBudget)
+        clear();
+    auto* pixels = static_cast<u8*>(memory::tryAllocateSized(Pool::Font, size));
+    if (pixels)
+        m_bytes += size;
+    return pixels;
+}
+
+bool GlyphCache::renderColor(const RasterFont& font, const Face& face, u32 glyph, float scale, GlyphBitmap& bitmap)
+{
+    ColorGlyph image;
+    if (!face.colored || !loadColorGlyph(face.tables, glyph, font.size * scale, image))
+        return false;
+    const usize bytes = image.pixels.size() * sizeof(u32);
+    if (u8* pixels = reservePixels(bytes)) {
+        memcpy(pixels, image.pixels.data(), bytes);
+        bitmap = { static_cast<i16>(lroundf(image.left)), static_cast<i16>(lroundf(image.bottom + image.height)),
+            static_cast<u16>(image.width), static_cast<u16>(image.height), kGlyphColor, pixels };
+    }
+    return true;
 }
 
 bool GlyphCache::prepare(const RasterFont& font, FT_FaceRec_* face, float scale)
@@ -119,13 +161,18 @@ const GlyphBitmap* GlyphCache::glyph(const RasterFont& font, u32 glyph, u32 subp
     Key key { font.id, glyph | (subpixel << 24), scaleBits, strokeRadius };
     if (const GlyphBitmap* cached = m_glyphs.find(key))
         return cached;
-    FT_Face face = faceFor(font);
-    if (!face || !prepare(font, face, scale))
+    const Face* entry = faceEntry(font);
+    if (!entry)
+        return nullptr;
+    GlyphBitmap bitmap {};
+    if (!strokeRadius && renderColor(font, *entry, glyph, scale, bitmap))
+        return m_glyphs.add(key, bitmap).value;
+    FT_Face face = entry->ft;
+    if (!prepare(font, face, scale))
         return nullptr;
     FT_Matrix shear { 0x10000, static_cast<FT_Fixed>(0.25 * 0x10000), 0, 0x10000 };
     FT_Vector delta { static_cast<FT_Pos>(subpixel * 64 / kSubpixelSteps), 0 };
     FT_Set_Transform(face, (font.synthesis & kSyntheticOblique) ? &shear : nullptr, &delta);
-    GlyphBitmap bitmap {};
     if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) == 0 && face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
         if (font.synthesis & kSyntheticBold) {
             FT_Pos strength = static_cast<FT_Pos>(font.size * scale * 64 / 24);
@@ -133,17 +180,12 @@ const GlyphBitmap* GlyphCache::glyph(const RasterFont& font, u32 glyph, u32 subp
         }
         auto copyBitmap = [&](const FT_Bitmap& source, int left, int top) {
             usize size = static_cast<usize>(source.width) * source.rows;
-            if (!size || size > kGlyphCacheBudget || source.width > 65535 || source.rows > 65535)
-                return;
-            if (m_bytes + size > kGlyphCacheBudget)
-                clear();
-            auto* pixels = static_cast<u8*>(memory::tryAllocateSized(Pool::Font, size));
+            auto* pixels = source.width > 65535 || source.rows > 65535 ? nullptr : reservePixels(size);
             if (!pixels)
                 return;
             for (u32 row = 0; row < source.rows; ++row)
                 memcpy(pixels + row * source.width, source.buffer + static_cast<isize>(row) * source.pitch, source.width);
             bitmap = { static_cast<i16>(left), static_cast<i16>(top), static_cast<u16>(source.width), static_cast<u16>(source.rows), kGlyphAlpha, pixels };
-            m_bytes += size;
         };
         if (strokeRadius) {
             FT_Stroker stroker = nullptr;

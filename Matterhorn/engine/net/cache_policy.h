@@ -6,6 +6,7 @@ namespace mh::net {
 
 struct CacheControl {
     i64 maxAge { -1 };
+    i64 staleWhileRevalidate { 0 };
     bool noStore { false };
     bool noCache { false };
     bool mustRevalidate { false };

@@ -56,6 +56,13 @@ private:
     pthread_cond_t m_condition;
 };
 
+enum class SteadyPriority : i32 {
+    Script = 4,
+    Raster = 6,
+};
+
+void holdPriority(SteadyPriority priority);
+
 class Thread {
 public:
     using Entry = void (*)(void* context);

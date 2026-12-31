@@ -1,4 +1,5 @@
 #import "TGMaterialImageSource.h"
+#import "TGSpoilerThumbnail.h"
 
 #import <objc/runtime.h>
 
@@ -6,18 +7,35 @@
 
 #import "TGSharedPhotoSignals.h"
 #import "TGSharedVideoSignals.h"
+#import "TGSharedFileSignals.h"
 #import "TGSharedMediaUtils.h"
 #import "TGSharedMediaSignals.h"
 
 static NSString *const TGMaterialMediaUriPrefix = @"media:";
+static NSString *const TGMaterialCoveredUriSuffix = @":covered";
 static NSString *const TGMaterialNativeUriPrefix = @"native:";
 static NSString *const TGMaterialStickerUriPrefix = @"sticker-preview://";
+static NSString *const TGMaterialMapUriPrefix = @"map-thumbnail://";
+static NSString *const TGMaterialPeerPhotoUriPrefix = @"peerphoto:";
+static const NSUInteger TGMaterialPeerPhotoMaximumRetries = 3;
+static const NSTimeInterval TGMaterialPeerPhotoRetryDelay = 4.0;
 static char TGMaterialNativeImagesKey;
+
+static NSString *TGMaterialSmallPeerPhotoUri(NSString *uri)
+{
+    if (![uri hasPrefix:TGMaterialPeerPhotoUriPrefix] || ![uri hasSuffix:@":1"])
+        return nil;
+    return [[uri substringToIndex:uri.length - 1] stringByAppendingString:@"0"];
+}
 
 @interface TGMaterialImageRequest : NSObject
 
+@property (nonatomic, copy) NSString *uri;
+@property (nonatomic, copy) NSString *filter;
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic, copy) OGMaterialImageCompletion completion;
+@property (nonatomic) NSUInteger retryCount;
+@property (nonatomic) bool cancelled;
 
 @end
 
@@ -123,6 +141,11 @@ static char TGMaterialNativeImagesKey;
 
 - (NSString *)uriForMediaAttachment:(id)attachment
 {
+    return [self uriForMediaAttachment:attachment covered:false];
+}
+
+- (NSString *)uriForMediaAttachment:(id)attachment covered:(bool)covered
+{
     NSString *uri = nil;
     if ([attachment isKindOfClass:[TGImageMediaAttachment class]])
     {
@@ -134,6 +157,13 @@ static char TGMaterialNativeImagesKey;
         TGVideoMediaAttachment *video = attachment;
         uri = [[NSString alloc] initWithFormat:@"%@video:%lld:%lld", TGMaterialMediaUriPrefix, video.videoId, video.localVideoId];
     }
+    else if ([attachment isKindOfClass:[TGDocumentMediaAttachment class]])
+    {
+        TGDocumentMediaAttachment *document = attachment;
+        uri = [[NSString alloc] initWithFormat:@"%@document:%lld:%lld", TGMaterialMediaUriPrefix, document.documentId, document.localDocumentId];
+    }
+    if (uri != nil && covered)
+        uri = [uri stringByAppendingString:TGMaterialCoveredUriSuffix];
     if (uri != nil)
         [_mediaByUri setObject:attachment forKey:uri];
     return uri ?: @"";
@@ -221,6 +251,11 @@ static char TGMaterialNativeImagesKey;
     }
     else if ([attachment isKindOfClass:[TGVideoMediaAttachment class]])
         signal = [TGSharedVideoSignals squareVideoThumbnail:attachment ofSize:pointSize threadPool:[TGSharedMediaUtils sharedMediaImageProcessingThreadPool] memoryCache:[TGSharedMediaUtils sharedMediaMemoryImageCache] pixelProcessingBlock:squareCorners];
+    else if ([attachment isKindOfClass:[TGDocumentMediaAttachment class]])
+        signal = [TGSharedFileSignals squareFileThumbnail:attachment ofSize:pointSize threadPool:[TGSharedMediaUtils sharedMediaImageProcessingThreadPool] memoryCache:[TGSharedMediaUtils sharedMediaMemoryImageCache] pixelProcessingBlock:squareCorners];
+
+    if ([uri hasSuffix:TGMaterialCoveredUriSuffix])
+        signal = [TGSpoilerThumbnail coveredThumbnailSignal:signal size:pointSize cornerRadius:0.0f];
 
     if (signal == nil)
     {
@@ -273,7 +308,7 @@ static char TGMaterialNativeImagesKey;
         return nil;
     }
 
-    if ([uri hasPrefix:TGMaterialStickerUriPrefix])
+    if ([uri hasPrefix:TGMaterialStickerUriPrefix] || [uri hasPrefix:TGMaterialMapUriPrefix])
         return [self stickerImageForUri:uri completion:completion];
 
     NSString *filter = [self filterForPixelSize:size];
@@ -284,16 +319,23 @@ static char TGMaterialNativeImagesKey;
         return nil;
     }
 
-    NSString *path = [TGRemoteImageView preloadImage:uri filter:filter blurIfRemote:false cache:nil allowThumbnailCache:false watcher:self];
+    TGMaterialImageRequest *request = [[TGMaterialImageRequest alloc] init];
+    request.uri = uri;
+    request.filter = filter;
+    request.completion = completion;
+    [self startRequest:request uri:uri];
+    return request;
+}
+
+- (void)startRequest:(TGMaterialImageRequest *)request uri:(NSString *)uri
+{
+    NSString *path = [TGRemoteImageView preloadImage:uri filter:request.filter blurIfRemote:false cache:nil allowThumbnailCache:false watcher:self];
+    request.path = path;
     if (path == nil)
     {
-        completion([TGRemoteImageView imageFromCache:uri filter:filter cache:nil]);
-        return nil;
+        request.completion([TGRemoteImageView imageFromCache:uri filter:request.filter cache:nil]);
+        return;
     }
-
-    TGMaterialImageRequest *request = [[TGMaterialImageRequest alloc] init];
-    request.path = path;
-    request.completion = completion;
     NSMutableArray *requests = _requestsByPath[path];
     if (requests == nil)
     {
@@ -301,7 +343,29 @@ static char TGMaterialNativeImagesKey;
         _requestsByPath[path] = requests;
     }
     [requests addObject:request];
-    return request;
+}
+
+- (void)failRequest:(TGMaterialImageRequest *)request path:(NSString *)path
+{
+    NSString *smallUri = TGMaterialSmallPeerPhotoUri(request.uri);
+    if (smallUri != nil && [path rangeOfString:smallUri].location == NSNotFound)
+    {
+        [self startRequest:request uri:smallUri];
+        return;
+    }
+    if (![request.uri hasPrefix:TGMaterialPeerPhotoUriPrefix] || request.retryCount >= TGMaterialPeerPhotoMaximumRetries)
+    {
+        request.completion(nil);
+        return;
+    }
+    NSTimeInterval delay = TGMaterialPeerPhotoRetryDelay * (NSTimeInterval)(1 << request.retryCount);
+    request.retryCount++;
+    request.path = nil;
+    TGDispatchAfter(delay, dispatch_get_main_queue(), ^
+    {
+        if (!request.cancelled)
+            [self startRequest:request uri:request.uri];
+    });
 }
 
 - (void)materialCancelImageRequest:(id)request
@@ -318,7 +382,10 @@ static char TGMaterialNativeImagesKey;
     }
     if (![request isKindOfClass:[TGMaterialImageRequest class]])
         return;
+    ((TGMaterialImageRequest *)request).cancelled = true;
     NSString *path = ((TGMaterialImageRequest *)request).path;
+    if (path == nil)
+        return;
     NSMutableArray *requests = _requestsByPath[path];
     [requests removeObjectIdenticalTo:request];
     if (requests != nil && requests.count == 0)
@@ -339,7 +406,12 @@ static char TGMaterialNativeImagesKey;
         NSArray *requests = [_requestsByPath[path] copy];
         [_requestsByPath removeObjectForKey:path];
         for (TGMaterialImageRequest *request in requests)
-            request.completion(image);
+        {
+            if (image != nil)
+                request.completion(image);
+            else
+                [self failRequest:request path:path];
+        }
     });
 }
 

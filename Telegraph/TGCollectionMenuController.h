@@ -26,6 +26,7 @@
 - (void)_resetCollectionView;
 - (void)_ensureBinding;
 - (NSIndexPath *)indexPathForItem:(TGCollectionItem *)item;
+- (void)focusItemWithTitle:(NSString *)title header:(NSString *)header;
 - (NSUInteger)indexForSection:(TGCollectionMenuSection *)section;
 
 - (void)enterEditingMode:(bool)animated;

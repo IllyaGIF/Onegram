@@ -4,6 +4,7 @@
 
 #import "TGAppDelegate.h"
 #import "TGCrashReportCenter.h"
+#import "TGOnegramCoreTransfer.h"
 
 #import "TGTabletMainView.h"
 
@@ -28,7 +29,6 @@
 #import "TGPresentation.h"
 #if ONEGRAM_MATERIAL
 #import "TGMaterialBundle.h"
-#import "TGMaterialRootController.h"
 #endif
 #import "../OnegramPlatform/OGPlatformDispatch.h"
 #import "../OnegramRuntime/OGRuntime.h"
@@ -56,9 +56,6 @@
     
     id<SDisposable> _presentationDisposable;
     bool _ios4ManualContainerAppeared;
-#if ONEGRAM_MATERIAL
-    TGMaterialRootController *_materialRootController;
-#endif
 }
 
 @end
@@ -201,14 +198,12 @@
         [_mainTabsController setContactsHidden:[TGOnegramSettings boolForKey:TGOnegramSettingInterfaceHideContactsTab] animated:true];
     else if ([key isEqual:TGOnegramSettingInterfaceMusicTab])
         [self updateMusicTab];
+    else if ([key isEqual:TGOnegramSettingMaterialNavigationBar])
+        [_mainTabsController reloadTabBarStyle];
 }
 
 - (UIViewController *)mainRootController
 {
-#if ONEGRAM_MATERIAL
-    if (_materialRootController != nil)
-        return _materialRootController;
-#endif
     return _mainTabsController;
 }
 
@@ -267,8 +262,13 @@
         
         _mainTabsController = [[TGMainTabsController alloc] initWithPresentation:_presentation];
 #if ONEGRAM_MATERIAL
-        if ([TGPresentation materialStyle] && [TGMaterialBundle runtime] != nil)
-            _materialRootController = [[TGMaterialRootController alloc] initWithDialogListController:_dialogListController presentation:_presentation];
+        if ([TGPresentation materialStyle])
+        {
+            OGRuntimeDispatchAfterStartupPhase(OGRuntimePriorityUtility, ^
+            {
+                [TGMaterialBundle loadInBackground:nil];
+            });
+        }
 #endif
         if (iosMajorVersion() <= 6)
         {
@@ -342,6 +342,9 @@
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
+    
+    if ([self adoptEnvironmentSizeClass])
+        [self updateSizeClass];
 
     if (iosMajorVersion() < 5)
     {
@@ -365,6 +368,7 @@
         _ios4ManualContainerAppeared = true;
     }
     [TGCrashReportCenter mainInterfaceDidAppear];
+    [TGOnegramCoreTransfer sendPendingReport];
 }
 
 - (void)viewWillDisappear:(BOOL)animated
@@ -406,9 +410,6 @@
     [_masterNavigationController setNavigationBarPallete:presentation.navigationBarPallete];
     [_detailNavigationController setNavigationBarPallete:presentation.navigationBarPallete];
     [_mainTabsController setPresentation:presentation];
-#if ONEGRAM_MATERIAL
-    [_materialRootController setPresentation:presentation];
-#endif
     [_contactsController setPresentation:presentation];
     [_callsController setPresentation:presentation];
     [_dialogListController setPresentation:presentation];
@@ -483,6 +484,7 @@
     _mainView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_mainView];
     
+    [self adoptEnvironmentSizeClass];
     [self updateSizeClass];
     
     if (_masterNavigationController.viewControllers.count != 0) {
@@ -590,12 +592,21 @@
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
     
-    if (_currentSizeClass != self.traitCollection.horizontalSizeClass && [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) {
-        _currentSizeClass = self.traitCollection.horizontalSizeClass;
+    if ([self adoptEnvironmentSizeClass])
         [self updateSizeClass];
-        [_sizeClassVariable set:[SSignal single:@(_currentSizeClass)]];
-    }
+}
+
+- (bool)adoptEnvironmentSizeClass {
+    if (!TGIsPad() || iosMajorVersion() < 8)
+        return false;
     
+    UIUserInterfaceSizeClass sizeClass = self.traitCollection.horizontalSizeClass;
+    if (sizeClass == UIUserInterfaceSizeClassUnspecified || sizeClass == _currentSizeClass)
+        return false;
+    
+    _currentSizeClass = sizeClass;
+    [_sizeClassVariable set:[SSignal single:@(_currentSizeClass)]];
+    return true;
 }
 
 - (void)updateSizeClass {
@@ -667,9 +678,6 @@
 
 - (void)localizationUpdated {
     [_mainTabsController localizationUpdated];
-#if ONEGRAM_MATERIAL
-    [_materialRootController localizationUpdated];
-#endif
 }
 
 - (void)removeDetailController {

@@ -13,50 +13,107 @@ Item {
     readonly property var wallet: cell.actions.find(action => action.key === "wallet") ?? null
     readonly property var chipActions: cell.actions.filter(action => action.key !== "rating" && action.key !== "wallet")
 
-    implicitHeight: content.implicitHeight + 32
+    readonly property int avatarSide: page.compact ? 104 : 156
+    readonly property int pictureSide: cell.ring > 0 ? avatarSide - 12 : avatarSide
+
+    implicitHeight: content.implicitHeight + 40
+
+    Rectangle {
+        y: -1000
+        width: parent.width
+        height: 1000 + root.implicitHeight - 16
+        radius: 40
+        color: MD.Token.color.primary_container
+        clip: true
+
+        ScallopShape {
+            x: -width * 0.35
+            y: parent.height - height * 1.25
+            width: root.avatarSide * 1.4
+            height: width
+            color: MD.Token.color.primary
+            opacity: 0.08
+            angle: -root.page.avatarAngle / 3
+        }
+
+        ScallopShape {
+            x: parent.width - width * 0.6
+            y: parent.height - height * 1.35
+            width: root.avatarSide * 1.1
+            height: width
+            color: MD.Token.color.primary
+            opacity: 0.08
+            angle: -root.page.avatarAngle / 3
+        }
+    }
 
     ColumnLayout {
         id: content
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: 16
+        anchors.topMargin: 4
         spacing: 4
 
         Item {
             Layout.alignment: Qt.AlignHCenter
-            Layout.bottomMargin: 12
-            implicitWidth: 112
-            implicitHeight: 112
+            Layout.bottomMargin: root.page.compact ? 6 : 12
+            implicitWidth: root.avatarSide
+            implicitHeight: root.avatarSide
 
-            Rectangle {
+            ScallopShape {
                 anchors.fill: parent
                 visible: root.cell.ring > 0
-                radius: width / 2
-                color: "transparent"
-                border.width: 3
-                border.color: root.cell.ring === 1 ? MD.Token.color.primary : MD.Token.color.outline_variant
+                color: root.cell.ring === 1 ? MD.Token.color.primary : MD.Token.color.outline_variant
+                angle: root.page.avatarAngle
             }
 
-            PeerAvatar {
-                objectName: "formAvatar"
+            ScallopShape {
                 anchors.centerIn: parent
-                size: root.cell.ring > 0 ? 100 : 112
-                uri: root.cell.avatar
-                initials: root.cell.initials
-                colorIndex: root.cell.colorIndex
+                visible: root.cell.ring > 0
+                width: root.pictureSide + 6
+                height: width
+                color: MD.Token.color.primary_container
+                angle: root.page.avatarAngle
+            }
 
-                MouseArea {
+            Item {
+                id: picture
+                anchors.centerIn: parent
+                width: root.pictureSide
+                height: root.pictureSide
+                visible: false
+                layer.enabled: true
+                layer.smooth: true
+
+                PeerAvatar {
+                    objectName: "formAvatar"
                     anchors.fill: parent
-                    onClicked: root.page.activate(root.cell, "avatar", { "source": root.page.itemRect(parent) })
+                    size: root.pictureSide
+                    uri: root.cell.avatar
+                    initials: root.cell.initials
+                    colorIndex: root.cell.colorIndex
                 }
             }
 
-            Rectangle {
+            ScallopShape {
+                anchors.centerIn: parent
+                width: root.pictureSide
+                height: root.pictureSide
+                fill: picture
+                angle: root.page.avatarAngle
+            }
+
+            MouseArea {
+                anchors.fill: picture
+                onClicked: root.page.activate(root.cell, "avatar", { "source": root.page.itemRect(picture) })
+            }
+
+            ScallopShape {
                 anchors.fill: parent
                 visible: root.cell.busy
-                radius: width / 2
                 color: "#66000000"
+                angle: root.page.avatarAngle
 
                 MD.CircularIndicator {
                     anchors.centerIn: parent
@@ -71,15 +128,13 @@ Item {
                 width: 36
                 height: 36
                 radius: 18
-                color: MD.Token.color.primary_container
-                border.width: 2
-                border.color: MD.Token.color.surface
+                color: MD.Token.color.primary
 
                 MD.Icon {
                     anchors.centerIn: parent
                     name: MD.Token.icon.photo_camera
                     size: 18
-                    color: MD.Token.color.on_primary_container
+                    color: MD.Token.color.on_primary
                 }
             }
         }
@@ -91,8 +146,9 @@ Item {
             MD.Text {
                 Layout.maximumWidth: root.width - 48 - 28 * ((root.cell.verified ? 1 : 0) + (root.cell.premium ? 1 : 0) + (root.cell.valueImage.length > 0 ? 1 : 0))
                 text: root.cell.title
-                typescale: MD.Token.typescale.headline_small
-                color: MD.Token.color.on_surface
+                typescale: root.page.compact ? MD.Token.typescale.headline_small : MD.Token.typescale.headline_medium
+                font.weight: Font.Bold
+                color: MD.Token.color.on_primary_container
                 horizontalAlignment: Text.AlignHCenter
                 maximumLineCount: 2
                 wrapMode: Text.Wrap
@@ -170,7 +226,7 @@ Item {
                 visible: root.cell.subtitle.length > 0
                 text: root.cell.subtitle
                 typescale: MD.Token.typescale.body_medium
-                color: root.page.toneColor(root.cell.subtitleTone, MD.Token.color.on_surface_variant)
+                color: root.page.toneColor(root.cell.subtitleTone === "muted" ? "" : root.cell.subtitleTone, MD.Token.color.on_primary_container)
                 horizontalAlignment: Text.AlignHCenter
                 maximumLineCount: 2
                 wrapMode: Text.Wrap
@@ -196,14 +252,14 @@ Item {
                     RowIcon {
                         text: MD.Token.icon.account_balance_wallet
                         size: 18
-                        color: MD.Token.color.on_surface_variant
+                        color: MD.Token.color.on_primary_container
                     }
 
                     MD.Text {
                         height: 18
                         text: root.wallet.title
                         typescale: MD.Token.typescale.label_large
-                        color: MD.Token.color.on_surface
+                        color: MD.Token.color.on_primary_container
                         wrapMode: Text.NoWrap
                         elide: Text.ElideNone
                     }
@@ -211,7 +267,7 @@ Item {
                     RowIcon {
                         text: MD.Token.icon.chevron_right
                         size: 18
-                        color: MD.Token.color.on_surface_variant
+                        color: MD.Token.color.on_primary_container
                     }
                 }
             }

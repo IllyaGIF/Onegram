@@ -43,6 +43,7 @@ typedef struct {
     const uint8_t *peerPublicKey;
     size_t peerPublicKeyLength;
     int offerSecp256r1;
+    int omitServerName;
 } OGQUICTLSOptions;
 
 typedef struct OGQUICTLS OGQUICTLS;
@@ -60,6 +61,7 @@ int OGQUICTLSStart(OGQUICTLS *tls);
 int OGQUICTLSReceive(OGQUICTLS *tls, int level, const uint8_t *bytes, size_t length);
 OGQUICBuffer *OGQUICTLSOutput(OGQUICTLS *tls, int level);
 int OGQUICTLSSecrets(const OGQUICTLS *tls, int level, uint8_t clientSecret[32], uint8_t serverSecret[32]);
+int OGQUICTLSExportKeyingMaterial(const OGQUICTLS *tls, const uint8_t *label, size_t labelLength, const uint8_t *context, size_t contextLength, uint8_t *out, size_t length);
 int OGQUICTLSCipher(const OGQUICTLS *tls);
 int OGQUICTLSComplete(const OGQUICTLS *tls);
 const uint8_t *OGQUICTLSPeerTransportParameters(const OGQUICTLS *tls, size_t *length);

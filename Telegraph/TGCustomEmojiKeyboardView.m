@@ -2,8 +2,11 @@
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
+#import "TGCustomAlertView.h"
 #import "TGPresentation.h"
+#import "TGTelegramNetworking.h"
 #import "TGCustomEmojiSignals.h"
+#import "TGEmojiSearchField.h"
 #import "TGStickerCollectionHeader.h"
 
 static NSString *const TGCustomEmojiKeyboardCellIdentifier = @"TGCustomEmojiKeyboardCell";
@@ -135,8 +138,16 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
     UILabel *_emptyLabel;
     NSArray *_recentItems;
     NSArray *_emojiPacks;
+    NSArray *_featuredPacks;
+    NSArray *_displayedFeaturedPacks;
+    NSArray *_foundItems;
     bool _loaded;
     SMetaDisposable *_packsDisposable;
+    SMetaDisposable *_featuredPacksDisposable;
+    SMetaDisposable *_installDisposable;
+    SMetaDisposable *_searchDisposable;
+    TGEmojiSearchField *_searchField;
+    bool _searchCompleted;
 }
 
 @end
@@ -178,6 +189,10 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
         [self addSubview:_emptyLabel];
 
         _packsDisposable = [[SMetaDisposable alloc] init];
+        _featuredPacksDisposable = [[SMetaDisposable alloc] init];
+        _installDisposable = [[SMetaDisposable alloc] init];
+        _searchDisposable = [[SMetaDisposable alloc] init];
+        _featuredPacks = @[];
         _recentItems = @[];
         _emojiPacks = @[];
     }
@@ -187,20 +202,29 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
 - (void)dealloc
 {
     [_packsDisposable dispose];
+    [_featuredPacksDisposable dispose];
+    [_installDisposable dispose];
+    [_searchDisposable dispose];
 }
 
 - (void)setPresentation:(TGPresentation *)presentation
 {
     _presentation = presentation;
     _emptyLabel.textColor = presentation.pallete.chatInputKeyboardHeaderColor ?: UIColorRGB(0x949599);
+    _searchField.presentation = presentation;
     [_collectionView reloadData];
 }
 
 - (void)setContentInset:(UIEdgeInsets)contentInset
 {
+    bool displaysTop = _collectionView.contentOffset.y <= -_collectionView.contentInset.top + FLT_EPSILON;
     _contentInset = contentInset;
-    _collectionView.contentInset = contentInset;
+    UIEdgeInsets collectionInset = contentInset;
+    collectionInset.top += [TGEmojiSearchField height];
+    _collectionView.contentInset = collectionInset;
     _collectionView.scrollIndicatorInsets = contentInset;
+    if (displaysTop)
+        _collectionView.contentOffset = CGPointMake(0.0f, -collectionInset.top);
     [self setNeedsLayout];
 }
 
@@ -208,19 +232,166 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
 {
     [super layoutSubviews];
     _collectionView.frame = self.bounds;
-    CGFloat top = _contentInset.top;
+    _searchField.frame = CGRectMake(0.0f, -[TGEmojiSearchField height], self.bounds.size.width, [TGEmojiSearchField height]);
+    CGFloat top = _contentInset.top + [TGEmojiSearchField height];
     _emptyLabel.frame = CGRectMake(20.0f, top + 20.0f, MAX(0.0f, self.bounds.size.width - 40.0f), MAX(0.0f, self.bounds.size.height - top - _contentInset.bottom - 40.0f));
     [_collectionLayout invalidateLayout];
 }
 
+- (void)createSearchFieldIfNeeded
+{
+    if (_searchField != nil)
+        return;
+    _searchField = [[TGEmojiSearchField alloc] initWithKind:_groupsKind];
+    _searchField.placeholder = TGLocalized(_groupsKind == TGEmojiGroupsKindStatus ? @"EmojiSearch.SearchStatusesPlaceholder" : @"EmojiSearch.SearchEmojiPlaceholder");
+    _searchField.presentation = _presentation;
+    __weak TGCustomEmojiKeyboardView *weakSelf = self;
+    _searchField.activityChanged = ^(bool active)
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        if (active)
+            [strongSelf applySearchSignal:nil];
+        if (strongSelf->_searchActivityChanged != nil)
+            strongSelf->_searchActivityChanged(active);
+    };
+    _searchField.queryChanged = ^(NSString *query)
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        [strongSelf searchQueryChanged:query];
+    };
+    _searchField.groupSelected = ^(TGEmojiGroup *group)
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf applySearchSignal:group == nil ? nil : [TGEmojiGroupsSignals customEmojiInGroup:group installedPacks:strongSelf->_emojiPacks]];
+    };
+    [_collectionView addSubview:_searchField];
+    [self setNeedsLayout];
+}
+
+- (void)searchQueryChanged:(NSString *)query
+{
+    NSString *trimmedQuery = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmedQuery.length == 0)
+    {
+        [self applySearchSignal:nil];
+        return;
+    }
+    SSignal *results = [TGEmojiGroupsSignals customEmojiForQuery:trimmedQuery installedPacks:_emojiPacks];
+    [self applySearchSignal:[[[SSignal complete] delay:0.3 onQueue:[SQueue mainQueue]] then:results]];
+}
+
+- (void)applySearchSignal:(SSignal *)signal
+{
+    _searchCompleted = false;
+    if (signal == nil)
+    {
+        [_searchDisposable setDisposable:nil];
+        _foundItems = nil;
+        [_collectionView reloadData];
+        [self updateEmpty];
+        return;
+    }
+    __weak TGCustomEmojiKeyboardView *weakSelf = self;
+    [_searchDisposable setDisposable:[[signal deliverOn:[SQueue mainQueue]] startWithNext:^(NSDictionary *result)
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_foundItems = result[@"items"];
+        strongSelf->_searchCompleted = [result[@"final"] boolValue];
+        [strongSelf->_collectionView reloadData];
+        [strongSelf updateEmpty];
+    } error:nil completed:nil]];
+}
+
+- (void)endSearch
+{
+    if (_searchField.isActive)
+        [_searchField deactivate];
+    [self applySearchSignal:nil];
+}
+
+- (void)loadFeaturedPacks
+{
+    __weak TGCustomEmojiKeyboardView *weakSelf = self;
+    [_featuredPacksDisposable setDisposable:[[[TGEmojiGroupsSignals featuredEmojiPacks] deliverOn:[SQueue mainQueue]] startWithNext:^(NSArray *packs)
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_featuredPacks = packs;
+        [strongSelf updateDisplayedFeaturedPacks];
+        [strongSelf->_collectionView reloadData];
+        [strongSelf updateEmpty];
+    } error:^(__unused id error)
+    {
+    } completed:nil]];
+}
+
+- (void)updateDisplayedFeaturedPacks
+{
+    _displayedFeaturedPacks = [self visibleFeaturedPacks];
+}
+
+- (NSArray *)visibleFeaturedPacks
+{
+    NSMutableSet *installedPackIds = [[NSMutableSet alloc] init];
+    for (TGCustomEmojiPack *pack in _emojiPacks)
+        [installedPackIds addObject:@(pack.packId)];
+    NSMutableArray *packs = [[NSMutableArray alloc] init];
+    for (TGCustomEmojiPack *pack in _featuredPacks)
+    {
+        if (![installedPackIds containsObject:@(pack.packId)])
+            [packs addObject:pack];
+    }
+    return packs;
+}
+
+- (void)installPack:(TGCustomEmojiPack *)pack
+{
+    __weak TGCustomEmojiKeyboardView *weakSelf = self;
+    [_installDisposable setDisposable:[[[TGEmojiGroupsSignals installEmojiPackWithId:pack.packId accessHash:pack.accessHash] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(id error)
+    {
+        NSString *errorType = [[TGTelegramNetworking instance] extractNetworkErrorType:error];
+        NSString *errorText = TGLocalized([errorType isEqualToString:@"STICKERSETS_TOO_MUCH"] ? @"CustomEmoji.TooManyPacks" : @"Login.UnknownError");
+        [TGCustomAlertView presentAlertWithTitle:nil message:errorText cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:^
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        [strongSelf reloadInstalledPacks];
+    }]];
+}
+
+- (TGCustomEmojiPack *)packForSection:(NSInteger)section
+{
+    NSInteger packIndex = section - [self firstPackSection];
+    if (packIndex < 0)
+        return nil;
+    if (packIndex < (NSInteger)_emojiPacks.count)
+        return _emojiPacks[packIndex];
+    packIndex -= (NSInteger)_emojiPacks.count;
+    return packIndex < (NSInteger)_displayedFeaturedPacks.count ? _displayedFeaturedPacks[packIndex] : nil;
+}
+
 - (void)loadIfNeeded
 {
-    _recentItems = [TGCustomEmojiSignals recentItems];
+    [self createSearchFieldIfNeeded];
+    [_searchField loadIfNeeded];
+    _recentItems = _groupsKind == TGEmojiGroupsKindStatus ? @[] : [TGCustomEmojiSignals recentItems];
     [_collectionView reloadData];
     [self updateEmpty];
     if (_loaded)
         return;
     _loaded = true;
+    [self loadFeaturedPacks];
+    [self reloadInstalledPacks];
+}
+
+- (void)reloadInstalledPacks
+{
     __weak TGCustomEmojiKeyboardView *weakSelf = self;
     [_packsDisposable setDisposable:[[[TGCustomEmojiSignals installedPacks] deliverOn:[SQueue mainQueue]] startWithNext:^(NSArray *packs)
     {
@@ -228,6 +399,7 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
         if (strongSelf == nil || ![packs isKindOfClass:[NSArray class]])
             return;
         strongSelf->_emojiPacks = packs;
+        [strongSelf updateDisplayedFeaturedPacks];
         [strongSelf->_collectionView reloadData];
         [strongSelf updateEmpty];
     } error:^(__unused id error)
@@ -240,7 +412,14 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
 
 - (void)updateEmpty
 {
-    _emptyLabel.hidden = _featuredItems.count != 0 || _recentItems.count != 0 || _emojiPacks.count != 0;
+    if (_foundItems != nil)
+    {
+        _emptyLabel.text = TGLocalized(_groupsKind == TGEmojiGroupsKindStatus ? @"EmojiSearch.SearchStatusesEmptyResult" : @"EmojiSearch.SearchEmojiEmptyResult");
+        _emptyLabel.hidden = _foundItems.count != 0 || !_searchCompleted;
+        return;
+    }
+    _emptyLabel.text = TGLocalized(@"CustomEmoji.Empty");
+    _emptyLabel.hidden = _displayedFeaturedPacks.count != 0 || _collectibleItems.count != 0 || _featuredItems.count != 0 || _recentItems.count != 0 || _emojiPacks.count != 0;
 }
 
 - (void)setFeaturedItems:(NSArray *)featuredItems
@@ -250,9 +429,54 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
     [self updateEmpty];
 }
 
+- (void)setCollectibleItems:(NSArray *)collectibleItems
+{
+    _collectibleItems = collectibleItems;
+    [_collectionView reloadData];
+    [self updateEmpty];
+}
+
+- (void)setHintText:(NSString *)hintText
+{
+    _hintText = hintText;
+    [_collectionView reloadData];
+}
+
+- (NSString *)displayedHintText
+{
+    return _hintText ?: TGLocalized(@"CustomEmoji.PremiumHint");
+}
+
+- (void)setItemLongPressed:(void (^)(TGCustomEmojiItem *item))itemLongPressed
+{
+    if (_itemLongPressed == nil && itemLongPressed != nil)
+        [_collectionView addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(itemLongPressRecognized:)]];
+    _itemLongPressed = [itemLongPressed copy];
+}
+
+- (void)itemLongPressRecognized:(UILongPressGestureRecognizer *)recognizer
+{
+    if (recognizer.state != UIGestureRecognizerStateBegan)
+        return;
+    NSIndexPath *indexPath = [_collectionView indexPathForItemAtPoint:[recognizer locationInView:_collectionView]];
+    if (indexPath == nil)
+        return;
+    NSArray *items = [self itemsForSection:indexPath.section];
+    if (indexPath.item < (NSInteger)items.count && _itemLongPressed != nil)
+        _itemLongPressed(items[indexPath.item]);
+}
+
 - (bool)showsHint
 {
+    if (_hintText.length != 0)
+        return true;
     return !_hidesHint && ![TGCustomEmojiSignals canSendCustomEmoji];
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)__unused scrollView
+{
+    if (_searchField.isActive)
+        [_searchField endEditing:true];
 }
 
 - (NSInteger)hintSection
@@ -267,45 +491,54 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
     return [self showsHint] ? 1 : 0;
 }
 
-- (NSInteger)recentSection
+- (NSInteger)collectibleSection
 {
-    if (_recentItems.count == 0)
+    if (_collectibleItems.count == 0)
         return -1;
     return ([self showsHint] ? 1 : 0) + (_featuredItems.count != 0 ? 1 : 0);
 }
 
+- (NSInteger)recentSection
+{
+    if (_recentItems.count == 0)
+        return -1;
+    return [self firstPackSection] - 1;
+}
+
 - (NSInteger)firstPackSection
 {
-    return ([self showsHint] ? 1 : 0) + (_featuredItems.count != 0 ? 1 : 0) + (_recentItems.count != 0 ? 1 : 0);
+    return ([self showsHint] ? 1 : 0) + (_featuredItems.count != 0 ? 1 : 0) + (_collectibleItems.count != 0 ? 1 : 0) + (_recentItems.count != 0 ? 1 : 0);
 }
 
 - (NSArray *)itemsForSection:(NSInteger)section
 {
+    if (_foundItems != nil)
+        return _foundItems;
     if (section == [self featuredSection])
         return _featuredItems;
+    if (section == [self collectibleSection])
+        return _collectibleItems;
     if (section == [self recentSection])
         return _recentItems;
-    NSInteger packIndex = section - [self firstPackSection];
-    if (packIndex >= 0 && packIndex < (NSInteger)_emojiPacks.count)
-        return ((TGCustomEmojiPack *)_emojiPacks[packIndex]).items;
-    return @[];
+    return [self packForSection:section].items ?: @[];
 }
 
 - (NSString *)titleForSection:(NSInteger)section
 {
     if (section == [self featuredSection])
         return _featuredTitle;
+    if (section == [self collectibleSection])
+        return _collectibleTitle;
     if (section == [self recentSection])
         return TGLocalized(@"CustomEmoji.Recent");
-    NSInteger packIndex = section - [self firstPackSection];
-    if (packIndex >= 0 && packIndex < (NSInteger)_emojiPacks.count)
-        return ((TGCustomEmojiPack *)_emojiPacks[packIndex]).title;
-    return nil;
+    return [self packForSection:section].title;
 }
 
 - (NSInteger)numberOfSectionsInCollectionView:(PSUICollectionView *)__unused collectionView
 {
-    return [self firstPackSection] + (NSInteger)_emojiPacks.count;
+    if (_foundItems != nil)
+        return 1;
+    return [self firstPackSection] + (NSInteger)(_emojiPacks.count + _displayedFeaturedPacks.count);
 }
 
 - (NSInteger)collectionView:(PSUICollectionView *)__unused collectionView numberOfItemsInSection:(NSInteger)section
@@ -315,14 +548,16 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
 
 - (CGSize)collectionView:(PSUICollectionView *)collectionView layout:(PSUICollectionViewLayout *)__unused collectionViewLayout referenceSizeForHeaderInSection:(NSInteger)section
 {
+    if (_foundItems != nil)
+        return CGSizeZero;
     if (section == [self hintSection])
-        return CGSizeMake(collectionView.bounds.size.width, [TGCustomEmojiKeyboardHint heightForText:TGLocalized(@"CustomEmoji.PremiumHint") width:collectionView.bounds.size.width]);
+        return CGSizeMake(collectionView.bounds.size.width, [TGCustomEmojiKeyboardHint heightForText:[self displayedHintText] width:collectionView.bounds.size.width]);
     return CGSizeMake(collectionView.bounds.size.width, TGCustomEmojiKeyboardHeaderHeight);
 }
 
 - (UIEdgeInsets)collectionView:(PSUICollectionView *)collectionView layout:(PSUICollectionViewLayout *)__unused collectionViewLayout insetForSectionAtIndex:(NSInteger)section
 {
-    if (section == [self hintSection])
+    if (_foundItems == nil && section == [self hintSection])
         return UIEdgeInsetsZero;
     CGFloat width = collectionView.bounds.size.width;
     NSInteger columns = MAX(1, (NSInteger)CGFloor((width - 12.0f) / TGCustomEmojiKeyboardItemSide));
@@ -332,16 +567,25 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
 
 - (PSUICollectionReusableView *)collectionView:(PSUICollectionView *)collectionView viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)indexPath
 {
-    if (indexPath.section == [self hintSection])
+    if (_foundItems == nil && indexPath.section == [self hintSection])
     {
         TGCustomEmojiKeyboardHint *hint = (TGCustomEmojiKeyboardHint *)[collectionView dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:TGCustomEmojiKeyboardHintIdentifier forIndexPath:indexPath];
-        [hint setText:TGLocalized(@"CustomEmoji.PremiumHint") color:_presentation.pallete.chatInputKeyboardHeaderColor ?: UIColorRGB(0x949599)];
+        [hint setText:[self displayedHintText] color:_presentation.pallete.chatInputKeyboardHeaderColor ?: UIColorRGB(0x949599)];
         return hint;
     }
     TGStickerCollectionHeader *header = (TGStickerCollectionHeader *)[collectionView dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:TGCustomEmojiKeyboardHeaderIdentifier forIndexPath:indexPath];
     header.presentation = _presentation;
     header.icon = nil;
     header.title = [self titleForSection:indexPath.section];
+    TGCustomEmojiPack *pack = [self packForSection:indexPath.section];
+    bool installable = pack != nil && [_displayedFeaturedPacks containsObject:pack] && [TGCustomEmojiSignals canSendCustomEmoji];
+    header.accessoryTitle = installable ? TGLocalized(@"Stickers.Install") : nil;
+    __weak TGCustomEmojiKeyboardView *weakSelf = self;
+    header.accessoryPressed = !installable ? nil : ^
+    {
+        __strong TGCustomEmojiKeyboardView *strongSelf = weakSelf;
+        [strongSelf installPack:pack];
+    };
     return header;
 }
 
@@ -362,7 +606,8 @@ static const CGFloat TGCustomEmojiKeyboardHeaderHeight = 32.0f;
         return;
     TGCustomEmojiItem *item = items[indexPath.item];
     TGCustomEmojiKeyboardCell *cell = (TGCustomEmojiKeyboardCell *)[collectionView cellForItemAtIndexPath:indexPath];
-    [TGCustomEmojiSignals addRecentItem:item];
+    if (_groupsKind != TGEmojiGroupsKindStatus)
+        [TGCustomEmojiSignals addRecentItem:item];
     if (_itemSelected)
         _itemSelected(item, [cell isKindOfClass:[TGCustomEmojiKeyboardCell class]] ? cell.image : nil);
 }

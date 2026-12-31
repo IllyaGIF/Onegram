@@ -9,47 +9,10 @@ bool isHttpWhitespace(char c)
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-bool isTokenCharacter(char c)
-{
-    if (isAsciiAlpha(c) || isAsciiDigit(c))
-        return true;
-    switch (c) {
-    case '!':
-    case '#':
-    case '$':
-    case '%':
-    case '&':
-    case '\'':
-    case '*':
-    case '+':
-    case '-':
-    case '.':
-    case '^':
-    case '_':
-    case '`':
-    case '|':
-    case '~':
-        return true;
-    default:
-        return false;
-    }
-}
-
 bool isQuotedStringCharacter(char c)
 {
     u8 b = static_cast<u8>(c);
     return b == '\t' || (b >= 0x20 && b <= 0x7e) || b >= 0x80;
-}
-
-bool allTokens(StringView text)
-{
-    if (text.isEmpty())
-        return false;
-    for (char c : text) {
-        if (!isTokenCharacter(c))
-            return false;
-    }
-    return true;
 }
 
 StringView trimHttpWhitespace(StringView text)
@@ -89,7 +52,7 @@ bool MimeType::parse(StringView raw, MimeType& result, MimeInput kind)
     if (slash == StringView::kNotFound)
         return false;
     StringView type = input.substring(0, slash);
-    if (!allTokens(type))
+    if (!isHttpToken(type))
         return false;
     usize position = slash + 1;
     usize semicolon = input.find(';', position);
@@ -97,7 +60,7 @@ bool MimeType::parse(StringView raw, MimeType& result, MimeInput kind)
     StringView subtype = input.substring(position, subtypeEnd - position);
     while (!subtype.isEmpty() && isHttpWhitespace(subtype[subtype.length() - 1]))
         subtype = subtype.substring(0, subtype.length() - 1);
-    if (!allTokens(subtype))
+    if (!isHttpToken(subtype))
         return false;
 
     result.m_typeOffset = 0;
@@ -162,7 +125,7 @@ bool MimeType::parse(StringView raw, MimeType& result, MimeInput kind)
                 continue;
             value.append(raw.data(), end);
         }
-        if (!allTokens(name))
+        if (!isHttpToken(name))
             continue;
         bool valueOk = true;
         for (usize index = 0; index < value.size() && valueOk; ++index) {
@@ -184,18 +147,71 @@ bool MimeType::parse(StringView raw, MimeType& result, MimeInput kind)
         }
         if (duplicate)
             continue;
-        Parameter parameter;
-        parameter.nameOffset = static_cast<u32>(result.m_storage.size());
-        parameter.nameLength = static_cast<u32>(name.length());
-        for (char c : name)
-            result.m_storage.push(asciiToLower(c));
-        parameter.valueOffset = static_cast<u32>(result.m_storage.size());
-        parameter.valueLength = static_cast<u32>(value.size());
-        if (!value.isEmpty())
-            result.m_storage.append(value.data(), value.size());
-        result.m_parameters.push(parameter);
+        result.addParameter(name, StringView(value.data(), value.size()));
     }
     return true;
+}
+
+void MimeType::addParameter(StringView name, StringView value)
+{
+    Parameter parameter;
+    parameter.nameOffset = static_cast<u32>(m_storage.size());
+    parameter.nameLength = static_cast<u32>(name.length());
+    for (char c : name)
+        m_storage.push(asciiToLower(c));
+    parameter.valueOffset = static_cast<u32>(m_storage.size());
+    parameter.valueLength = static_cast<u32>(value.length());
+    if (!value.isEmpty())
+        m_storage.append(value.data(), value.length());
+    m_parameters.push(parameter);
+}
+
+bool MimeType::extract(StringView values, MimeType& result, MimeInput kind)
+{
+    bool found = false;
+    usize start = 0;
+    bool quoted = false;
+    Vector<char> charset;
+    for (usize index = 0; index <= values.length(); ++index) {
+        if (index < values.length()) {
+            if (quoted && values[index] == '\\') {
+                ++index;
+                continue;
+            }
+            if (values[index] == '"')
+                quoted = !quoted;
+            if (quoted || values[index] != ',')
+                continue;
+        }
+        MimeType next;
+        const usize end = index < values.length() ? index : values.length();
+        const bool valid = parse(values.substring(start, end - start), next, kind) && next.essence() != "*/*";
+        start = index + 1;
+        if (!valid)
+            continue;
+        const StringView own = next.parameter("charset");
+        if (!own.isEmpty() || !found || next.essence() != result.essence()) {
+            charset.clear();
+            if (!own.isEmpty())
+                charset.append(own.data(), own.length());
+        } else if (!charset.isEmpty()) {
+            next.addParameter("charset", StringView(charset.data(), charset.size()));
+        }
+        result = move(next);
+        found = true;
+    }
+    return found;
+}
+
+bool MimeType::extract(const HeaderList& headers, MimeType& result)
+{
+    Vector<char> values;
+    headers.forEachValue("content-type", [&](StringView value) {
+        if (!values.isEmpty())
+            values.append(", ", 2);
+        values.append(value.data(), value.length());
+    });
+    return extract(StringView(values.data(), values.size()), result);
 }
 
 StringView MimeType::parameter(StringView name) const
@@ -218,7 +234,7 @@ void MimeType::serialize(Vector<char>& output) const
         StringView value = slice(parameter.valueOffset, parameter.valueLength);
         output.append(name.data(), name.length());
         output.push('=');
-        if (allTokens(value)) {
+        if (isHttpToken(value)) {
             output.append(value.data(), value.length());
             continue;
         }

@@ -1,9 +1,9 @@
 #pragma once
 
-#include <quickjs.h>
+#include "js/js.h"
 
 namespace mh::audio {
 
-bool installWebAudioAndMse(JSContext* context, JSValueConst platform);
+bool installWebAudioAndMse(js::Context* context, js::Value platform);
 
 }

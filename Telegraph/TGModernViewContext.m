@@ -1,5 +1,6 @@
 #import "TGModernViewContext.h"
 #import <libkern/OSAtomic.h>
+#import <QuartzCore/QuartzCore.h>
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 @implementation TGPollMessageViewState
@@ -39,6 +40,14 @@
 @end
 
 @implementation TGModernViewContext
+
+- (instancetype)init
+{
+    self = [super init];
+    if (self != nil)
+        _creationTime = CACurrentMediaTime();
+    return self;
+}
 
 - (bool)isFocusedOnMessage:(int32_t)__unused messageId peerId:(int64_t)__unused peerId
 {

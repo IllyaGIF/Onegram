@@ -3,6 +3,7 @@
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 #import "TGMaterialBundle.h"
+#import "TGMaterialDesign.h"
 #import "TGMaterialMusicPlayerView.h"
 #import "TGMaterialPlayerCoverView.h"
 #import "TGMaterialPlayerGlyphs.h"
@@ -10,7 +11,9 @@
 #import "TGMaterialRingPlayButton.h"
 #import "TGMusicPlayer.h"
 #import "TGMusicPlayerItemSignals.h"
+#import "TGModernConversationTitlePanel.h"
 #import "TGPresentation.h"
+#import "TGPresentationPallete.h"
 #import "TGTelegraph.h"
 
 static const CGFloat TGMaterialMusicPlayerBarHeight = 52.0f;
@@ -23,6 +26,7 @@ static const CGFloat TGMaterialMusicPlayerBarTextTrailingGap = 4.0f;
 
 @interface TGMaterialMusicPlayerBarView ()
 {
+    UIView *_cardView;
     UIView *_separatorView;
     UIButton *_openButton;
     TGMaterialPlayerCoverView *_coverView;
@@ -43,7 +47,8 @@ static const CGFloat TGMaterialMusicPlayerBarTextTrailingGap = 4.0f;
 
 + (CGFloat)height
 {
-    return TGMaterialMusicPlayerBarHeight;
+    UIEdgeInsets margins = [TGModernConversationTitlePanel currentStyleMargins];
+    return TGMaterialMusicPlayerBarHeight + margins.top + margins.bottom;
 }
 
 + (bool)handlesStatus:(TGMusicPlayerStatus *)status
@@ -58,41 +63,44 @@ static const CGFloat TGMaterialMusicPlayerBarTextTrailingGap = 4.0f;
     self = [super initWithFrame:frame];
     if (self != nil)
     {
+        _cardView = [[UIView alloc] init];
+        [self addSubview:_cardView];
+
         _openButton = [[UIButton alloc] init];
         [_openButton addTarget:self action:@selector(openButtonPressed) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_openButton];
+        [_cardView addSubview:_openButton];
 
         _separatorView = [[UIView alloc] init];
-        [self addSubview:_separatorView];
+        [_cardView addSubview:_separatorView];
 
         _coverView = [[TGMaterialPlayerCoverView alloc] initWithNoteSize:18.0f cornerRadius:10.0f];
-        [self addSubview:_coverView];
+        [_cardView addSubview:_coverView];
 
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.backgroundColor = [UIColor clearColor];
         _titleLabel.font = TGMediumSystemFontOfSize(15.0f);
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _titleLabel.userInteractionEnabled = false;
-        [self addSubview:_titleLabel];
+        [_cardView addSubview:_titleLabel];
 
         _performerLabel = [[UILabel alloc] init];
         _performerLabel.backgroundColor = [UIColor clearColor];
         _performerLabel.font = TGSystemFontOfSize(13.0f);
         _performerLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _performerLabel.userInteractionEnabled = false;
-        [self addSubview:_performerLabel];
+        [_cardView addSubview:_performerLabel];
 
         _playButton = [[TGMaterialRingPlayButton alloc] initWithRadius:15.0f strokeWidth:2.5f iconSize:16.0f amplitude:1.1f waves:10];
         [_playButton addTarget:self action:@selector(playButtonPressed) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_playButton];
+        [_cardView addSubview:_playButton];
 
         _nextButton = [[TGMaterialPlayerIconButton alloc] initWithGlyph:TGMaterialPlayerGlyphNext() size:22.0f stroke:false];
         [_nextButton addTarget:self action:@selector(nextButtonPressed) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_nextButton];
+        [_cardView addSubview:_nextButton];
 
         _closeButton = [[TGMaterialPlayerIconButton alloc] initWithGlyph:TGMaterialPlayerGlyphClose() size:20.0f stroke:true];
         [_closeButton addTarget:self action:@selector(closeButtonPressed) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_closeButton];
+        [_cardView addSubview:_closeButton];
 
         _artworkDisposable = [[SMetaDisposable alloc] init];
     }
@@ -109,7 +117,11 @@ static const CGFloat TGMaterialMusicPlayerBarTextTrailingGap = 4.0f;
     _presentation = presentation;
     TGPresentationPallete *pallete = presentation.pallete;
 
-    self.backgroundColor = pallete.barBackgroundColor;
+    bool floating = [TGPresentation floatingStyle];
+    self.backgroundColor = [UIColor clearColor];
+    _cardView.backgroundColor = floating ? [TGMaterialDesign floatingSurfaceColorForPallete:pallete] : pallete.barBackgroundColor;
+    _cardView.layer.cornerRadius = floating ? TGMaterialMusicPlayerBarHeight / 2.0f : 0.0f;
+    _separatorView.hidden = floating;
     _separatorView.backgroundColor = pallete.barSeparatorColor;
     _titleLabel.textColor = pallete.navigationTitleColor;
     _performerLabel.textColor = [pallete.navigationSubtitleColor colorWithAlphaComponent:0xbf / 255.0f];
@@ -183,10 +195,11 @@ static const CGFloat TGMaterialMusicPlayerBarTextTrailingGap = 4.0f;
 - (void)layoutSubviews
 {
     [super layoutSubviews];
-    CGSize size = self.bounds.size;
+    _cardView.frame = UIEdgeInsetsInsetRect(self.bounds, [TGModernConversationTitlePanel currentStyleMargins]);
+    CGSize size = _cardView.bounds.size;
     CGFloat separatorHeight = TGScreenPixel;
 
-    _openButton.frame = self.bounds;
+    _openButton.frame = _cardView.bounds;
     _separatorView.frame = CGRectMake(0.0f, size.height - separatorHeight, size.width, separatorHeight);
 
     _coverView.frame = CGRectMake(TGMaterialMusicPlayerBarCoverInset, (CGFloat)floor((size.height - TGMaterialMusicPlayerBarCoverSize) / 2.0f), TGMaterialMusicPlayerBarCoverSize, TGMaterialMusicPlayerBarCoverSize);

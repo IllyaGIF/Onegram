@@ -44,7 +44,7 @@ static const CGFloat TGModernConversationSearchInputPanelCurrentVerticalInset = 
 
 - (CGFloat)baseHeight
 {
-    if ([TGPresentation currentStyle])
+    if ([TGPresentation floatingStyle])
         return TGModernConversationSearchInputPanelCurrentHeight + TGModernConversationSearchInputPanelCurrentVerticalInset * 2.0f;
     
     static CGFloat value = 0.0f;
@@ -126,7 +126,7 @@ static const CGFloat TGModernConversationSearchInputPanelCurrentVerticalInset = 
     
     _backgroundView.backgroundColor = presentation.pallete.navigationPanelBackgroundColor;
     _stripeLayer.backgroundColor = presentation.pallete.barSeparatorColor.CGColor;
-    _current = [TGPresentation currentStyle];
+    _current = [TGPresentation floatingStyle];
     _backgroundView.hidden = _current;
     _stripeLayer.hidden = _current;
     if (_current && _currentGlassView == nil)
@@ -138,7 +138,7 @@ static const CGFloat TGModernConversationSearchInputPanelCurrentVerticalInset = 
     _currentGlassView.hidden = !_current;
     if (_current)
     {
-        [TGCurrentStyle configureGlassView:_currentGlassView dark:presentation.pallete.isDark];
+        [TGCurrentStyle configureGlassView:_currentGlassView pallete:presentation.pallete];
         _currentGlassView.cornerRadius = TGModernConversationSearchInputPanelCurrentHeight / 2.0f;
     }
     [self setNeedsLayout];

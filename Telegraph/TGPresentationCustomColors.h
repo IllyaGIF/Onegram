@@ -67,6 +67,11 @@ typedef enum {
 + (NSDictionary *)customColorsForThemeIdentifier:(NSString *)identifier;
 + (NSDictionary *)customColorsForPalleteClass:(Class)palleteClass;
 + (void)removeCustomColorsForThemeIdentifier:(NSString *)identifier;
++ (bool)tonalColorsActive;
++ (NSDictionary *)tonalColorsForDarkAppearance:(bool)dark;
++ (void)setTonalColorsForDayAppearance:(NSDictionary *)dayColors nightAppearance:(NSDictionary *)nightColors;
++ (void)invalidateResolvedColors;
+
 + (NSArray *)selectorNamesForParameterIdentifier:(NSString *)identifier;
 
 + (void)setSeparatorsHidden:(bool)hidden;

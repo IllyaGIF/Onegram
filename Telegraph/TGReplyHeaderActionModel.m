@@ -8,6 +8,7 @@
 #import "TGCurrencyFormatter.h"
 
 #import "TGPresentation.h"
+#import "TGStructuredServiceMessage.h"
 
 @implementation TGReplyHeaderActionModel
 
@@ -24,7 +25,7 @@
     return @"";
 }
 
-+ (NSString *)messageTextForActionMedia:(TGActionMediaAttachment *)actionMedia otherAttachments:(NSArray *)__unused otherAttachments author:(id)author
++ (NSString *)messageTextForActionMedia:(TGActionMediaAttachment *)actionMedia otherAttachments:(NSArray *)otherAttachments author:(id)author
 {
     NSString *messageText = @"";
     
@@ -66,6 +67,11 @@
                     messageText = [[NSString alloc] initWithFormat:TGLocalized(@"Notification.ChangedGroupPhoto"), [self titleForPeer:author shortName:false]];
                 }
             }
+            break;
+        }
+        case TGMessageActionSuggestedPhoto:
+        {
+            messageText = TGLocalized(@"Notification.SuggestedProfilePhoto");
             break;
         }
         case TGMessageActionUserChangedPhoto:
@@ -269,6 +275,20 @@
             NSString *type = TGLocalized(missed ? (outgoing ? @"Notification.CallCanceled" : @"Notification.CallMissed") : (outgoing ? @"Notification.CallOutgoing" : @"Notification.CallIncoming"));
             messageText = type;
             
+            break;
+        }
+        case TGMessageActionTodoCompletions:
+        case TGMessageActionTodoTasksAppended:
+        case TGMessageActionGiveawayLaunched:
+        case TGMessageActionGiveawayFinished:
+        case TGMessageActionChatThemeChanged:
+        case TGMessageActionChatWallpaperChanged:
+        case TGMessageActionSuggestedPostApproval:
+        case TGMessageActionSuggestedPostSuccess:
+        case TGMessageActionSuggestedPostRefund:
+        {
+            int64_t authorPeerId = [author isKindOfClass:[TGUser class]] ? ((TGUser *)author).uid : ([author isKindOfClass:[TGConversation class]] ? ((TGConversation *)author).conversationId : 0);
+            messageText = [TGStructuredServiceMessage plainTextForAction:actionMedia attachments:otherAttachments peerId:authorPeerId outgoing:authorPeerId == TGTelegraphInstance.clientUserId authorName:[self titleForPeer:author shortName:false]];
             break;
         }
         case TGMessageActionEncryptedChatScreenshot:

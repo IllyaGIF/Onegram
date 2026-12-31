@@ -15,6 +15,7 @@ bool inRange(double number, NumberRange range)
     case NumberRange::Any:
         return true;
     case NumberRange::NonNegative:
+    case NumberRange::FiniteNonNegative:
         return number >= 0;
     case NumberRange::Positive:
         return number > 0;
@@ -24,16 +25,47 @@ bool inRange(double number, NumberRange range)
 
 float toFloat(double value)
 {
-    if (value > 3.0e38)
-        return 3.0e38f;
-    if (value < -3.0e38)
-        return -3.0e38f;
+    if (value > kInfinity)
+        return kInfinity;
+    if (value < -kInfinity)
+        return -kInfinity;
     return static_cast<float>(value);
 }
 
 bool isCanonicalUnit(Unit unit)
 {
     return unit == Unit::Px || unit == Unit::Deg || unit == Unit::Ms || unit == Unit::Hz || unit == Unit::Dppx;
+}
+
+constexpr double kPi = 3.141592653589793;
+constexpr double kDegrees = 180 / kPi;
+
+constexpr CalcFunction kCalcFunctions[] = {
+    { "min", CalcOp::Min, 1, 32 },
+    { "max", CalcOp::Max, 1, 32 },
+    { "clamp", CalcOp::Clamp, 3, 3 },
+    { "round", CalcOp::Round, 1, 2 },
+    { "mod", CalcOp::Mod, 2, 2 },
+    { "rem", CalcOp::Rem, 2, 2 },
+    { "abs", CalcOp::Abs, 1, 1 },
+    { "sign", CalcOp::Sign, 1, 1 },
+    { "sin", CalcOp::Sin, 1, 1 },
+    { "cos", CalcOp::Cos, 1, 1 },
+    { "tan", CalcOp::Tan, 1, 1 },
+    { "asin", CalcOp::Asin, 1, 1 },
+    { "acos", CalcOp::Acos, 1, 1 },
+    { "atan", CalcOp::Atan, 1, 1 },
+    { "atan2", CalcOp::Atan2, 2, 2 },
+    { "pow", CalcOp::Pow, 2, 2 },
+    { "sqrt", CalcOp::Sqrt, 1, 1 },
+    { "hypot", CalcOp::Hypot, 1, 32 },
+    { "log", CalcOp::Log, 1, 2 },
+    { "exp", CalcOp::Exp, 1, 1 },
+};
+
+bool calcTakesNumbers(CalcOp op)
+{
+    return (op >= CalcOp::Sin && op <= CalcOp::Atan) || op == CalcOp::Pow || op == CalcOp::Sqrt || op == CalcOp::Log || op == CalcOp::Exp;
 }
 
 struct CalcType {
@@ -114,7 +146,7 @@ bool CalcParser::constantValue(StringView name, double& value) const
     if (name.equalsIgnoringAsciiCase("e"))
         value = 2.718281828459045;
     else if (name.equalsIgnoringAsciiCase("pi"))
-        value = 3.141592653589793;
+        value = kPi;
     else if (name.equalsIgnoringAsciiCase("infinity"))
         value = 1e308;
     else if (name.equalsIgnoringAsciiCase("-infinity"))
@@ -168,6 +200,10 @@ const CalcNode* CalcParser::fold(const CalcNode* current)
     bool linear = current->op == CalcOp::Sum || current->op == CalcOp::Product || current->op == CalcOp::Negate || current->op == CalcOp::Invert;
     if (hasUnit && !linear && !isCanonicalUnit(unit))
         return current;
+    for (u16 index = 0; linear && index < current->childCount; ++index) {
+        if (fabs(values[index]) >= kInfinity)
+            values[index] = copysign(INFINITY, values[index]);
+    }
     if (current->op == CalcOp::Product && dimensions > 1)
         return current;
     double result = 0;
@@ -246,6 +282,14 @@ const CalcNode* CalcParser::fold(const CalcNode* current)
         break;
     case CalcOp::Leaf:
         return current;
+    default:
+        result = applyCalcFunction(current->op, values, current->childCount);
+        hasUnit = current->op == CalcOp::Hypot && hasUnit;
+        if (current->op >= CalcOp::Asin && current->op <= CalcOp::Atan2) {
+            hasUnit = true;
+            unit = Unit::Deg;
+        }
+        break;
     }
     return leaf(hasUnit ? Value::dimension(toFloat(result), unit) : Value::numberValue(toFloat(result)));
 }
@@ -256,36 +300,15 @@ const CalcNode* CalcParser::function(const Token& token, CalcType& type, u32 dep
     StringView name = token.value;
     if (name.equalsIgnoringAsciiCase("calc") || name.equalsIgnoringAsciiCase("-webkit-calc") || name.equalsIgnoringAsciiCase("-moz-calc"))
         return sum(inner, type, depth + 1);
-    CalcOp op;
-    u16 minimum = 1;
-    u16 maximum = 32;
-    u8 rounding = 0;
-    if (name.equalsIgnoringAsciiCase("min")) {
-        op = CalcOp::Min;
-    } else if (name.equalsIgnoringAsciiCase("max")) {
-        op = CalcOp::Max;
-    } else if (name.equalsIgnoringAsciiCase("clamp")) {
-        op = CalcOp::Clamp;
-        minimum = maximum = 3;
-    } else if (name.equalsIgnoringAsciiCase("abs")) {
-        op = CalcOp::Abs;
-        maximum = 1;
-    } else if (name.equalsIgnoringAsciiCase("sign")) {
-        op = CalcOp::Sign;
-        maximum = 1;
-    } else if (name.equalsIgnoringAsciiCase("mod")) {
-        op = CalcOp::Mod;
-        minimum = maximum = 2;
-    } else if (name.equalsIgnoringAsciiCase("rem")) {
-        op = CalcOp::Rem;
-        minimum = maximum = 2;
-    } else if (name.equalsIgnoringAsciiCase("round")) {
-        op = CalcOp::Round;
-        maximum = 2;
-    } else {
+    const CalcFunction* description = findCalcFunction(name);
+    if (!description) {
         type.valid = false;
         return nullptr;
     }
+    const CalcOp op = description->op;
+    const u16 minimum = description->minimumArguments;
+    const u16 maximum = description->maximumArguments;
+    u8 rounding = 0;
     u32 start = inner.begin;
     if (op == CalcOp::Round) {
         u32 index = skipWhitespace(start, inner.end);
@@ -334,6 +357,12 @@ const CalcNode* CalcParser::function(const Token& token, CalcType& type, u32 dep
         }
         if (!count)
             combined = argumentType;
+        if (op >= CalcOp::Sin && op <= CalcOp::Tan && argumentType.category == UnitCategory::Angle) {
+            argument = node(CalcOp::Radians, &argument, 1);
+        } else if (calcTakesNumbers(op) && argumentType.category != UnitCategory::Number) {
+            type.valid = false;
+            return nullptr;
+        }
         children[count++] = argument;
         if (stop >= inner.end)
             break;
@@ -343,7 +372,12 @@ const CalcNode* CalcParser::function(const Token& token, CalcType& type, u32 dep
         type.valid = false;
         return nullptr;
     }
-    type = op == CalcOp::Sign ? CalcType { UnitCategory::Number, false, true } : combined;
+    if (calcYieldsNumber(op))
+        type = CalcType { UnitCategory::Number, false, true };
+    else if (op >= CalcOp::Asin && op <= CalcOp::Atan2)
+        type = CalcType { UnitCategory::Angle, false, true };
+    else
+        type = combined;
     return node(op, children, count, rounding);
 }
 
@@ -567,6 +601,63 @@ bool consumeDimensionToken(const Token& token, Unit& unit)
     return token.type == TokenType::Dimension && lookupUnit(token.value, unit);
 }
 
+}
+
+const CalcFunction* findCalcFunction(StringView name)
+{
+    for (const CalcFunction& function : kCalcFunctions) {
+        if (name.equalsIgnoringAsciiCase(StringView::fromCString(function.name)))
+            return &function;
+    }
+    return nullptr;
+}
+
+const CalcFunction& calcFunction(CalcOp op)
+{
+    return kCalcFunctions[static_cast<u32>(op) - static_cast<u32>(CalcOp::Min)];
+}
+
+bool calcYieldsNumber(CalcOp op)
+{
+    return op == CalcOp::Sign || op == CalcOp::Radians || op == CalcOp::Exp || op == CalcOp::Log || op == CalcOp::Pow || op == CalcOp::Sqrt || (op >= CalcOp::Sin && op <= CalcOp::Tan);
+}
+
+double applyCalcFunction(CalcOp op, const double* values, u32 count)
+{
+    switch (op) {
+    case CalcOp::Sin:
+        return sin(values[0]);
+    case CalcOp::Cos:
+        return cos(values[0]);
+    case CalcOp::Tan:
+        return tan(values[0]);
+    case CalcOp::Asin:
+        return asin(values[0]) * kDegrees;
+    case CalcOp::Acos:
+        return acos(values[0]) * kDegrees;
+    case CalcOp::Atan:
+        return atan(values[0]) * kDegrees;
+    case CalcOp::Atan2:
+        return atan2(values[0], values[1]) * kDegrees;
+    case CalcOp::Pow:
+        return pow(values[0], values[1]);
+    case CalcOp::Sqrt:
+        return sqrt(values[0]);
+    case CalcOp::Hypot: {
+        double result = fabs(values[0]);
+        for (u32 index = 1; index < count; ++index)
+            result = hypot(result, values[index]);
+        return result;
+    }
+    case CalcOp::Log:
+        return count > 1 ? log(values[0]) / log(values[1]) : log(values[0]);
+    case CalcOp::Exp:
+        return exp(values[0]);
+    case CalcOp::Radians:
+        return values[0] / kDegrees;
+    default:
+        return NAN;
+    }
 }
 
 ValueStream::ValueStream(const TokenList& tokens, StringView source, TokenRange range, Arena& arena)
@@ -807,6 +898,8 @@ bool consumeCalc(ValueStream& stream, const Token& function, UnitCategory catego
         return false;
     if (root->op == CalcOp::Leaf) {
         Value folded = root->leaf;
+        if (range == NumberRange::FiniteNonNegative && !isFinite(folded.number))
+            return false;
         if (folded.number != folded.number)
             folded.number = 0;
         if (range != NumberRange::Any && folded.number < 0)
@@ -990,6 +1083,7 @@ bool consumeTime(ValueStream& stream, Value& value, NumberRange range)
             return false;
         stream.next();
         value = Value::dimension(toFloat(canonicalTime(token.number, unit)), Unit::Ms);
+        value.detail = unit == Unit::S;
         return true;
     }
     if (token.type == TokenType::Function) {

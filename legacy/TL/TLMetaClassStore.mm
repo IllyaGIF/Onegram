@@ -2,6 +2,7 @@
 #include "TLMetaClassStore.h"
 #import "../../OnegramPlatform/OGPlatformDispatch.h"
 #import "TLAuthorization.h"
+#import "../../Telegraph/TGRingtoneStore.h"
 #import "TLaccount_Authorizations.h"
 #import "../../OnegramRuntime/OGRuntime.h"
 #import <pthread.h>
@@ -2043,12 +2044,13 @@ static const OGTLSkipLayout OGTLSkipLayouts[] =
             TLPeer *peer = (TLPeer *)OGTLCoreReadObject(is, environment, error);
             OGTLSkipFlagged(is, environment, error, flags, 1, 'i');
             int32_t maxId = OGTLTakeInt32(is);
-            [is readInt32];
+            int32_t stillUnreadCount = OGTLTakeInt32(is);
             int32_t pts = OGTLTakeInt32(is);
             int32_t ptsCount = OGTLTakeInt32(is);
             TLUpdate$updateReadHistoryInbox *result = OGTLNewObject(TLUpdate$updateReadHistoryInbox);
             [result setPeer:peer];
             [result setMax_id:maxId];
+            [result setStill_unread_count:(flags & (1 << 1)) ? -1 : stillUnreadCount];
             [result setPts:pts];
             [result setPts_count:ptsCount];
             return result;
@@ -2171,10 +2173,12 @@ static const OGTLSkipLayout OGTLSkipLayouts[] =
             int32_t flags2 = OGTLTakeInt32(is);
             OGTLTakeInt64(is);
             [result setFlags:flags & ((1 << 0) | (1 << 1) | (1 << 2) | (1 << 3))];
+            result.flags2 = flags2;
             if (OGTLFlagSet(flags, 1))
                 result.about = [is readString];
             OGTLCoreReadObject(is, environment, error);
-            OGTLSkipFlagged(is, environment, error, flags, 21, 'o');
+            if (OGTLFlagSet(flags, 21))
+                result.personal_photo = (TLPhoto *)OGTLCoreReadObject(is, environment, error);
             if (OGTLFlagSet(flags, 2))
                 result.profile_photo = (TLPhoto *)OGTLCoreReadObject(is, environment, error);
             OGTLSkipFlagged(is, environment, error, flags, 22, 'o');
@@ -2244,7 +2248,11 @@ static const OGTLSkipLayout OGTLSkipLayouts[] =
             {
                 result.saved_music = (TLDocument *)OGTLCoreReadObject(is, environment, error);
             }
-            OGTLSkipFlagged(is, environment, error, flags2, 22, 'o');
+            if (OGTLFlagSet(flags2, 22))
+            {
+                int32_t noteSignature = [is readInt32];
+                result.note = [TGTLDynamicObject parseObjectFromStream:is signature:noteSignature error:error];
+            }
             OGTLSkipFlagged(is, environment, error, flags2, 25, 'l');
             if (signature == (int32_t)0xb90c2afd && (flags2 & (1 << 19)))
             {
@@ -2549,11 +2557,12 @@ static const OGTLSkipLayout OGTLSkipLayouts[] =
             OGTLSkipFlagged(is, environment, error, flags, 0, 'i');
             int64_t channelId = OGTLTakeInt64(is);
             int32_t maxId = OGTLTakeInt32(is);
-            [is readInt32];
+            int32_t stillUnreadCount = OGTLTakeInt32(is);
             [is readInt32];
             TLUpdate$updateReadChannelInbox *result = OGTLNewObject(TLUpdate$updateReadChannelInbox);
             result.channel_id = channelId;
             [result setMax_id:maxId];
+            [result setStill_unread_count:stillUnreadCount];
             return result;
         }
         case OGTLCtor(0x9c974fdf):
@@ -2562,12 +2571,13 @@ static const OGTLSkipLayout OGTLSkipLayouts[] =
             OGTLSkipFlagged(is, environment, error, flags, 0, 'i');
             TLPeer *peer = (TLPeer *)OGTLCoreReadObject(is, environment, error);
             int32_t maxId = OGTLTakeInt32(is);
-            [is readInt32];
+            int32_t stillUnreadCount = OGTLTakeInt32(is);
             int32_t pts = OGTLTakeInt32(is);
             int32_t ptsCount = OGTLTakeInt32(is);
             TLUpdate$updateReadHistoryInbox *result = OGTLNewObject(TLUpdate$updateReadHistoryInbox);
             [result setPeer:peer];
             [result setMax_id:maxId];
+            [result setStill_unread_count:stillUnreadCount];
             [result setPts:pts];
             [result setPts_count:ptsCount];
             return result;
@@ -2769,12 +2779,9 @@ static const OGTLSkipLayout OGTLSkipLayouts[] =
 
 static const OGTLSkipLayout OGTLMediaUnsupportedSkipLayouts[] =
 {
-    {(int32_t)0x8a53b014, "fo0?v", OGTLSkipResultNone},
     {(int32_t)0x9f84f49e, "", OGTLSkipResultNone},
     {(int32_t)0xa8852491, "lv", OGTLSkipResultNone},
-    {(int32_t)0xaa073beb, "fm1?t3?si4?i5?li", OGTLSkipResultNone},
     {(int32_t)0xca5cab89, "io", OGTLSkipResultNone},
-    {(int32_t)0xceaa3ea1, "fl3?iiiim4?i5?l1?si", OGTLSkipResultNone},
     {(int32_t)0xfdb19008, "o", OGTLSkipResultNone},
     {(int32_t)0x2238f214, "fiib3?s3?l4?s5?l", OGTLSkipResultNone},
     {(int32_t)0x2ec0533f, "osssss", OGTLSkipResultNone},
@@ -2958,20 +2965,10 @@ static const OGTLSkipLayout OGTLMediaUnsupportedSkipLayouts[] =
 
 @implementation OGTLModernMessageMediaDiceParser
 
-- (id<TLObject>)TLdeserialize:(NSInputStream *)is signature:(int32_t)signature environment:(id<TLSerializationEnvironment>)environment context:(TLSerializationContext *)__unused context error:(__autoreleasing NSError **)error
+- (id<TLObject>)TLdeserialize:(NSInputStream *)is signature:(int32_t)__unused signature environment:(id<TLSerializationEnvironment>)__unused environment context:(TLSerializationContext *)__unused context error:(__autoreleasing NSError **)error
 {
-    if (signature == OGTLCtor(0x08cbec07))
-    {
-        int32_t flags = [is readInt32];
-        [is readInt32];
-        OGTLTakeString(is);
-        OGTLSkipFlagged(is, environment, error, flags, 0, 'o');
-    }
-    else
-    {
-        [is readInt32];
-        OGTLTakeString(is);
-    }
+    [is readInt32];
+    OGTLTakeString(is);
     if (OGTLCoreFailed(error))
         return nil;
     return OGTLNewObject(TLMessageMedia$messageMediaUnsupported);
@@ -3235,6 +3232,59 @@ OGTL_INERT_OBJECT(0)
 
 @end
 
+@interface OGTLMessageMediaStoryParser : TLMessageMedia$messageMediaStory
+@end
+
+@implementation OGTLMessageMediaStoryParser
+
++ (bool)isStoryItemSignature:(int32_t)signature
+{
+    return signature == (int32_t)0x16a4b93c || signature == (int32_t)0xffadc913 || signature == (int32_t)0x51e6ee4f;
+}
+
+- (id<TLObject>)TLdeserialize:(NSInputStream *)is signature:(int32_t)__unused signature environment:(id<TLSerializationEnvironment>)environment context:(TLSerializationContext *)__unused context error:(__autoreleasing NSError **)error
+{
+    int32_t flags = [is readInt32];
+    id peer = OGTLCoreReadObject(is, environment, error);
+    if (OGTLCoreFailed(error))
+        return nil;
+    TLMessageMedia$messageMediaStory *result = [[TLMessageMedia$messageMediaStory alloc] init];
+    result.viaMention = OGTLFlagSet(flags, 1);
+    if (OGTLCoreIsKind(peer, [TLPeer class]))
+        result.peer = peer;
+    result.storyId = [is readInt32];
+    if (OGTLFlagSet(flags, 0))
+    {
+        int32_t storySignature = [is readInt32];
+        if ([OGTLMessageMediaStoryParser isStoryItemSignature:storySignature])
+            result.story = [TGTLDynamicObject parseObjectFromStream:is signature:storySignature error:error];
+        else
+            OGTLCoreBuildObject(is, storySignature, environment, error);
+        if (OGTLCoreFailed(error))
+            return nil;
+    }
+    return result;
+}
+
+@end
+
+@interface OGTLMessageMediaDynamicParser : TLMessageMedia$messageMediaDynamic
+@end
+
+@implementation OGTLMessageMediaDynamicParser
+
+- (id<TLObject>)TLdeserialize:(NSInputStream *)is signature:(int32_t)signature environment:(id<TLSerializationEnvironment>)__unused environment context:(TLSerializationContext *)__unused context error:(__autoreleasing NSError **)error
+{
+    TGTLDynamicObject *object = [TGTLDynamicObject parseObjectFromStream:is signature:signature error:error];
+    if (OGTLCoreFailed(error) || object == nil)
+        return nil;
+    TLMessageMedia$messageMediaDynamic *result = [[TLMessageMedia$messageMediaDynamic alloc] init];
+    result.object = object;
+    return result;
+}
+
+@end
+
 @interface OGTLUpdateMessagePollParser : TLUpdate$updateMessagePollModern
 @end
 
@@ -3474,16 +3524,18 @@ OGTL_INERT_OBJECT(0)
         result = [[TLMessageEntity$messageEntitySpoiler alloc] init];
     else if (signature == OGTLCtor(0xf1ccaaac))
         result = [[TLMessageEntity$messageEntityBlockquote alloc] init];
+    else if (signature == OGTLCtor(0x904ac7c7))
+        result = [[TLMessageEntity$messageEntityFormattedDate alloc] init];
     else
         result = [[OGTLModernMessageEntitySimpleParser alloc] init];
     if (signature == OGTLCtor(0xf1ccaaac))
         ((TLMessageEntity$messageEntityBlockquote *)result).flags = OGTLTakeInt32(is);
     else if (signature == OGTLCtor(0x904ac7c7))
-        [is readInt32];
+        ((TLMessageEntity$messageEntityFormattedDate *)result).flags = OGTLTakeInt32(is);
     result.offset = OGTLTakeInt32(is);
     result.length = OGTLTakeInt32(is);
     if (signature == OGTLCtor(0x904ac7c7))
-        [is readInt32];
+        ((TLMessageEntity$messageEntityFormattedDate *)result).date = OGTLTakeInt32(is);
     if (signature == OGTLCtor(0x6c622f67) || signature == OGTLCtor(0xc6c1e5a7))
         OGTLTakeString(is);
     return result;
@@ -5112,7 +5164,6 @@ static const OGTLSkipLayout OGTLActionSkipLayouts[] =
     {(int32_t)0xb4c38cb5, "s", OGTLActionResultEmpty},
     {(int32_t)0xb6aef7b0, "", OGTLActionResultEmpty},
     {(int32_t)0xb91bbd3a, "o", OGTLActionResultEmpty},
-    {(int32_t)0xbf7d6572, "oo", OGTLActionResultEmpty},
     {(int32_t)0xc0944820, "f0?s1?l2?o3?o", OGTLActionResultEmpty},
     {(int32_t)0xc516d679, "f0?s2?o", OGTLActionResultEmpty},
     {(int32_t)0xc7edbc83, "v", OGTLActionResultEmpty},
@@ -5138,14 +5189,12 @@ static const OGTLSkipLayout OGTLActionSkipLayouts[] =
     {(int32_t)0x31c48347, "f1?ois2?s2?l3?s3?l4?o", OGTLActionResultEmpty},
     {(int32_t)0x332ba9ed, "", OGTLActionResultEmpty},
     {(int32_t)0x3c134d7b, "fi0?l", OGTLActionResultEmpty},
-    {(int32_t)0x3e2793ba, "ioo", OGTLActionResultEmpty},
     {(int32_t)0x41b3e202, "fosl0?bo", OGTLActionResultEmpty},
     {(int32_t)0x45d5b021, "fsll0?s0?l1?s", OGTLActionResultEmpty},
     {(int32_t)0x4792929b, "", OGTLActionResultEmpty},
     {(int32_t)0x47dd8079, "ss", OGTLActionResultEmpty},
     {(int32_t)0x48e91302, "fsli0?s0?l1?o", OGTLActionResultEmpty},
     {(int32_t)0x5060a3f4, "io", OGTLActionResultEmpty},
-    {(int32_t)0x57de635e, "o", OGTLActionResultEmpty},
     {(int32_t)0x678c2e09, "f1?ois2?s2?l3?s3?l", OGTLActionResultEmpty},
     {(int32_t)0x69f916f8, "i", OGTLActionResultEmpty},
     {(int32_t)0x73ada76b, "ioo", OGTLActionResultEmpty},
@@ -5176,6 +5225,34 @@ static id<TLObject> OGTLActionForSkippedResult(uint8_t result)
 - (int32_t)TLconstructorSignature
 {
     return _removed ? (int32_t)0x399674dc : (int32_t)0x9da1cd6c;
+}
+
+- (int32_t)TLconstructorName
+{
+    return -1;
+}
+
+@end
+
+@implementation TLMessageAction$messageActionSuggestProfilePhoto
+
+- (int32_t)TLconstructorSignature
+{
+    return (int32_t)0x57de635e;
+}
+
+- (int32_t)TLconstructorName
+{
+    return -1;
+}
+
+@end
+
+@implementation TLMessageAction$messageActionNoForwardsChange
+
+- (int32_t)TLconstructorSignature
+{
+    return _request ? (int32_t)0x3e2793ba : (int32_t)0xbf7d6572;
 }
 
 - (int32_t)TLconstructorName
@@ -5224,6 +5301,30 @@ static id<TLObject> OGTLActionForSkippedResult(uint8_t result)
         {
             TLMessageAction$messageActionChatAddUser *result = OGTLNewObject(TLMessageAction$messageActionChatAddUser);
             result.users = OGTLCoreReadInt64Vector(is);
+            return result;
+        }
+        case OGTLCtor(0x57de635e):
+        {
+            TLMessageAction$messageActionSuggestProfilePhoto *result = OGTLNewObject(TLMessageAction$messageActionSuggestProfilePhoto);
+            result.photo = (TLPhoto *)OGTLCoreReadObject(is, environment, error);
+            return result;
+        }
+        case OGTLCtor(0xbf7d6572):
+        case OGTLCtor(0x3e2793ba):
+        {
+            TLMessageAction$messageActionNoForwardsChange *result = OGTLNewObject(TLMessageAction$messageActionNoForwardsChange);
+            result.request = signature == OGTLCtor(0x3e2793ba);
+            if (result.request)
+            {
+                int32_t flags = [is readInt32];
+                result.expired = OGTLFlagSet(flags, 0);
+            }
+            TLBool *previousValue = (TLBool *)OGTLCoreReadObject(is, environment, error);
+            TLBool *updatedValue = (TLBool *)OGTLCoreReadObject(is, environment, error);
+            if (OGTLCoreFailed(error))
+                return nil;
+            result.previousValue = [previousValue boolValue];
+            result.updatedValue = [updatedValue boolValue];
             return result;
         }
         case OGTLCtor(0x9da1cd6c):
@@ -5996,13 +6097,18 @@ static bool OGTLCoreReadNotificationSound(NSInputStream *is, NSString *__autorel
         {
             OGTLTakeString(is);
             NSString *data = [is readString];
-            if (legacySound != NULL)
+            bool isKnownSound = data.length == 0 || [data isEqualToString:@"default"] || [data intValue] > 0;
+            if (legacySound != NULL && isKnownSound)
                 *legacySound = data;
             return true;
         }
         case OGTLCtor(0xff6c8049):
-            OGTLTakeInt64(is);
+        {
+            int64_t documentId = [is readInt64];
+            if (legacySound != NULL)
+                *legacySound = [NSString stringWithFormat:@"%d", [TGRingtoneStore soundIdForDocumentId:documentId]];
             return true;
+        }
         default:
             if (error != NULL)
                 *error = [NSError errorWithDomain:@"TL" code:-1 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Unknown NotificationSound constructor %08x", signature]}];
@@ -6026,15 +6132,12 @@ static bool OGTLCoreReadNotificationSound(NSInputStream *is, NSString *__autorel
         result.silent = [is readInt32] == TL_BOOL_TRUE_CONSTRUCTOR;
     if (OGTLFlagSet(flags, 2))
         result.mute_until = [is readInt32];
+    NSString *officialIosSound = nil;
+    NSString *otherApplicationsSound = nil;
     if (OGTLFlagSet(flags, 3))
     {
-        NSString *sound = nil;
-        if (!OGTLCoreReadNotificationSound(is, &sound, error))
+        if (!OGTLCoreReadNotificationSound(is, &officialIosSound, error))
             return nil;
-        if (sound != nil)
-            result.sound = sound;
-        else
-            result.flags &= ~(1 << 3);
     }
     if (OGTLFlagSet(flags, 4))
     {
@@ -6043,9 +6146,14 @@ static bool OGTLCoreReadNotificationSound(NSInputStream *is, NSString *__autorel
     }
     if (OGTLFlagSet(flags, 5))
     {
-        if (!OGTLCoreReadNotificationSound(is, NULL, error))
+        if (!OGTLCoreReadNotificationSound(is, &otherApplicationsSound, error))
             return nil;
     }
+    result.sound = OGTLFlagSet(flags, 5) ? otherApplicationsSound : officialIosSound;
+    if (result.sound != nil)
+        result.flags |= (1 << 3);
+    else
+        result.flags &= ~(1 << 3);
     OGTLSkipFlagged(is, environment, error, flags, 6, 'i');
     OGTLSkipFlagged(is, environment, error, flags, 7, 'i');
     if (OGTLFlagSet(flags, 8))
@@ -8906,7 +9014,6 @@ void TLMetaClassStore::mergeSchemeEntries(TLMetaSchemeEntries &entries, bool mat
     manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0x16a4b93c, sharedSkipObjectParser));
     manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0xedf164f1, sharedSkipObjectParser));
     manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0x79b26a24, sharedSkipObjectParser));
-    manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0x68cb6283, sharedSkipObjectParser));
     manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0x9a35e999, sharedSkipObjectParser));
     manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0x63c3dd0a, sharedSkipObjectParser));
     manualObjectParsers.insert(std::pair<int32_t, id<TLObject> >((int32_t)0xb826e150, sharedSkipObjectParser));
@@ -9414,7 +9521,7 @@ void TLMetaClassStore::mergeSchemeEntries(TLMetaSchemeEntries &entries, bool mat
     manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0xb940c666, TLLazyManualObjectParser(OGTLModernMessageMediaGeoLiveParser)));
     manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0xddf10c3b, TLLazyManualObjectParser(OGTLModernMessageMediaWebPageParser)));
     manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0x3f7ee58b, TLLazyManualObjectParser(OGTLModernMessageMediaDiceParser)));
-    manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0x08cbec07, TLLazyManualObjectParser(OGTLModernMessageMediaDiceParser)));
+    manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0x08cbec07, TLLazyManualObjectParser(OGTLMessageMediaDynamicParser)));
     manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0xdc7b1140, TLLazyManualObjectParser(OGTLModernMessageEntityMentionNameParser)));
     manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>((int32_t)0xc8cf05f8, TLLazyManualObjectParser(OGTLModernMessageEntityCustomEmojiParser)));
     manualObjectParsers.insert(std::pair<int32_t, TLManualObjectParser>(0x145ade0b, TLLazyManualObjectParser(OGTLModernContactParser)));
@@ -9558,7 +9665,7 @@ void TLMetaClassStore::mergeSchemeEntries(TLMetaSchemeEntries &entries, bool mat
     manualObjectParsers[(int32_t)0xb53e8b21] = sharedSkipObjectParser;
     manualObjectParsers[(int32_t)0x8c9a88ac] = sharedSkipObjectParser;
     manualObjectParsers[(int32_t)0x3f7ee58b] = TLLazyManualObjectParser(OGTLModernMessageMediaDiceParser);
-    manualObjectParsers[(int32_t)0x08cbec07] = TLLazyManualObjectParser(OGTLModernMessageMediaDiceParser);
+    manualObjectParsers[(int32_t)0x08cbec07] = TLLazyManualObjectParser(OGTLMessageMediaDynamicParser);
     manualObjectParsers[(int32_t)0x4bd6e798] = TLLazyManualObjectParser(OGTLModernMessageMediaPollParser);
     manualObjectParsers[(int32_t)0xb2a2f663] = TLLazyManualObjectParser(OGTLModernGeoPointSkipParser);
     manualObjectParsers[(int32_t)0x4e4df4bb] = TLLazyManualObjectParser(OGTLModernMessageFwdHeaderParser);
@@ -9642,10 +9749,11 @@ void TLMetaClassStore::mergeSchemeEntries(TLMetaSchemeEntries &entries, bool mat
     manualObjectParsers[(int32_t)0xfdb19008] = TLLazyManualObjectParser(OGTLModernMessageMediaUnsupportedParser);
     manualObjectParsers[(int32_t)0xf6a548d3] = TLLazyManualObjectParser(OGTLModernMessageMediaInvoiceParser);
     manualObjectParsers[(int32_t)0x773f4e66] = TLLazyManualObjectParser(OGTLModernMessageMediaPollParser);
-    manualObjectParsers[(int32_t)0xaa073beb] = TLLazyManualObjectParser(OGTLModernMessageMediaUnsupportedParser);
-    manualObjectParsers[(int32_t)0xceaa3ea1] = TLLazyManualObjectParser(OGTLModernMessageMediaUnsupportedParser);
+    manualObjectParsers[(int32_t)0x68cb6283] = TLLazyManualObjectParser(OGTLMessageMediaStoryParser);
+    manualObjectParsers[(int32_t)0xaa073beb] = TLLazyManualObjectParser(OGTLMessageMediaDynamicParser);
+    manualObjectParsers[(int32_t)0xceaa3ea1] = TLLazyManualObjectParser(OGTLMessageMediaDynamicParser);
     manualObjectParsers[(int32_t)0xa8852491] = TLLazyManualObjectParser(OGTLModernMessageMediaUnsupportedParser);
-    manualObjectParsers[(int32_t)0x8a53b014] = TLLazyManualObjectParser(OGTLModernMessageMediaUnsupportedParser);
+    manualObjectParsers[(int32_t)0x8a53b014] = TLLazyManualObjectParser(OGTLMessageMediaDynamicParser);
     manualObjectParsers[(int32_t)0xca5cab89] = TLLazyManualObjectParser(OGTLModernMessageMediaUnsupportedParser);
     manualObjectParsers[(int32_t)0x904dd49c] = sharedSkipObjectParser;
     manualObjectParsers[(int32_t)0xac21d3ce] = sharedSkipObjectParser;
@@ -9854,7 +9962,7 @@ void TLMetaClassStore::mergeSchemeEntries(TLMetaSchemeEntries &entries, bool mat
     manualObjectParsers[(int32_t)0xba7bb15e] = TLLazyManualObjectParser(OGTLPollResultsParser);
     manualObjectParsers[(int32_t)0xfa0f3ca2] = sharedSkipObjectParser;
     manualObjectParsers[(int32_t)0xfb4c496c] = sharedSkipObjectParser;
-    manualObjectParsers[(int32_t)0x28373599] = sharedSkipObjectParser;
+    manualObjectParsers[(int32_t)0x28373599] = TLLazyManualObjectParser(TLUpdate$updateUserEmojiStatus);
     manualObjectParsers[(int32_t)0x30f443db] = sharedSkipObjectParser;
     manualObjectParsers[(int32_t)0x07b68920] = sharedSkipObjectParser;
     manualObjectParsers[(int32_t)0x39c67432] = sharedSkipObjectParser;

@@ -1,4 +1,5 @@
 #import "TGStoriesSignals.h"
+#import "TGFormattedCaption.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -95,19 +96,6 @@ static NSArray *TGStoriesNumberArray(NSArray *values)
             [numbers addObject:value];
     }
     return numbers;
-}
-
-static NSArray *TGStoriesPrivacyRules(TGStoryPrivacy privacy)
-{
-    switch (privacy)
-    {
-        case TGStoryPrivacyContacts:
-            return @[[TGTLDynamicObject objectWithConstructor:@"inputPrivacyValueAllowContacts" fields:nil]];
-        case TGStoryPrivacyCloseFriends:
-            return @[[TGTLDynamicObject objectWithConstructor:@"inputPrivacyValueAllowCloseFriends" fields:nil]];
-        default:
-            return @[[TGTLDynamicObject objectWithConstructor:@"inputPrivacyValueAllowAll" fields:nil]];
-    }
 }
 
 static int64_t TGStoriesRandomId(void)
@@ -301,12 +289,12 @@ static int64_t TGStoriesRandomId(void)
     }];
 }
 
-+ (SSignal *)editCaption:(NSString *)caption storyId:(int32_t)storyId peerId:(int64_t)peerId
++ (SSignal *)editCaption:(NSString *)caption entities:(NSArray *)entities storyId:(int32_t)storyId peerId:(int64_t)peerId
 {
     id inputPeer = [self inputPeerForPeerId:peerId];
     if (inputPeer == nil)
         return [SSignal fail:nil];
-    return [[TGTLDynamicRpc requestSignalWithMethod:@"stories.editStory" parameters:@{@"peer": inputPeer, @"id": @(storyId), @"caption": caption ?: @"", @"entities": @[]}] map:^id(TGTLDynamicObject *updates)
+    return [[TGTLDynamicRpc requestSignalWithMethod:@"stories.editStory" parameters:@{@"peer": inputPeer, @"id": @(storyId), @"caption": caption ?: @"", @"entities": [TGFormattedCaption inputObjectsForEntities:entities]}] map:^id(TGTLDynamicObject *updates)
     {
         if ([updates isKindOfClass:[TGTLDynamicObject class]])
             [self processUsers:[updates arrayField:@"users"] chats:[updates arrayField:@"chats"]];
@@ -332,7 +320,7 @@ static int64_t TGStoriesRandomId(void)
     return stories;
 }
 
-+ (SSignal *)editStoryId:(int32_t)storyId peerId:(int64_t)peerId media:(TGTLDynamicObject *)media caption:(NSString *)caption privacy:(NSNumber *)privacy
++ (SSignal *)editStoryId:(int32_t)storyId peerId:(int64_t)peerId media:(TGTLDynamicObject *)media caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience
 {
     id inputPeer = [self inputPeerForPeerId:peerId];
     if (inputPeer == nil || storyId == 0)
@@ -345,10 +333,10 @@ static int64_t TGStoriesRandomId(void)
     if (caption != nil)
     {
         parameters[@"caption"] = caption;
-        parameters[@"entities"] = @[];
+        parameters[@"entities"] = [TGFormattedCaption inputObjectsForEntities:entities];
     }
-    if (privacy != nil)
-        parameters[@"privacy_rules"] = TGStoriesPrivacyRules((TGStoryPrivacy)[privacy intValue]);
+    if (audience != nil)
+        parameters[@"privacy_rules"] = [audience inputRules];
     if (parameters.count == 2)
         return [SSignal single:@[]];
     return [[TGTLDynamicRpc requestSignalWithMethod:@"stories.editStory" parameters:parameters] map:^id(TGTLDynamicObject *updates)
@@ -485,7 +473,7 @@ static int64_t TGStoriesRandomId(void)
     }];
 }
 
-+ (SSignal *)sendStoryWithMedia:(TGTLDynamicObject *)media peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned
++ (SSignal *)sendStoryWithMedia:(TGTLDynamicObject *)media peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned
 {
     id inputPeer = [self inputPeerForPeerId:peerId];
     if (inputPeer == nil || media == nil)
@@ -493,12 +481,12 @@ static int64_t TGStoriesRandomId(void)
     NSMutableDictionary *parameters = [[NSMutableDictionary alloc] init];
     parameters[@"peer"] = inputPeer;
     parameters[@"media"] = media;
-    parameters[@"privacy_rules"] = TGStoriesPrivacyRules(privacy);
+    parameters[@"privacy_rules"] = [audience ?: [[TGStoryAudience alloc] initWithPrivacy:TGStoryPrivacyEveryone peerIds:nil] inputRules];
     parameters[@"random_id"] = @(TGStoriesRandomId());
     if (caption.length != 0)
     {
         parameters[@"caption"] = caption;
-        parameters[@"entities"] = @[];
+        parameters[@"entities"] = [TGFormattedCaption inputObjectsForEntities:entities];
     }
     if (period > 0)
         parameters[@"period"] = @(period);
@@ -539,32 +527,32 @@ static int64_t TGStoriesRandomId(void)
     return inputStickers;
 }
 
-+ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned
++ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned
 {
-    return [self sendPhotoStoryWithFile:file stickers:nil peerId:peerId caption:caption privacy:privacy period:period pinned:pinned];
+    return [self sendPhotoStoryWithFile:file stickers:nil peerId:peerId caption:caption entities:entities audience:audience period:period pinned:pinned];
 }
 
-+ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file stickers:(NSArray *)stickers peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned
++ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file stickers:(NSArray *)stickers peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned
 {
     if (file == nil)
         return [SSignal fail:nil];
-    SSignal *plainSignal = [self sendStoryWithMedia:[TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedPhoto" fields:@{@"file": file}] peerId:peerId caption:caption privacy:privacy period:period pinned:pinned];
+    SSignal *plainSignal = [self sendStoryWithMedia:[TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedPhoto" fields:@{@"file": file}] peerId:peerId caption:caption entities:entities audience:audience period:period pinned:pinned];
     NSArray *inputStickers = [self inputStickersForDocuments:stickers];
     if (inputStickers.count == 0)
         return plainSignal;
     TGTLDynamicObject *media = [TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedPhoto" fields:@{@"file": file, @"stickers": inputStickers}];
-    return [[self sendStoryWithMedia:media peerId:peerId caption:caption privacy:privacy period:period pinned:pinned] catch:^SSignal *(__unused id error)
+    return [[self sendStoryWithMedia:media peerId:peerId caption:caption entities:entities audience:audience period:period pinned:pinned] catch:^SSignal *(__unused id error)
     {
         return plainSignal;
     }];
 }
 
-+ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned
++ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned
 {
-    return [self sendVideoStoryWithFile:file thumbnail:thumbnail stickers:nil duration:duration dimensions:dimensions peerId:peerId caption:caption privacy:privacy period:period pinned:pinned];
+    return [self sendVideoStoryWithFile:file thumbnail:thumbnail stickers:nil duration:duration dimensions:dimensions peerId:peerId caption:caption entities:entities audience:audience period:period pinned:pinned];
 }
 
-+ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail stickers:(NSArray *)stickers duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned
++ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail stickers:(NSArray *)stickers duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned
 {
     if (file == nil)
         return [SSignal fail:nil];
@@ -581,13 +569,13 @@ static int64_t TGStoriesRandomId(void)
         fields[@"thumb"] = thumbnail;
     fields[@"mime_type"] = @"video/mp4";
     fields[@"attributes"] = @[videoAttribute, filenameAttribute];
-    SSignal *plainSignal = [self sendStoryWithMedia:[TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedDocument" fields:fields] peerId:peerId caption:caption privacy:privacy period:period pinned:pinned];
+    SSignal *plainSignal = [self sendStoryWithMedia:[TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedDocument" fields:fields] peerId:peerId caption:caption entities:entities audience:audience period:period pinned:pinned];
     NSArray *inputStickers = [self inputStickersForDocuments:stickers];
     if (inputStickers.count == 0)
         return plainSignal;
     NSMutableDictionary *stickerFields = [fields mutableCopy];
     stickerFields[@"stickers"] = inputStickers;
-    return [[self sendStoryWithMedia:[TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedDocument" fields:stickerFields] peerId:peerId caption:caption privacy:privacy period:period pinned:pinned] catch:^SSignal *(__unused id error)
+    return [[self sendStoryWithMedia:[TGTLDynamicObject objectWithConstructor:@"inputMediaUploadedDocument" fields:stickerFields] peerId:peerId caption:caption entities:entities audience:audience period:period pinned:pinned] catch:^SSignal *(__unused id error)
     {
         return plainSignal;
     }];

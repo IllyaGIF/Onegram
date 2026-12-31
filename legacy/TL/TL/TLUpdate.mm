@@ -1078,6 +1078,7 @@
 - (id<TLObject>)TLbuildFromMetaObject:(std::tr1::shared_ptr<TLMetaObject>)metaObject
 {
     TLUpdate$updateReadHistoryInbox *instance = [[TLUpdate$updateReadHistoryInbox alloc] init];
+    [instance setStill_unread_count:-1];
     [instance setPeer:metaObject->getObject((int32_t)0x9344c37dU)];
     [instance setMax_id:metaObject->getInt32((int32_t)0xe2c00aceU)];
     [instance setPts:metaObject->getInt32((int32_t)0x4fc5f572U)];
@@ -1496,6 +1497,7 @@
 - (id<TLObject>)TLbuildFromMetaObject:(std::tr1::shared_ptr<TLMetaObject>)metaObject
 {
     TLUpdate$updateReadChannelInbox *instance = [[TLUpdate$updateReadChannelInbox alloc] init];
+    [instance setStill_unread_count:-1];
     [instance setChannel_id:metaObject->getInt64((int32_t)0x1cfcdb86U)];
     [instance setMax_id:metaObject->getInt32((int32_t)0xe2c00aceU)];
     return instance;

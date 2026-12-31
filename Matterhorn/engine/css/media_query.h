@@ -19,6 +19,8 @@ enum class ColorScheme : u8 {
 struct MediaEnvironment {
     float viewportWidth { 320 };
     float viewportHeight { 480 };
+    float largeViewportHeight { 480 };
+    float dynamicViewportHeight { 480 };
     float deviceWidth { 320 };
     float deviceHeight { 480 };
     float devicePixelRatio { 1 };
@@ -122,5 +124,6 @@ bool evaluateMediaQueryList(const MediaQueryList* list, const MediaEnvironment& 
 const Condition* parseCondition(ValueStream& stream, ConditionDomain domain, bool allowOr);
 bool evaluateCondition(const Condition* condition, const MediaEnvironment& environment);
 bool mediaQueryUsesViewport(const MediaQueryList* list);
+float resolveImageSizes(StringView sizes, const MediaEnvironment& environment, float automaticWidth);
 
 }

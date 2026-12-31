@@ -635,13 +635,14 @@ static int VLHTTP1ParseHead(VLHTTP1Reader *reader)
     int chunked = 0;
     long long length = -1;
     reader->head[reader->headLength] = 0;
+    if (memchr(reader->head, 0, reader->headLength)) return 0;
     if (strncmp(reader->head, "HTTP/1.", 7) != 0 || !(cursor = strchr(reader->head, ' '))) return 0;
     reader->status = atoi(cursor + 1);
     for (char *line = strstr(reader->head, "\r\n"); line && line[2] && !(line[2] == '\r' && line[3] == '\n'); line = strstr(line + 2, "\r\n")) {
         char *name = line + 2;
         char *colon = strchr(name, ':');
         char *end = strstr(name, "\r\n");
-        if (!colon || (end && colon > end)) continue;
+        if (!colon || !end || colon > end) continue;
         char *value = colon + 1;
         while (*value == ' ' || *value == '\t') value++;
         if ((size_t)(colon - name) == 17 && strncasecmp(name, "transfer-encoding", 17) == 0) {
@@ -1365,6 +1366,11 @@ int VLTransportTimerMillis(VLHTTPTransport *transport)
     value = VLKeepAliveDueIn(transport, transport->uploadH2);
     if (value >= 0 && (best < 0 || value < best)) best = value;
     return best > 2000000000 ? 2000000000 : (int)best;
+}
+
+void VLTransportStartRelay(VLHTTPTransport *transport)
+{
+    if (transport && transport->downChannel) VLMuxStartRelay(transport->downChannel);
 }
 
 int VLTransportTick(VLHTTPTransport *transport)

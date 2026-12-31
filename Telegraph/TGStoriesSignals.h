@@ -2,16 +2,12 @@
 
 #import "../submodules/LegacyComponents/SSignalKitCompat/SSignalKit.h"
 
+#import "TGStoryAudience.h"
+
 @class TGPeerStories;
 @class TGStoryItem;
 @class TLInputFile;
 @class TGTLDynamicObject;
-
-typedef enum {
-    TGStoryPrivacyEveryone = 0,
-    TGStoryPrivacyContacts = 1,
-    TGStoryPrivacyCloseFriends = 2
-} TGStoryPrivacy;
 
 @interface TGStoriesPage : NSObject
 
@@ -58,6 +54,8 @@ typedef enum {
 
 @end
 
+static const NSUInteger TGStoryCaptionMaxLength = 2048;
+
 @interface TGStoriesSignals : NSObject
 
 + (id)inputPeerForPeerId:(int64_t)peerId;
@@ -76,8 +74,8 @@ typedef enum {
 + (SSignal *)deleteStories:(int64_t)peerId storyIds:(NSArray *)storyIds;
 + (SSignal *)setStories:(int64_t)peerId storyIds:(NSArray *)storyIds pinned:(bool)pinned;
 + (SSignal *)exportLinkForStoryId:(int32_t)storyId peerId:(int64_t)peerId;
-+ (SSignal *)editCaption:(NSString *)caption storyId:(int32_t)storyId peerId:(int64_t)peerId;
-+ (SSignal *)editStoryId:(int32_t)storyId peerId:(int64_t)peerId media:(TGTLDynamicObject *)media caption:(NSString *)caption privacy:(NSNumber *)privacy;
++ (SSignal *)editCaption:(NSString *)caption entities:(NSArray *)entities storyId:(int32_t)storyId peerId:(int64_t)peerId;
++ (SSignal *)editStoryId:(int32_t)storyId peerId:(int64_t)peerId media:(TGTLDynamicObject *)media caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience;
 + (TGTLDynamicObject *)uploadedPhotoMediaWithFile:(TLInputFile *)file;
 + (TGTLDynamicObject *)uploadedVideoMediaWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions;
 + (SSignal *)setPeerStoriesHidden:(bool)hidden peerId:(int64_t)peerId;
@@ -88,9 +86,9 @@ typedef enum {
 + (SSignal *)availableReactions;
 
 + (SSignal *)canSendStory:(int64_t)peerId;
-+ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned;
-+ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned;
-+ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file stickers:(NSArray *)stickers peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned;
-+ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail stickers:(NSArray *)stickers duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption privacy:(TGStoryPrivacy)privacy period:(int32_t)period pinned:(bool)pinned;
++ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned;
++ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned;
++ (SSignal *)sendPhotoStoryWithFile:(TLInputFile *)file stickers:(NSArray *)stickers peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned;
++ (SSignal *)sendVideoStoryWithFile:(TLInputFile *)file thumbnail:(TLInputFile *)thumbnail stickers:(NSArray *)stickers duration:(NSTimeInterval)duration dimensions:(CGSize)dimensions peerId:(int64_t)peerId caption:(NSString *)caption entities:(NSArray *)entities audience:(TGStoryAudience *)audience period:(int32_t)period pinned:(bool)pinned;
 
 @end

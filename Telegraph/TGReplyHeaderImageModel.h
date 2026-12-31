@@ -12,5 +12,6 @@
 }
 
 - (instancetype)initWithPeer:(id)peer incoming:(bool)incoming text:(NSString *)text imageSignalGenerator:(SSignal *(^)())imageSignalGenerator imageSignalIdentifier:(NSString *)imageSignalIdentifier icon:(UIImage *)icon truncateTextInTheMiddle:(bool)truncateTextInTheMiddle system:(bool)system presentation:(TGPresentation *)presentation;
+- (void)coverThumbnailWithSpoiler;
 
 @end

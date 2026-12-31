@@ -16,7 +16,7 @@ static const NSTimeInterval TGInterfacePreviewZoomDuration = 0.4;
 static const NSTimeInterval TGInterfacePreviewStepDuration = 0.3;
 static NSString *const TGInterfacePreviewAnimationKey = @"onegramInterfacePreview";
 static const CGFloat TGInterfacePreviewCompactHeight = 480.0f;
-static const CGFloat TGInterfacePreviewHeaderHeight = 44.0f;
+const CGFloat TGInterfacePreviewHeaderHeight = 44.0f;
 static const CGFloat TGInterfacePreviewHeaderSpacing = 8.0f;
 static const CGFloat TGInterfacePreviewHeaderButtonPadding = 4.0f;
 static const CGFloat TGInterfacePreviewProgressHeight = 3.0f;
@@ -94,6 +94,7 @@ UILabel *TGInterfacePreviewLabel(UIFont *font)
     NSArray *_coverViews;
     UIView *_swipeView;
     NSArray *_progressViews;
+    bool _continuesPreview;
 }
 
 @end
@@ -216,7 +217,7 @@ UILabel *TGInterfacePreviewLabel(UIFont *font)
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
-    if (_presented)
+    if (_presented || _continuesPreview)
         return;
     _presented = true;
     [self layoutViews];
@@ -453,6 +454,35 @@ UILabel *TGInterfacePreviewLabel(UIFont *font)
 {
     _finished = true;
     [_previewWindow.layer removeAnimationForKey:TGInterfacePreviewAnimationKey];
+}
+
+- (void)completePreview
+{
+    self.view.userInteractionEnabled = false;
+    dispatch_block_t completion = _completion;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        if (completion != nil)
+            completion();
+    });
+}
+
+- (void)continuePreviewFromController:(TGInterfacePreviewController *)controller
+{
+    UIWindow *window = controller.view.window;
+    UIView *view = self.view;
+    _continuesPreview = true;
+    window.rootViewController = self;
+    [view layoutIfNeeded];
+    view.alpha = 1.0f;
+
+    [_coverViews enumerateObjectsUsingBlock:^(UIView *coverView, NSUInteger index, __unused BOOL *stop)
+    {
+        coverView.frame = ((UIView *)controller->_coverViews[index]).frame;
+    }];
+    _panelView.frame = controller->_panelView.frame;
+    _presented = true;
+    [self updateLayoutAnimated];
 }
 
 - (void)dismissPreview

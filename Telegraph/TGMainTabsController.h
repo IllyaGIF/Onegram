@@ -37,6 +37,7 @@ typedef enum {
 - (void)reloadTabOrder;
 - (void)reloadTabChats;
 - (void)reloadMusicTab;
+- (void)reloadTabBarStyle;
 + (NSInteger)musicTabIndex;
 + (bool)musicTabOffered;
 + (void)markMusicTabOffered;

@@ -137,7 +137,7 @@ static const CGFloat TGTelegramToolbarIconWidth = 44.0f;
 
 - (CGFloat)baseHeight
 {
-    if ([TGPresentation currentStyle])
+    if ([TGPresentation floatingStyle])
         return TGModernConversationEditingPanelCurrentButtonSide + TGModernConversationEditingPanelCurrentVerticalInset * 2.0f;
     
     if ([TGPresentation glossyMessagesStyle])
@@ -224,7 +224,7 @@ static const CGFloat TGTelegramToolbarIconWidth = 44.0f;
 {
     [super setPresentation:presentation];
     
-    _current = [TGPresentation currentStyle];
+    _current = [TGPresentation floatingStyle];
     self.backgroundColor = _current ? [UIColor clearColor] : (_glossy ? [TGGlossyMessagesStyle toolbarExtensionColor] : presentation.pallete.barBackgroundColor);
     _stripeLayer.backgroundColor = presentation.pallete.barSeparatorColor.CGColor;
     _stripeLayer.hidden = _current || _glossy || _telegramStyle;
@@ -242,7 +242,7 @@ static const CGFloat TGTelegramToolbarIconWidth = 44.0f;
     }
     for (OGCurrentGlassView *glassView in _currentGlassViews)
     {
-        [TGCurrentStyle configureGlassView:glassView dark:presentation.pallete.isDark];
+        [TGCurrentStyle configureGlassView:glassView pallete:presentation.pallete];
         glassView.cornerRadius = TGModernConversationEditingPanelCurrentButtonSide / 2.0f;
     }
     [self setNeedsLayout];

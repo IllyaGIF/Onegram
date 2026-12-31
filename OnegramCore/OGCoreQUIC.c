@@ -22,7 +22,8 @@ enum {
     OGQUICFrameMaxStreamData,
     OGQUICFrameResetStream,
     OGQUICFrameStopSending,
-    OGQUICFramePing
+    OGQUICFramePing,
+    OGQUICFrameMaxStreams
 };
 
 enum {
@@ -30,16 +31,46 @@ enum {
     OGQUICTagLength = 16,
     OGQUICConnectionIDLength = 8,
     OGQUICPacketNumberLength = 4,
-    OGQUICMinimumWindow = 2 * OGQUICDatagramLimit,
+    OGQUICMinimumWindow = 4 * OGQUICDatagramLimit,
     OGQUICInitialWindow = 10 * OGQUICDatagramLimit,
     OGQUICDatagramQueueLimit = 256,
-    OGQUICReceivedRangeLimit = 32
+    OGQUICDatagramQueueMinimum = 64,
+    OGQUICDatagramReceiveLimit = 1024,
+    OGQUICReceivedRangeLimit = 32,
+    OGQUICPeerStreamLimit = 16,
+    OGQUICBandwidthRounds = 10,
+    OGQUICGainPhases = 8,
+    OGQUICLossSlots = 5
+};
+
+enum {
+    OGQUICControllerStartup = 0,
+    OGQUICControllerDrain,
+    OGQUICControllerCruise,
+    OGQUICControllerProbeRTT
 };
 
 static const uint64_t OGQUICConnectionWindow = 16 * 1024 * 1024;
 static const uint64_t OGQUICStreamWindow = 2 * 1024 * 1024;
-static const uint64_t OGQUICStreamSendLimit = 512 * 1024;
+static const uint64_t OGQUICCryptoWindow = 128 * 1024;
+static const size_t OGQUICTokenLimit = 1000;
+static const uint64_t OGQUICStreamSendMinimum = 256 * 1024;
+static const uint64_t OGQUICStreamSendLimit = 2 * 1024 * 1024;
 static const uint64_t OGQUICMaxAckDelay = 25;
+static const size_t OGQUICCompactThreshold = 64 * 1024;
+static const uint64_t OGQUICProbeTimeoutLimit = 4000;
+static const uint64_t OGQUICMinimumRate = 4096;
+static const uint64_t OGQUICMaximumRate = 1250000000;
+static const uint64_t OGQUICStartupGain = 2885;
+static const uint64_t OGQUICDrainGain = 347;
+static const uint64_t OGQUICMinimumBurst = 10 * OGQUICDatagramLimit;
+static const uint64_t OGQUICBurstInterval = 8;
+static const uint64_t OGQUICBatchInterval = 4;
+static const uint64_t OGQUICMinimumRTTLifetime = 10000;
+static const uint64_t OGQUICProbeRTTDuration = 200;
+static const uint64_t OGQUICCeilingRounds = 48;
+static const uint64_t OGQUICToleranceRounds = 64;
+static const uint64_t OGQUICDatagramQueueDelay = 250;
 
 typedef struct {
     uint64_t start;
@@ -54,6 +85,7 @@ typedef struct {
 
 typedef struct {
     OGQUICBuffer data;
+    size_t start;
     uint64_t base;
     uint64_t sent;
     OGQUICRangeSet acked;
@@ -66,6 +98,7 @@ typedef struct {
 
 typedef struct {
     OGQUICBuffer data;
+    size_t start;
     uint64_t readOffset;
     OGQUICRangeSet received;
     uint64_t finalOffset;
@@ -85,10 +118,70 @@ typedef struct OGQUICSentPacket {
     uint64_t time;
     size_t size;
     int ackEliciting;
+    int appLimited;
+    uint64_t delivered;
+    uint64_t deliveredTime;
+    uint64_t firstSentTime;
     size_t frameCount;
-    OGQUICSentFrame frames[OGQUICSentFrameLimit];
     struct OGQUICSentPacket *next;
+    OGQUICSentFrame frames[];
 } OGQUICSentPacket;
+
+typedef struct {
+    uint64_t second;
+    uint32_t acked;
+    uint32_t lost;
+} OGQUICLossSlot;
+
+typedef struct {
+    int state;
+    uint64_t fixedRate;
+    uint64_t rateLimit;
+    uint64_t pacingRate;
+    uint64_t window;
+    uint64_t savedWindow;
+    uint64_t budget;
+    uint64_t budgetTime;
+    uint64_t delivered;
+    uint64_t deliveredTime;
+    uint64_t firstSentTime;
+    uint64_t appLimited;
+    uint64_t round;
+    uint64_t roundTarget;
+    uint64_t roundTime;
+    uint64_t roundDelivered;
+    uint64_t roundLost;
+    uint64_t bandwidths[OGQUICBandwidthRounds];
+    size_t bandwidthIndex;
+    int bandwidthSampled;
+    uint64_t fullBandwidth;
+    int fullRounds;
+    int pipeFull;
+    uint64_t minRTT;
+    uint64_t minRTTTime;
+    int phase;
+    uint64_t phaseTime;
+    int phaseLoss;
+    int idleRestart;
+    uint64_t probeDone;
+    uint64_t probeTarget;
+    int lossyRounds;
+    uint64_t ceiling;
+    uint64_t ceilingRound;
+    uint64_t toleranceRound;
+    OGQUICLossSlot slots[OGQUICLossSlots];
+    uint64_t ackRatio;
+} OGQUICController;
+
+typedef struct {
+    int valid;
+    int appLimited;
+    uint64_t delivered;
+    uint64_t deliveredTime;
+    uint64_t firstSentTime;
+    uint64_t sentTime;
+    uint64_t acked;
+} OGQUICRateSample;
 
 typedef struct {
     int ready;
@@ -114,6 +207,7 @@ typedef struct {
     int ackImmediate;
     uint64_t ackDeadline;
     OGQUICSentPacket *sent;
+    OGQUICSentPacket *sentTail;
     int hasLargestAcked;
     uint64_t largestAcked;
     uint64_t lossTime;
@@ -132,6 +226,8 @@ typedef struct OGQUICStream {
     uint64_t receiveLimit;
     int maxStreamDataPending;
     int resetReceived;
+    uint64_t droppedEnd;
+    int receiveFinal;
     int resetPending;
     int stopPending;
     uint64_t resetError;
@@ -144,6 +240,12 @@ typedef struct OGQUICDatagram {
     struct OGQUICDatagram *next;
     uint8_t bytes[1];
 } OGQUICDatagram;
+
+typedef struct {
+    OGQUICDatagram *first;
+    OGQUICDatagram *last;
+    size_t count;
+} OGQUICDatagramQueue;
 
 struct OGQUICConnection {
     OGQUICOptions options;
@@ -169,10 +271,8 @@ struct OGQUICConnection {
     uint64_t minRTT;
     int hasRTTSample;
     int ptoCount;
-    uint64_t congestionWindow;
-    uint64_t slowStartThreshold;
+    OGQUICController controller;
     uint64_t bytesInFlight;
-    uint64_t recoveryStart;
     uint64_t peerMaxData;
     uint64_t sentData;
     uint64_t localMaxData;
@@ -183,6 +283,10 @@ struct OGQUICConnection {
     uint64_t peerMaxStreamsUni;
     uint64_t openedBidi;
     uint64_t openedUni;
+    uint64_t localMaxStreamsUni;
+    uint64_t closedPeerUni;
+    OGQUICRangeSet closedPeerStreams;
+    int maxStreamsPending;
     uint64_t peerStreamDataBidiRemote;
     uint64_t peerStreamDataUni;
     uint64_t peerMaxAckDelay;
@@ -190,9 +294,10 @@ struct OGQUICConnection {
     size_t peerMaxDatagram;
     uint64_t peerIdleTimeout;
     OGQUICStream *streams;
-    OGQUICDatagram *datagramsOut;
-    OGQUICDatagram *datagramsIn;
-    size_t datagramsInCount;
+    OGQUICStream *streamCursor;
+    int streamTurn;
+    OGQUICDatagramQueue datagramsOut;
+    OGQUICDatagramQueue datagramsIn;
     int pathResponsePending;
     uint8_t pathResponse[8];
     int closePending;
@@ -444,6 +549,261 @@ static int OGInstallInitialKeys(OGQUICConnection *connection)
     return ok;
 }
 
+static uint64_t OGMinimum(uint64_t first, uint64_t second)
+{
+    return first < second ? first : second;
+}
+
+static uint64_t OGMaximum(uint64_t first, uint64_t second)
+{
+    return first > second ? first : second;
+}
+
+static uint64_t OGControllerBandwidth(const OGQUICController *controller)
+{
+    uint64_t bandwidth = 0;
+    for (size_t i = 0; i < OGQUICBandwidthRounds; i++) bandwidth = OGMaximum(bandwidth, controller->bandwidths[i]);
+    if (controller->ceiling) bandwidth = OGMinimum(bandwidth, controller->ceiling);
+    if (controller->rateLimit) bandwidth = OGMinimum(bandwidth, controller->rateLimit);
+    return bandwidth;
+}
+
+static uint64_t OGControllerPipe(const OGQUICController *controller, uint64_t gain)
+{
+    return OGControllerBandwidth(controller) * controller->minRTT / 1000 * gain / 1000;
+}
+
+static uint64_t OGControllerPacingGain(const OGQUICController *controller)
+{
+    static const uint16_t gains[OGQUICGainPhases] = {1250, 750, 1000, 1000, 1000, 1000, 1000, 1000};
+    if (controller->state == OGQUICControllerStartup) return OGQUICStartupGain;
+    if (controller->state == OGQUICControllerDrain) return OGQUICDrainGain;
+    if (controller->state == OGQUICControllerProbeRTT || controller->ceiling) return 1000;
+    return gains[controller->phase];
+}
+
+static void OGControllerUpdate(OGQUICConnection *connection, uint64_t acked)
+{
+    OGQUICController *controller = &connection->controller;
+    uint64_t roundTrip = OGMaximum(connection->smoothedRTT, 1), bandwidth, rate, target;
+    if (controller->fixedRate) {
+        rate = OGMinimum(controller->fixedRate * 1000 / controller->ackRatio, 2 * OGQUICMaximumRate);
+        controller->pacingRate = rate;
+        controller->window = OGMaximum(2 * rate * roundTrip / 1000 + rate * OGQUICMaxAckDelay / 1000, OGQUICInitialWindow);
+        return;
+    }
+    bandwidth = OGControllerBandwidth(controller);
+    rate = bandwidth * OGControllerPacingGain(controller) / 1000;
+    if (controller->state == OGQUICControllerStartup) {
+        rate = OGMaximum(rate, OGQUICStartupGain * OGQUICInitialWindow / roundTrip);
+        rate = OGMaximum(rate, controller->pacingRate);
+    }
+    if (controller->round < controller->toleranceRound) rate = rate * 1000 / controller->ackRatio;
+    if (controller->rateLimit) rate = OGMinimum(rate, controller->rateLimit);
+    controller->pacingRate = OGMinimum(OGMaximum(rate, OGQUICMinimumRate), 2 * OGQUICMaximumRate);
+    if (controller->state == OGQUICControllerProbeRTT) {
+        controller->window = OGMinimum(controller->window, OGMaximum(OGControllerPipe(controller, 500), OGQUICMinimumWindow));
+        return;
+    }
+    if (!bandwidth || !controller->minRTT) {
+        controller->window += acked;
+        return;
+    }
+    target = OGControllerPipe(controller, controller->pipeFull && controller->state != OGQUICControllerDrain ? 2000 : OGQUICStartupGain) +
+        bandwidth * OGQUICMaxAckDelay / 1000 + 3 * OGQUICDatagramLimit;
+    if (controller->pipeFull) controller->window = OGMinimum(controller->window + acked, target);
+    else if (controller->window < target || controller->delivered < OGQUICInitialWindow) controller->window += acked;
+    controller->window = OGMaximum(controller->window, OGQUICMinimumWindow);
+}
+
+static void OGControllerInitialize(OGQUICConnection *connection, uint64_t now)
+{
+    OGQUICController *controller = &connection->controller;
+    controller->ackRatio = 1000;
+    controller->window = OGQUICInitialWindow;
+    controller->budget = OGQUICMinimumBurst;
+    controller->budgetTime = now;
+    controller->deliveredTime = now;
+    controller->firstSentTime = now;
+    controller->roundTime = now;
+    controller->minRTTTime = now;
+    OGControllerUpdate(connection, 0);
+}
+
+static uint64_t OGPacingBudget(const OGQUICController *controller, uint64_t now)
+{
+    uint64_t burst = OGMaximum(controller->pacingRate * OGQUICBurstInterval / 1000, OGQUICMinimumBurst);
+    uint64_t elapsed = now > controller->budgetTime ? OGMinimum(now - controller->budgetTime, 60000) : 0;
+    return OGMinimum(controller->budget + elapsed * controller->pacingRate / 1000, burst);
+}
+
+static uint64_t OGPacingTime(const OGQUICController *controller)
+{
+    uint64_t goal;
+    if (controller->budget >= OGQUICDatagramLimit) return controller->budgetTime;
+    goal = OGMaximum(controller->pacingRate * OGQUICBatchInterval / 1000, OGQUICDatagramLimit);
+    return controller->budgetTime + ((goal - controller->budget) * 1000 + controller->pacingRate - 1) / controller->pacingRate;
+}
+
+static void OGControllerCountPackets(OGQUICController *controller, uint32_t acked, uint32_t lost, uint64_t now)
+{
+    uint64_t second = now / 1000, ackedTotal = 0, total = 0;
+    OGQUICLossSlot *slot = &controller->slots[second % OGQUICLossSlots];
+    if (slot->second != second) {
+        slot->second = second;
+        slot->acked = 0;
+        slot->lost = 0;
+    }
+    slot->acked += acked;
+    slot->lost += lost;
+    for (size_t i = 0; i < OGQUICLossSlots; i++) {
+        const OGQUICLossSlot *item = &controller->slots[i];
+        if (item->second + OGQUICLossSlots <= second) continue;
+        ackedTotal += item->acked;
+        total += (uint64_t)item->acked + item->lost;
+    }
+    controller->ackRatio = total < 50 ? 1000 : OGMaximum(ackedTotal * 1000 / total, 800);
+}
+
+static void OGControllerSent(OGQUICConnection *connection, OGQUICSentPacket *packet, uint64_t now)
+{
+    OGQUICController *controller = &connection->controller;
+    uint64_t budget = OGPacingBudget(controller, now);
+    controller->budget = budget > packet->size ? budget - packet->size : 0;
+    controller->budgetTime = now;
+    if (!connection->bytesInFlight) {
+        controller->firstSentTime = now;
+        controller->deliveredTime = now;
+        if (controller->appLimited) controller->idleRestart = 1;
+    }
+    packet->delivered = controller->delivered;
+    packet->deliveredTime = controller->deliveredTime;
+    packet->firstSentTime = controller->firstSentTime;
+    packet->appLimited = controller->appLimited != 0;
+}
+
+static void OGControllerEnterPhase(OGQUICController *controller, int phase, uint64_t now)
+{
+    controller->state = OGQUICControllerCruise;
+    controller->phase = phase;
+    controller->phaseTime = now;
+    controller->phaseLoss = 0;
+}
+
+static void OGControllerEndRound(OGQUICController *controller, uint64_t now)
+{
+    uint64_t total = controller->roundDelivered + controller->roundLost;
+    uint64_t elapsed = now - controller->roundTime;
+    int lossy = controller->roundLost >= 8 * OGQUICDatagramLimit && controller->roundLost * 5 >= total;
+    uint64_t age = controller->round - controller->ceilingRound;
+    if (controller->ceiling) {
+        if (age >= 3) controller->lossyRounds = lossy ? controller->lossyRounds + 1 : 0;
+        if (controller->lossyRounds >= 2) {
+            controller->ceiling = 0;
+            controller->lossyRounds = 0;
+            controller->toleranceRound = controller->round + OGQUICToleranceRounds;
+        } else if (age >= OGQUICCeilingRounds) {
+            controller->ceiling = 0;
+            controller->lossyRounds = 0;
+        }
+    } else if (controller->state == OGQUICControllerCruise && controller->round >= controller->toleranceRound && !controller->appLimited && elapsed) {
+        controller->lossyRounds = lossy ? controller->lossyRounds + 1 : 0;
+        if (controller->lossyRounds >= 2) {
+            controller->ceiling = OGMaximum(OGMaximum(controller->roundDelivered * 1000 / elapsed, OGControllerBandwidth(controller) / 2), OGQUICMinimumRate);
+            controller->ceilingRound = controller->round;
+            controller->lossyRounds = 0;
+        }
+    }
+    controller->roundTime = now;
+    controller->roundDelivered = 0;
+    controller->roundLost = 0;
+}
+
+static void OGControllerAcked(OGQUICConnection *connection, const OGQUICRateSample *sample, int hasRTT, uint64_t now)
+{
+    OGQUICController *controller = &connection->controller;
+    uint64_t rate = 0, interval, bandwidth, roundTrip = OGMaximum(connection->latestRTT, 1);
+    int newRound = 0, expired;
+    controller->roundDelivered += sample->acked;
+    if (controller->appLimited && controller->delivered > controller->appLimited) controller->appLimited = 0;
+    if (sample->valid) {
+        interval = OGMaximum(sample->sentTime - sample->firstSentTime, now - sample->deliveredTime);
+        if (interval && interval >= controller->minRTT) rate = OGMinimum((controller->delivered - sample->delivered) * 1000 / interval, OGQUICMaximumRate);
+        newRound = sample->delivered >= controller->roundTarget;
+    }
+    if (newRound) {
+        controller->roundTarget = controller->delivered;
+        controller->round++;
+        if (controller->bandwidthSampled) {
+            controller->bandwidthIndex = (controller->bandwidthIndex + 1) % OGQUICBandwidthRounds;
+            controller->bandwidths[controller->bandwidthIndex] = 0;
+            controller->bandwidthSampled = 0;
+        }
+        OGControllerEndRound(controller, now);
+    }
+    if (rate) {
+        uint64_t maximum = 0;
+        for (size_t i = 0; i < OGQUICBandwidthRounds; i++) maximum = OGMaximum(maximum, controller->bandwidths[i]);
+        if (!sample->appLimited || rate >= maximum) {
+            controller->bandwidths[controller->bandwidthIndex] = OGMaximum(controller->bandwidths[controller->bandwidthIndex], rate);
+            if (!sample->appLimited) controller->bandwidthSampled = 1;
+        }
+    }
+    bandwidth = OGControllerBandwidth(controller);
+    if (newRound && !controller->pipeFull && sample->valid && !sample->appLimited) {
+        if (bandwidth * 4 >= controller->fullBandwidth * 5) {
+            controller->fullBandwidth = bandwidth;
+            controller->fullRounds = 0;
+        } else if (++controller->fullRounds >= 3) {
+            controller->pipeFull = 1;
+        }
+    }
+    expired = controller->minRTT && now - controller->minRTTTime > OGQUICMinimumRTTLifetime;
+    if (hasRTT && (!controller->minRTT || roundTrip <= controller->minRTT || expired)) {
+        controller->minRTT = roundTrip;
+        controller->minRTTTime = now;
+    }
+    if (controller->state == OGQUICControllerStartup && controller->pipeFull) controller->state = OGQUICControllerDrain;
+    if (controller->state == OGQUICControllerDrain && connection->bytesInFlight <= OGMaximum(OGControllerPipe(controller, 1000), OGQUICMinimumWindow))
+        OGControllerEnterPhase(controller, 2 + (int)(arc4random() % (OGQUICGainPhases - 2)), now);
+    if (controller->state == OGQUICControllerCruise) {
+        uint64_t gain = OGControllerPacingGain(controller);
+        int advance = now - controller->phaseTime > controller->minRTT;
+        if (gain > 1000) advance = advance && (controller->phaseLoss || connection->bytesInFlight >= OGControllerPipe(controller, gain));
+        else if (gain < 1000) advance = advance || connection->bytesInFlight <= OGControllerPipe(controller, 1000);
+        if (advance) OGControllerEnterPhase(controller, (controller->phase + 1) % OGQUICGainPhases, now);
+    }
+    if (expired && hasRTT && !controller->idleRestart && !controller->fixedRate && controller->state != OGQUICControllerProbeRTT) {
+        controller->state = OGQUICControllerProbeRTT;
+        controller->savedWindow = controller->window;
+        controller->probeDone = 0;
+    }
+    if (sample->valid) controller->idleRestart = 0;
+    OGControllerUpdate(connection, sample->acked);
+    if (controller->state == OGQUICControllerProbeRTT) {
+        controller->appLimited = OGMaximum(controller->delivered + connection->bytesInFlight, 1);
+        if (!controller->probeDone) {
+            if (connection->bytesInFlight <= controller->window) {
+                controller->probeDone = now + OGQUICProbeRTTDuration;
+                controller->probeTarget = controller->delivered;
+            }
+        } else if (now >= controller->probeDone && sample->valid && sample->delivered >= controller->probeTarget) {
+            controller->minRTTTime = now;
+            controller->window = OGMaximum(controller->window, controller->savedWindow);
+            if (controller->pipeFull) OGControllerEnterPhase(controller, 2 + (int)(arc4random() % (OGQUICGainPhases - 2)), now);
+            else controller->state = OGQUICControllerStartup;
+            OGControllerUpdate(connection, 0);
+        }
+    }
+}
+
+void OGQUICConnectionSetBandwidth(OGQUICConnection *connection, uint64_t fixedRate, uint64_t rateLimit)
+{
+    connection->controller.fixedRate = fixedRate ? OGMinimum(OGMaximum(fixedRate, OGQUICMinimumRate), OGQUICMaximumRate) : 0;
+    connection->controller.rateLimit = rateLimit ? OGMinimum(OGMaximum(rateLimit, OGQUICMinimumRate), OGQUICMaximumRate) : 0;
+    OGControllerUpdate(connection, 0);
+}
+
 static size_t OGWriteTransportParameter(uint8_t *out, uint64_t id, uint64_t value)
 {
     size_t offset = OGVarintWrite(out, id);
@@ -467,11 +827,12 @@ OGQUICConnection *OGQUICConnectionCreate(const OGQUICOptions *options, uint64_t 
     OGQUICRandom(connection->destinationID, OGQUICConnectionIDLength);
     connection->destinationIDLength = OGQUICConnectionIDLength;
     memcpy(connection->originalDestinationID, connection->destinationID, OGQUICConnectionIDLength);
-    connection->congestionWindow = OGQUICInitialWindow;
-    connection->slowStartThreshold = UINT64_MAX;
     connection->smoothedRTT = 333;
     connection->rttVariance = 166;
+    OGControllerInitialize(connection, now);
     connection->localMaxData = OGQUICConnectionWindow;
+    if (!connection->options.peerStreamLimit) connection->options.peerStreamLimit = OGQUICPeerStreamLimit;
+    connection->localMaxStreamsUni = connection->options.peerStreamLimit;
     connection->peerMaxAckDelay = 25;
     connection->peerAckDelayExponent = 3;
     connection->lastReceived = now;
@@ -482,8 +843,8 @@ OGQUICConnection *OGQUICConnectionCreate(const OGQUICOptions *options, uint64_t 
     length += OGWriteTransportParameter(parameters + length, 0x05, OGQUICStreamWindow);
     length += OGWriteTransportParameter(parameters + length, 0x06, OGQUICStreamWindow);
     length += OGWriteTransportParameter(parameters + length, 0x07, OGQUICStreamWindow);
-    length += OGWriteTransportParameter(parameters + length, 0x08, 16);
-    length += OGWriteTransportParameter(parameters + length, 0x09, 16);
+    length += OGWriteTransportParameter(parameters + length, 0x08, OGQUICPeerStreamLimit);
+    length += OGWriteTransportParameter(parameters + length, 0x09, connection->localMaxStreamsUni);
     length += OGWriteTransportParameter(parameters + length, 0x0e, 2);
     length += OGVarintWrite(parameters + length, 0x0f);
     length += OGVarintWrite(parameters + length, connection->sourceIDLength);
@@ -505,6 +866,7 @@ OGQUICConnection *OGQUICConnectionCreate(const OGQUICOptions *options, uint64_t 
     tlsOptions.peerPublicKey = options->peerPublicKey;
     tlsOptions.peerPublicKeyLength = options->peerPublicKeyLength;
     tlsOptions.offerSecp256r1 = options->offerSecp256r1;
+    tlsOptions.omitServerName = options->omitServerName;
     connection->tls = OGQUICTLSCreate(&tlsOptions);
     if (!connection->tls || !OGInstallInitialKeys(connection) || !OGQUICTLSStart(connection->tls)) {
         OGQUICConnectionDestroy(connection);
@@ -524,6 +886,7 @@ OGQUICConnection *OGQUICConnectionCreate(const OGQUICOptions *options, uint64_t 
 static void OGSendBufferFree(OGQUICSendBuffer *buffer)
 {
     OGQUICBufferFree(&buffer->data);
+    buffer->start = 0;
     OGRangeFree(&buffer->acked);
     OGRangeFree(&buffer->lost);
 }
@@ -531,6 +894,7 @@ static void OGSendBufferFree(OGQUICSendBuffer *buffer)
 static void OGReceiveBufferFree(OGQUICReceiveBuffer *buffer)
 {
     OGQUICBufferFree(&buffer->data);
+    buffer->start = 0;
     OGRangeFree(&buffer->received);
 }
 
@@ -543,13 +907,15 @@ static void OGSentPacketsFree(OGQUICSentPacket *packet)
     }
 }
 
-static void OGDatagramsFree(OGQUICDatagram *datagram)
+static void OGDatagramsFree(OGQUICDatagramQueue *queue)
 {
+    OGQUICDatagram *datagram = queue->first;
     while (datagram) {
         OGQUICDatagram *next = datagram->next;
         free(datagram);
         datagram = next;
     }
+    memset(queue, 0, sizeof(*queue));
 }
 
 void OGQUICConnectionDestroy(OGQUICConnection *connection)
@@ -571,16 +937,35 @@ void OGQUICConnectionDestroy(OGQUICConnection *connection)
         free(connection->streams);
         connection->streams = next;
     }
-    OGDatagramsFree(connection->datagramsOut);
-    OGDatagramsFree(connection->datagramsIn);
+    OGDatagramsFree(&connection->datagramsOut);
+    OGDatagramsFree(&connection->datagramsIn);
+    OGRangeFree(&connection->closedPeerStreams);
     OGQUICTLSDestroy(connection->tls);
     free(connection->token);
     free(connection);
 }
 
+static size_t OGSendBufferLength(const OGQUICSendBuffer *buffer)
+{
+    return buffer->data.length - buffer->start;
+}
+
 static uint64_t OGSendBufferEnd(const OGQUICSendBuffer *buffer)
 {
-    return buffer->base + buffer->data.length;
+    return buffer->base + OGSendBufferLength(buffer);
+}
+
+static const uint8_t *OGSendBufferBytes(const OGQUICSendBuffer *buffer, uint64_t offset)
+{
+    return buffer->data.data + buffer->start + (size_t)(offset - buffer->base);
+}
+
+static void OGBufferAdvance(OGQUICBuffer *data, size_t *start, size_t length)
+{
+    *start += length;
+    if (*start < data->length && (*start < OGQUICCompactThreshold || *start < data->length / 2)) return;
+    OGQUICBufferConsume(data, *start);
+    *start = 0;
 }
 
 static int OGSendBufferPending(const OGQUICSendBuffer *buffer, uint64_t limit)
@@ -630,7 +1015,7 @@ static void OGSendBufferAcked(OGQUICSendBuffer *buffer, uint64_t offset, uint64_
     while (buffer->acked.count && buffer->acked.ranges[0].start <= buffer->base) {
         uint64_t end = buffer->acked.ranges[0].end;
         if (end > buffer->base) {
-            OGQUICBufferConsume(&buffer->data, (size_t)(end - buffer->base));
+            OGBufferAdvance(&buffer->data, &buffer->start, (size_t)(end - buffer->base));
             buffer->base = end;
         }
         memmove(buffer->acked.ranges, buffer->acked.ranges + 1, (buffer->acked.count - 1) * sizeof(OGQUICRange));
@@ -659,7 +1044,7 @@ static int OGReceiveBufferInsert(OGQUICReceiveBuffer *buffer, uint64_t offset, c
         length -= (size_t)(buffer->readOffset - offset);
         offset = buffer->readOffset;
     }
-    needed = (size_t)(end - buffer->readOffset);
+    needed = buffer->start + (size_t)(end - buffer->readOffset);
     if (needed > buffer->data.length) {
         size_t old = buffer->data.length;
         if (needed > buffer->data.capacity) {
@@ -674,7 +1059,7 @@ static int OGReceiveBufferInsert(OGQUICReceiveBuffer *buffer, uint64_t offset, c
         memset(buffer->data.data + old, 0, needed - old);
         buffer->data.length = needed;
     }
-    memcpy(buffer->data.data + (offset - buffer->readOffset), bytes, length);
+    memcpy(buffer->data.data + buffer->start + (size_t)(offset - buffer->readOffset), bytes, length);
     return OGRangeAdd(&buffer->received, offset, end);
 }
 
@@ -689,8 +1074,8 @@ static size_t OGReceiveBufferRead(OGQUICReceiveBuffer *buffer, uint8_t *out, siz
     size_t length = OGReceiveBufferReadable(buffer);
     if (length > capacity) length = capacity;
     if (!length) return 0;
-    if (out) memcpy(out, buffer->data.data, length);
-    OGQUICBufferConsume(&buffer->data, length);
+    if (out) memcpy(out, buffer->data.data + buffer->start, length);
+    OGBufferAdvance(&buffer->data, &buffer->start, length);
     buffer->readOffset += length;
     OGRangeSubtract(&buffer->received, 0, buffer->readOffset);
     return length;
@@ -718,12 +1103,36 @@ static OGQUICStream *OGStreamCreate(OGQUICConnection *connection, int64_t id)
     return stream;
 }
 
+static int OGStreamPermitted(const OGQUICConnection *connection, uint64_t id)
+{
+    uint64_t index = id >> 2;
+    return index < ((id & 2) ? connection->localMaxStreamsUni : OGQUICPeerStreamLimit);
+}
+
+static int OGStreamRetired(const OGQUICConnection *connection, uint64_t id)
+{
+    return (id & 3) == 3 && OGRangeContains(&connection->closedPeerStreams, id >> 2);
+}
+
+static void OGStreamRetire(OGQUICConnection *connection, uint64_t id)
+{
+    uint64_t limit = connection->options.peerStreamLimit;
+    if ((id & 3) != 3 || !OGRangeAdd(&connection->closedPeerStreams, id >> 2, (id >> 2) + 1)) return;
+    connection->closedPeerUni++;
+    if (connection->localMaxStreamsUni - connection->closedPeerUni <= limit / 2) {
+        connection->localMaxStreamsUni = connection->closedPeerUni + limit;
+        connection->maxStreamsPending = 1;
+    }
+}
+
 static void OGStreamRemove(OGQUICConnection *connection, OGQUICStream *stream)
 {
     OGQUICStream **link = &connection->streams;
     while (*link && *link != stream) link = &(*link)->next;
     if (!*link) return;
     *link = stream->next;
+    if (connection->streamCursor == stream) connection->streamCursor = stream->next;
+    OGStreamRetire(connection, (uint64_t)stream->id);
     OGSendBufferFree(&stream->send);
     OGReceiveBufferFree(&stream->receive);
     free(stream);
@@ -733,10 +1142,42 @@ static void OGStreamCollect(OGQUICConnection *connection, OGQUICStream *stream)
 {
     int local = (stream->id & 1) == 0;
     int unidirectional = (stream->id & 2) != 0;
-    int sendDone = (unidirectional && !local) || (stream->send.fin && stream->send.finAcked && !stream->send.data.length);
-    int receiveDone = (unidirectional && local) || stream->resetReceived == 2 ||
+    int sendDone = (unidirectional && !local) || (stream->send.fin && stream->send.finAcked && !OGSendBufferLength(&stream->send));
+    int receiveDone = (unidirectional && local) || (stream->resetReceived == 2 && stream->receiveFinal) ||
         (stream->receive.hasFinal && stream->receive.readOffset == stream->receive.finalOffset);
+    if (receiveDone) stream->maxStreamDataPending = 0;
     if (sendDone && receiveDone && !stream->resetPending && !stream->stopPending && !stream->maxStreamDataPending) OGStreamRemove(connection, stream);
+}
+
+static void OGCreditConnection(OGQUICConnection *connection, uint64_t length)
+{
+    connection->consumedData += length;
+    if (connection->localMaxData - connection->consumedData < OGQUICConnectionWindow / 2) {
+        connection->localMaxData = connection->consumedData + OGQUICConnectionWindow;
+        connection->maxDataPending = 1;
+    }
+}
+
+static int OGStreamDropReceived(OGQUICConnection *connection, OGQUICStream *stream, uint64_t end)
+{
+    uint64_t fresh;
+    if (end <= stream->droppedEnd) return 1;
+    fresh = end - stream->droppedEnd;
+    if (fresh > connection->localMaxData - connection->receivedData) return 0;
+    connection->receivedData += fresh;
+    stream->droppedEnd = end;
+    OGCreditConnection(connection, fresh);
+    return 1;
+}
+
+static int OGStreamStopReceiving(OGQUICConnection *connection, OGQUICStream *stream)
+{
+    size_t buffered = stream->receive.data.length - stream->receive.start;
+    stream->droppedEnd = stream->receive.readOffset + buffered;
+    stream->receiveFinal = stream->receive.hasFinal;
+    OGReceiveBufferFree(&stream->receive);
+    OGCreditConnection(connection, buffered);
+    return !stream->receiveFinal || OGStreamDropReceived(connection, stream, stream->receive.finalOffset);
 }
 
 static void OGHandleTransportParameters(OGQUICConnection *connection)
@@ -756,8 +1197,8 @@ static void OGHandleTransportParameters(OGQUICConnection *connection)
             case 0x07: connection->peerStreamDataUni = value; break;
             case 0x08: connection->peerMaxStreamsBidi = value; break;
             case 0x09: connection->peerMaxStreamsUni = value; break;
-            case 0x0a: connection->peerAckDelayExponent = value; break;
-            case 0x0b: connection->peerMaxAckDelay = value; break;
+            case 0x0a: if (value <= 20) connection->peerAckDelayExponent = value; break;
+            case 0x0b: if (value < 16384) connection->peerMaxAckDelay = value; break;
             case 0x20: connection->peerMaxDatagram = (size_t)value; break;
             default: break;
         }
@@ -802,6 +1243,7 @@ static void OGDiscardSpace(OGQUICConnection *connection, int index)
         if (packet->ackEliciting && connection->bytesInFlight >= packet->size) connection->bytesInFlight -= packet->size;
     OGSentPacketsFree(space->sent);
     space->sent = NULL;
+    space->sentTail = NULL;
     OGKeysFree(&space->send);
     OGKeysFree(&space->receive);
     space->ackPending = 0;
@@ -830,7 +1272,8 @@ static void OGFrameAcked(OGQUICConnection *connection, OGQUICSpace *space, const
                 stream->resetPending = 0;
                 stream->send.finAcked = 1;
                 stream->send.fin = 1;
-                OGQUICBufferFree(&stream->send.data);
+                OGSendBufferFree(&stream->send);
+                stream->send.base = stream->send.sent;
                 OGStreamCollect(connection, stream);
             }
             break;
@@ -853,6 +1296,9 @@ static void OGFrameLost(OGQUICConnection *connection, OGQUICSpace *space, const 
         case OGQUICFrameMaxData:
             connection->maxDataPending = 1;
             break;
+        case OGQUICFrameMaxStreams:
+            connection->maxStreamsPending = 1;
+            break;
         case OGQUICFrameMaxStreamData:
             stream = OGStreamFind(connection, frame->stream);
             if (stream) stream->maxStreamDataPending = 1;
@@ -863,7 +1309,7 @@ static void OGFrameLost(OGQUICConnection *connection, OGQUICSpace *space, const 
             break;
         case OGQUICFrameStopSending:
             stream = OGStreamFind(connection, frame->stream);
-            if (stream && !stream->resetReceived) stream->stopPending = 1;
+            if (stream && !stream->receiveFinal) stream->stopPending = 1;
             break;
         default:
             break;
@@ -890,14 +1336,25 @@ static void OGUpdateRTT(OGQUICConnection *connection, uint64_t sample, uint64_t 
     }
 }
 
-static void OGPacketAcked(OGQUICConnection *connection, OGQUICSentPacket *packet)
+static void OGPacketAcked(OGQUICConnection *connection, OGQUICSentPacket *packet, OGQUICRateSample *sample, uint64_t now)
 {
+    OGQUICController *controller = &connection->controller;
     if (!packet->ackEliciting) return;
     if (connection->bytesInFlight >= packet->size) connection->bytesInFlight -= packet->size;
     else connection->bytesInFlight = 0;
-    if (packet->time <= connection->recoveryStart) return;
-    if (connection->congestionWindow < connection->slowStartThreshold) connection->congestionWindow += packet->size;
-    else connection->congestionWindow += OGQUICDatagramLimit * packet->size / connection->congestionWindow;
+    controller->delivered += packet->size;
+    controller->deliveredTime = now;
+    sample->acked += packet->size;
+    OGControllerCountPackets(controller, 1, 0, now);
+    if (!sample->valid || packet->delivered > sample->delivered || (packet->delivered == sample->delivered && packet->time >= sample->sentTime)) {
+        sample->valid = 1;
+        sample->appLimited = packet->appLimited;
+        sample->delivered = packet->delivered;
+        sample->deliveredTime = packet->deliveredTime;
+        sample->firstSentTime = packet->firstSentTime;
+        sample->sentTime = packet->time;
+        controller->firstSentTime = packet->time;
+    }
 }
 
 static void OGPacketLost(OGQUICConnection *connection, OGQUICSpace *space, OGQUICSentPacket *packet, uint64_t now)
@@ -906,35 +1363,30 @@ static void OGPacketLost(OGQUICConnection *connection, OGQUICSpace *space, OGQUI
     if (!packet->ackEliciting) return;
     if (connection->bytesInFlight >= packet->size) connection->bytesInFlight -= packet->size;
     else connection->bytesInFlight = 0;
-    if (packet->time > connection->recoveryStart) {
-        connection->recoveryStart = now;
-        connection->congestionWindow /= 2;
-        if (connection->congestionWindow < OGQUICMinimumWindow) connection->congestionWindow = OGQUICMinimumWindow;
-        connection->slowStartThreshold = connection->congestionWindow;
-    }
+    connection->controller.roundLost += packet->size;
+    connection->controller.phaseLoss = 1;
+    OGControllerCountPackets(&connection->controller, 0, 1, now);
 }
 
 static void OGDetectLoss(OGQUICConnection *connection, OGQUICSpace *space, uint64_t now)
 {
     uint64_t base = connection->latestRTT > connection->smoothedRTT ? connection->latestRTT : connection->smoothedRTT;
-    uint64_t delay = base * 9 / 8;
-    OGQUICSentPacket **link = &space->sent;
-    if (delay < 1) delay = 1;
+    uint64_t delay = base * 9 / 8 + 1;
+    OGQUICSentPacket **link = &space->sent, *previous = NULL;
     space->lossTime = 0;
     if (!space->hasLargestAcked) return;
     while (*link) {
         OGQUICSentPacket *packet = *link;
-        if (packet->number > space->largestAcked) {
-            link = &packet->next;
-            continue;
-        }
+        if (packet->number > space->largestAcked) break;
         if (packet->time + delay <= now || space->largestAcked >= packet->number + 3) {
             *link = packet->next;
+            if (space->sentTail == packet) space->sentTail = previous;
             OGPacketLost(connection, space, packet, now);
             free(packet);
             continue;
         }
         if (!space->lossTime || packet->time + delay < space->lossTime) space->lossTime = packet->time + delay;
+        previous = packet;
         link = &packet->next;
     }
 }
@@ -943,8 +1395,9 @@ static int OGHandleAck(OGQUICConnection *connection, OGQUICSpace *space, const u
 {
     uint64_t largest, delay, rangeCount, firstRange, smallest;
     OGQUICRangeSet acked = {0};
-    OGQUICSentPacket **link = &space->sent;
-    int newlyAcked = 0;
+    OGQUICSentPacket **link = &space->sent, *previous = NULL;
+    OGQUICRateSample sample = {0};
+    int newlyAcked = 0, hasRTT = 0;
     uint64_t newestTime = 0;
     int largestNewlyAcked = 0;
     if (!OGVarintRead(payload, length, offset, &largest) || !OGVarintRead(payload, length, offset, &delay) ||
@@ -979,17 +1432,20 @@ static int OGHandleAck(OGQUICConnection *connection, OGQUICSpace *space, const u
     }
     while (*link) {
         OGQUICSentPacket *packet = *link;
+        if (packet->number > largest) break;
         if (!OGRangeContains(&acked, packet->number)) {
+            previous = packet;
             link = &packet->next;
             continue;
         }
         *link = packet->next;
+        if (space->sentTail == packet) space->sentTail = previous;
         if (packet->number == largest) {
             largestNewlyAcked = packet->ackEliciting;
             newestTime = packet->time;
         }
         for (size_t i = 0; i < packet->frameCount; i++) OGFrameAcked(connection, space, &packet->frames[i]);
-        OGPacketAcked(connection, packet);
+        OGPacketAcked(connection, packet, &sample, now);
         free(packet);
         newlyAcked = 1;
     }
@@ -1001,10 +1457,12 @@ static int OGHandleAck(OGQUICConnection *connection, OGQUICSpace *space, const u
     if (largestNewlyAcked && now >= newestTime) {
         uint64_t ackDelay = space == &connection->spaces[OGQUICSpaceApplication] ? (delay << connection->peerAckDelayExponent) / 1000 : 0;
         OGUpdateRTT(connection, now - newestTime, ackDelay);
+        hasRTT = 1;
     }
     if (newlyAcked) {
         connection->ptoCount = 0;
         OGDetectLoss(connection, space, now);
+        OGControllerAcked(connection, &sample, hasRTT, now);
     }
     return 1;
 }
@@ -1043,21 +1501,28 @@ static int OGHandleStreamFrame(OGQUICConnection *connection, uint64_t type, cons
     if (local && unidirectional) return 0;
     stream = OGStreamFind(connection, (int64_t)id);
     if (!stream) {
-        if (local) {
+        if (local || OGStreamRetired(connection, id)) {
             *offset += (size_t)size;
             return 1;
         }
+        if (!OGStreamPermitted(connection, id)) return 0;
         stream = OGStreamCreate(connection, (int64_t)id);
         if (!stream) return 0;
     }
+    end = streamOffset + size;
     if (stream->resetReceived) {
         *offset += (size_t)size;
+        if (!OGStreamDropReceived(connection, stream, end)) return 0;
+        if (type & 0x01) {
+            stream->receiveFinal = 1;
+            stream->stopPending = 0;
+            OGStreamCollect(connection, stream);
+        }
         return 1;
     }
-    end = streamOffset + size;
     if (end > stream->receiveLimit || (stream->receive.hasFinal && end > stream->receive.finalOffset)) return 0;
-    if (end > stream->receive.readOffset + stream->receive.data.length && end > stream->receive.readOffset) {
-        uint64_t previous = stream->receive.readOffset + stream->receive.data.length;
+    if (end > stream->receive.readOffset + stream->receive.data.length - stream->receive.start) {
+        uint64_t previous = stream->receive.readOffset + stream->receive.data.length - stream->receive.start;
         uint64_t fresh = end - (previous > streamOffset ? previous : streamOffset);
         connection->receivedData += fresh;
         if (connection->receivedData > connection->localMaxData) return 0;
@@ -1071,19 +1536,28 @@ static int OGHandleStreamFrame(OGQUICConnection *connection, uint64_t type, cons
     return 1;
 }
 
-static int OGEnqueueDatagram(OGQUICDatagram **queue, size_t *count, const uint8_t *bytes, size_t length)
+static int OGEnqueueDatagram(OGQUICDatagramQueue *queue, const uint8_t *bytes, size_t length)
 {
-    OGQUICDatagram *datagram, **link = queue;
-    if (count && *count >= OGQUICDatagramQueueLimit) return 1;
-    datagram = malloc(sizeof(OGQUICDatagram) + length);
+    OGQUICDatagram *datagram = malloc(sizeof(OGQUICDatagram) + length);
     if (!datagram) return 0;
     datagram->length = length;
     datagram->next = NULL;
     memcpy(datagram->bytes, bytes, length);
-    while (*link) link = &(*link)->next;
-    *link = datagram;
-    if (count) (*count)++;
+    if (queue->last) queue->last->next = datagram;
+    else queue->first = datagram;
+    queue->last = datagram;
+    queue->count++;
     return 1;
+}
+
+static OGQUICDatagram *OGDequeueDatagram(OGQUICDatagramQueue *queue)
+{
+    OGQUICDatagram *datagram = queue->first;
+    if (!datagram) return NULL;
+    queue->first = datagram->next;
+    if (!queue->first) queue->last = NULL;
+    queue->count--;
+    return datagram;
 }
 
 static int OGHandleFrames(OGQUICConnection *connection, int level, const uint8_t *payload, size_t length, uint64_t now, int *ackEliciting)
@@ -1102,10 +1576,21 @@ static int OGHandleFrames(OGQUICConnection *connection, int level, const uint8_t
             OGQUICStream *stream;
             if (!OGVarintRead(payload, length, &offset, &a) || !OGVarintRead(payload, length, &offset, &b) || !OGVarintRead(payload, length, &offset, &c)) return 0;
             stream = OGStreamFind(connection, (int64_t)a);
-            if (stream && !stream->resetReceived) {
-                stream->resetReceived = 1;
-                stream->resetError = b;
-                OGReceiveBufferFree(&stream->receive);
+            if (!stream && (a & 3) == 3 && !OGStreamRetired(connection, a)) {
+                if (!OGStreamPermitted(connection, a)) return 0;
+                stream = OGStreamCreate(connection, (int64_t)a);
+                if (!stream) return 0;
+            }
+            if (stream) {
+                if (!stream->resetReceived) {
+                    if (!OGStreamStopReceiving(connection, stream)) return 0;
+                    stream->resetReceived = 1;
+                    stream->resetError = b;
+                }
+                if (!OGStreamDropReceived(connection, stream, c)) return 0;
+                stream->receiveFinal = 1;
+                stream->stopPending = 0;
+                OGStreamCollect(connection, stream);
             }
         } else if (type == 0x05) {
             OGQUICStream *stream;
@@ -1114,9 +1599,10 @@ static int OGHandleFrames(OGQUICConnection *connection, int level, const uint8_t
             if (stream && !stream->resetPending && !(stream->send.fin && stream->send.finAcked)) {
                 stream->resetPending = 1;
                 stream->resetError = b;
+                OGRangeFree(&stream->send.lost);
             }
         } else if (type == 0x06) {
-            if (!OGVarintRead(payload, length, &offset, &a) || !OGVarintRead(payload, length, &offset, &b) || offset + b > length) return 0;
+            if (!OGVarintRead(payload, length, &offset, &a) || !OGVarintRead(payload, length, &offset, &b) || offset + b > length || a + b > space->cryptoReceive.readOffset + OGQUICCryptoWindow) return 0;
             if (!OGReceiveBufferInsert(&space->cryptoReceive, a, payload + offset, (size_t)b)) return 0;
             offset += (size_t)b;
             OGDeliverCrypto(connection, level);
@@ -1172,7 +1658,8 @@ static int OGHandleFrames(OGQUICConnection *connection, int level, const uint8_t
             uint64_t size = length - offset;
             if (type == 0x31 && (!OGVarintRead(payload, length, &offset, &size) || offset + size > length)) return 0;
             if (!connection->options.enableDatagrams) return 0;
-            if (size && !OGEnqueueDatagram(&connection->datagramsIn, &connection->datagramsInCount, payload + offset, (size_t)size)) return 0;
+            if (size && connection->datagramsIn.count < OGQUICDatagramReceiveLimit &&
+                !OGEnqueueDatagram(&connection->datagramsIn, payload + offset, (size_t)size)) return 0;
             offset += (size_t)size;
         } else {
             return 0;
@@ -1220,7 +1707,7 @@ static int OGHandleRetry(OGQUICConnection *connection, const uint8_t *packet, si
     EVP_CIPHER_CTX *context;
     int written = 0, ok;
     OGQUICSpace *space = &connection->spaces[OGQUICSpaceInitial];
-    if (connection->receivedServerPacket || connection->token || length < tokenOffset + 16 || length > 1500 || scidLength > 20) return 1;
+    if (connection->receivedServerPacket || connection->token || length < tokenOffset + 16 || length - 16 - tokenOffset > OGQUICTokenLimit || length > 1500 || scidLength > 20) return 1;
     pseudo[pseudoLength++] = (uint8_t)connection->destinationIDLength;
     memcpy(pseudo + pseudoLength, connection->destinationID, connection->destinationIDLength);
     pseudoLength += connection->destinationIDLength;
@@ -1248,6 +1735,7 @@ static int OGHandleRetry(OGQUICConnection *connection, const uint8_t *packet, si
     }
     OGSentPacketsFree(space->sent);
     space->sent = NULL;
+    space->sentTail = NULL;
     return OGInstallInitialKeys(connection);
 }
 
@@ -1271,7 +1759,7 @@ static int OGReceivePacket(OGQUICConnection *connection, uint8_t *packet, size_t
         if (length < 7) return 1;
         version = ((uint32_t)packet[1] << 24) | ((uint32_t)packet[2] << 16) | ((uint32_t)packet[3] << 8) | packet[4];
         if (version == 0) {
-            OGConnectionFail(connection, "server does not support QUIC v1");
+            if (!connection->receivedServerPacket) OGConnectionFail(connection, "server does not support QUIC v1");
             return 1;
         }
         if (version != 1) return 1;
@@ -1393,7 +1881,7 @@ static uint64_t OGProbeTimeout(const OGQUICConnection *connection, int level)
 {
     uint64_t timeout = connection->smoothedRTT + (4 * connection->rttVariance > 1 ? 4 * connection->rttVariance : 1);
     if (level == OGQUICSpaceApplication) timeout += connection->peerMaxAckDelay;
-    return timeout << (connection->ptoCount > 8 ? 8 : connection->ptoCount);
+    return OGMaximum(timeout, OGMinimum(timeout << (connection->ptoCount > 8 ? 8 : connection->ptoCount), OGQUICProbeTimeoutLimit));
 }
 
 static int OGSpaceHasAckEliciting(const OGQUICSpace *space)
@@ -1403,20 +1891,73 @@ static int OGSpaceHasAckEliciting(const OGQUICSpace *space)
     return 0;
 }
 
+static int OGWindowAllows(const OGQUICConnection *connection)
+{
+    return connection->bytesInFlight + OGQUICDatagramLimit <= connection->controller.window;
+}
+
+static int OGConnectionCanSendData(const OGQUICConnection *connection, const OGQUICSpace *space, uint64_t now)
+{
+    return space->probe || (OGWindowAllows(connection) && OGPacingBudget(&connection->controller, now) >= OGQUICDatagramLimit);
+}
+
+static uint64_t OGStreamLimit(const OGQUICConnection *connection, const OGQUICStream *stream)
+{
+    uint64_t available = connection->peerMaxData > connection->sentData ? connection->peerMaxData - connection->sentData : 0;
+    return OGMinimum(stream->sendLimit, stream->send.sent + available);
+}
+
+static int OGStreamsPending(const OGQUICConnection *connection)
+{
+    for (const OGQUICStream *stream = connection->streams; stream; stream = stream->next)
+        if (!stream->resetPending && OGSendBufferPending(&stream->send, OGStreamLimit(connection, stream))) return 1;
+    return 0;
+}
+
+static int OGSpaceHasData(const OGQUICConnection *connection, int level)
+{
+    const OGQUICSpace *space = &connection->spaces[level];
+    if (!space->send.ready || space->discarded) return 0;
+    if (OGSendBufferPending(&space->cryptoSend, UINT64_MAX)) return 1;
+    if (level != OGQUICSpaceApplication || connection->state != OGQUICStateEstablished) return 0;
+    if (connection->pingPending || connection->pathResponsePending || connection->maxDataPending || connection->maxStreamsPending ||
+        connection->datagramsOut.count) return 1;
+    for (const OGQUICStream *stream = connection->streams; stream; stream = stream->next)
+        if (stream->maxStreamDataPending || stream->resetPending == 1 || stream->stopPending) return 1;
+    return OGStreamsPending(connection);
+}
+
+static int OGSpaceWantsSend(const OGQUICConnection *connection, int level, uint64_t now)
+{
+    const OGQUICSpace *space = &connection->spaces[level];
+    if (!space->send.ready || space->discarded) return 0;
+    if (space->ackImmediate || space->probe || connection->closePending) return 1;
+    return OGConnectionCanSendData(connection, space, now) && OGSpaceHasData(connection, level);
+}
+
+static uint64_t OGKeepAliveInterval(const OGQUICConnection *connection)
+{
+    uint64_t idle = connection->options.idleTimeout;
+    if (connection->peerIdleTimeout && connection->peerIdleTimeout < idle) idle = connection->peerIdleTimeout;
+    return OGMinimum(connection->options.keepAliveInterval, OGMaximum(idle / 3, 1000));
+}
+
 uint64_t OGQUICConnectionTimeout(const OGQUICConnection *connection)
 {
     uint64_t timeout = UINT64_MAX;
+    int windowAllows = OGWindowAllows(connection);
     uint64_t idle = connection->options.idleTimeout;
     if (connection->peerIdleTimeout && connection->peerIdleTimeout < idle) idle = connection->peerIdleTimeout;
     if (connection->state == OGQUICStateClosed) return connection->closePending ? 0 : UINT64_MAX;
     timeout = connection->lastReceived + idle;
-    if (connection->options.keepAliveInterval && connection->state == OGQUICStateEstablished &&
-        connection->lastSent + connection->options.keepAliveInterval < timeout) timeout = connection->lastSent + connection->options.keepAliveInterval;
+    if (connection->options.keepAliveInterval && connection->state == OGQUICStateEstablished && !connection->pingPending &&
+        connection->lastSent + OGKeepAliveInterval(connection) < timeout) timeout = connection->lastSent + OGKeepAliveInterval(connection);
     for (int i = 0; i < OGQUICSpaceCount; i++) {
         const OGQUICSpace *space = &connection->spaces[i];
         if (space->discarded) continue;
         if (space->lossTime && space->lossTime < timeout) timeout = space->lossTime;
         if (space->ackPending && space->ackDeadline < timeout) timeout = space->ackDeadline;
+        if (windowAllows && OGSpaceHasData(connection, i)) timeout = OGMinimum(timeout, OGPacingTime(&connection->controller));
         if (OGSpaceHasAckEliciting(space) || (i != OGQUICSpaceApplication && !connection->handshakeComplete && space->send.ready)) {
             uint64_t base = space->lastAckElicitingTime ? space->lastAckElicitingTime : connection->lastSent;
             uint64_t probe = base + OGProbeTimeout(connection, i);
@@ -1436,7 +1977,7 @@ void OGQUICConnectionHandleTimeout(OGQUICConnection *connection, uint64_t now)
         return;
     }
     if (connection->options.keepAliveInterval && connection->state == OGQUICStateEstablished &&
-        now >= connection->lastSent + connection->options.keepAliveInterval) connection->pingPending = 1;
+        now >= connection->lastSent + OGKeepAliveInterval(connection)) connection->pingPending = 1;
     for (int i = 0; i < OGQUICSpaceCount; i++) {
         OGQUICSpace *space = &connection->spaces[i];
         if (space->discarded) continue;
@@ -1446,6 +1987,18 @@ void OGQUICConnectionHandleTimeout(OGQUICConnection *connection, uint64_t now)
             uint64_t base = space->lastAckElicitingTime ? space->lastAckElicitingTime : connection->lastSent;
             if (now >= base + OGProbeTimeout(connection, i)) {
                 OGQUICSentPacket *packet = space->sent;
+                if (i == OGQUICSpaceApplication) {
+                    int probes = 2;
+                    for (; packet && probes; packet = packet->next) {
+                        if (!packet->ackEliciting) continue;
+                        for (size_t f = 0; f < packet->frameCount; f++) OGFrameLost(connection, space, &packet->frames[f]);
+                        probes--;
+                    }
+                    space->probe = 2;
+                    space->lastAckElicitingTime = now;
+                    connection->ptoCount++;
+                    continue;
+                }
                 while (packet) {
                     OGQUICSentPacket *nextPacket = packet->next;
                     for (size_t f = 0; f < packet->frameCount; f++) OGFrameLost(connection, space, &packet->frames[f]);
@@ -1454,38 +2007,13 @@ void OGQUICConnectionHandleTimeout(OGQUICConnection *connection, uint64_t now)
                     packet = nextPacket;
                 }
                 space->sent = NULL;
+                space->sentTail = NULL;
                 space->probe = 1;
                 space->lastAckElicitingTime = now;
                 connection->ptoCount++;
             }
         }
     }
-}
-
-static int OGConnectionCanSendData(const OGQUICConnection *connection, const OGQUICSpace *space)
-{
-    return space->probe || connection->bytesInFlight + OGQUICDatagramLimit <= connection->congestionWindow;
-}
-
-static int OGSpaceWantsSend(OGQUICConnection *connection, int level)
-{
-    OGQUICSpace *space = &connection->spaces[level];
-    if (!space->send.ready || space->discarded) return 0;
-    if (space->ackImmediate || space->probe) return 1;
-    if (connection->closePending) return 1;
-    if (!OGConnectionCanSendData(connection, space)) return 0;
-    if (OGSendBufferPending(&space->cryptoSend, UINT64_MAX)) return 1;
-    if (level != OGQUICSpaceApplication || connection->state != OGQUICStateEstablished) return 0;
-    if (connection->pingPending || connection->pathResponsePending || connection->maxDataPending || connection->datagramsOut) return 1;
-    for (OGQUICStream *stream = connection->streams; stream; stream = stream->next) {
-        uint64_t limit = stream->sendLimit;
-        uint64_t connectionAvailable = connection->peerMaxData > connection->sentData ? connection->peerMaxData - connection->sentData : 0;
-        if (stream->maxStreamDataPending || stream->resetPending == 1 || stream->stopPending) return 1;
-        if (stream->resetPending) continue;
-        if (stream->send.sent + connectionAvailable < limit) limit = stream->send.sent + connectionAvailable;
-        if (OGSendBufferPending(&stream->send, limit)) return 1;
-    }
-    return 0;
 }
 
 static size_t OGWriteAckFrame(OGQUICConnection *connection, OGQUICSpace *space, uint8_t *out, size_t capacity, uint64_t now)
@@ -1540,9 +2068,36 @@ static size_t OGWriteCryptoFrames(OGQUICConnection *connection, OGQUICSpace *spa
         out[length++] = 0x06;
         length += OGVarintWrite(out + length, offset);
         length += OGVarintWrite(out + length, size);
-        memcpy(out + length, space->cryptoSend.data.data + (offset - space->cryptoSend.base), size);
+        memcpy(out + length, OGSendBufferBytes(&space->cryptoSend, offset), size);
         length += size;
         OGRecordFrame(record, OGQUICFrameCrypto, 0, offset, size, 0);
+    }
+    return length;
+}
+
+static size_t OGWriteStreamFrames(OGQUICConnection *connection, OGQUICSentPacket *record, uint8_t *out, size_t capacity)
+{
+    size_t length = 0;
+    OGQUICStream *first = connection->streamCursor ? connection->streamCursor : connection->streams, *stream = first;
+    while (stream && capacity - length > 32 && record->frameCount < OGQUICSentFrameLimit) {
+        OGQUICStream *next = stream->next ? stream->next : connection->streams;
+        while (capacity - length > 32 && record->frameCount < OGQUICSentFrameLimit && !stream->resetPending) {
+            uint64_t offset;
+            size_t size, room = capacity - length - 1 - 8 - 8 - 2;
+            int fin, fresh;
+            if (!OGSendBufferNext(&stream->send, OGStreamLimit(connection, stream), room, &offset, &size, &fin, &fresh)) break;
+            out[length++] = (uint8_t)(0x08 | 0x04 | 0x02 | (fin ? 0x01 : 0));
+            length += OGVarintWrite(out + length, (uint64_t)stream->id);
+            length += OGVarintWrite(out + length, offset);
+            length += OGVarintWrite(out + length, size);
+            if (size) memcpy(out + length, OGSendBufferBytes(&stream->send, offset), size);
+            length += size;
+            if (fresh) connection->sentData += size;
+            OGRecordFrame(record, OGQUICFrameStream, stream->id, offset, size, fin);
+            connection->streamCursor = next;
+        }
+        stream = next;
+        if (stream == first) break;
     }
     return length;
 }
@@ -1562,8 +2117,14 @@ static size_t OGWriteApplicationFrames(OGQUICConnection *connection, OGQUICSentP
         OGRecordFrame(record, OGQUICFrameMaxData, 0, 0, 0, 0);
         connection->maxDataPending = 0;
     }
+    if (connection->maxStreamsPending && capacity - length >= 9 && record->frameCount < OGQUICSentFrameLimit) {
+        out[length++] = 0x13;
+        length += OGVarintWrite(out + length, connection->localMaxStreamsUni);
+        OGRecordFrame(record, OGQUICFrameMaxStreams, 0, 0, 0, 0);
+        connection->maxStreamsPending = 0;
+    }
     for (OGQUICStream *stream = connection->streams; stream; stream = stream->next) {
-        if (capacity - length < 32 || record->frameCount >= OGQUICSentFrameLimit) break;
+        if (capacity - length < 56 || record->frameCount >= OGQUICSentFrameLimit) break;
         if (stream->maxStreamDataPending) {
             out[length++] = 0x11;
             length += OGVarintWrite(out + length, (uint64_t)stream->id);
@@ -1587,37 +2148,20 @@ static size_t OGWriteApplicationFrames(OGQUICConnection *connection, OGQUICSentP
             stream->stopPending = 0;
         }
     }
-    while (connection->datagramsOut && connection->peerMaxDatagram) {
-        OGQUICDatagram *datagram = connection->datagramsOut;
+    if (connection->streamTurn && connection->datagramsOut.count) length += OGWriteStreamFrames(connection, record, out + length, capacity - length);
+    connection->streamTurn = 0;
+    while (connection->datagramsOut.count && connection->peerMaxDatagram) {
+        OGQUICDatagram *datagram = connection->datagramsOut.first;
         size_t needed = 1 + OGVarintLength(datagram->length) + datagram->length;
         if (needed > capacity - length) break;
         out[length++] = 0x31;
         length += OGVarintWrite(out + length, datagram->length);
         memcpy(out + length, datagram->bytes, datagram->length);
         length += datagram->length;
-        connection->datagramsOut = datagram->next;
-        free(datagram);
+        free(OGDequeueDatagram(&connection->datagramsOut));
+        connection->streamTurn = 1;
     }
-    {
-        for (OGQUICStream *stream = connection->streams; stream; stream = stream->next) {
-            while (capacity - length > 32 && record->frameCount < OGQUICSentFrameLimit && !stream->resetPending) {
-                uint64_t offset, limit = stream->sendLimit;
-                uint64_t connectionAvailable = connection->peerMaxData > connection->sentData ? connection->peerMaxData - connection->sentData : 0;
-                size_t size, room = capacity - length - 1 - 8 - 8 - 2;
-                int fin, fresh;
-                if (stream->send.sent + connectionAvailable < limit) limit = stream->send.sent + connectionAvailable;
-                if (!OGSendBufferNext(&stream->send, limit, room, &offset, &size, &fin, &fresh)) break;
-                out[length++] = (uint8_t)(0x08 | 0x04 | 0x02 | (fin ? 0x01 : 0));
-                length += OGVarintWrite(out + length, (uint64_t)stream->id);
-                length += OGVarintWrite(out + length, offset);
-                length += OGVarintWrite(out + length, size);
-                if (size) memcpy(out + length, stream->send.data.data + (offset - stream->send.base), size);
-                length += size;
-                if (fresh) connection->sentData += size;
-                OGRecordFrame(record, OGQUICFrameStream, stream->id, offset, size, fin);
-            }
-        }
-    }
+    length += OGWriteStreamFrames(connection, record, out + length, capacity - length);
     return length;
 }
 
@@ -1631,7 +2175,7 @@ static size_t OGBuildPacket(OGQUICConnection *connection, int level, uint8_t *ou
     int ackEliciting = 0;
     uint8_t mask[5];
     if (capacity < 64) return 0;
-    record = calloc(1, sizeof(*record));
+    record = calloc(1, sizeof(*record) + OGQUICSentFrameLimit * sizeof(OGQUICSentFrame));
     if (!record) return 0;
     if (level == OGQUICSpaceApplication) {
         out[headerLength++] = (uint8_t)(0x40 | (connection->keyPhase ? 0x04 : 0) | (OGQUICPacketNumberLength - 1));
@@ -1650,6 +2194,10 @@ static size_t OGBuildPacket(OGQUICConnection *connection, int level, uint8_t *ou
         memcpy(out + headerLength, connection->sourceID, connection->sourceIDLength);
         headerLength += connection->sourceIDLength;
         if (level == OGQUICSpaceInitial) {
+            if (headerLength + 8 + connection->tokenLength + 2 + OGQUICPacketNumberLength + OGQUICTagLength + 8 > capacity) {
+                free(record);
+                return 0;
+            }
             headerLength += OGVarintWrite(out + headerLength, connection->tokenLength);
             if (connection->tokenLength) memcpy(out + headerLength, connection->token, connection->tokenLength);
             headerLength += connection->tokenLength;
@@ -1683,7 +2231,7 @@ static size_t OGBuildPacket(OGQUICConnection *connection, int level, uint8_t *ou
                 if (level == OGQUICSpaceApplication) connection->ackElicitingReceived = 0;
             }
         }
-        if (OGConnectionCanSendData(connection, space)) {
+        if (OGConnectionCanSendData(connection, space, now)) {
             size_t before = payloadLength;
             payloadLength += OGWriteCryptoFrames(connection, space, record, payload + payloadLength, payloadCapacity - payloadLength);
             if (level == OGQUICSpaceApplication && connection->state == OGQUICStateEstablished)
@@ -1694,7 +2242,7 @@ static size_t OGBuildPacket(OGQUICConnection *connection, int level, uint8_t *ou
                 ackEliciting = 1;
             }
             if (level == OGQUICSpaceApplication && ackEliciting) connection->pingPending = 0;
-            space->probe = 0;
+            if (space->probe) space->probe--;
         }
     }
     if (!payloadLength) {
@@ -1731,10 +2279,13 @@ static size_t OGBuildPacket(OGQUICConnection *connection, int level, uint8_t *ou
     record->size = packetLength;
     record->ackEliciting = ackEliciting;
     if (ackEliciting || record->frameCount) {
-        OGQUICSentPacket **link = &space->sent;
-        while (*link) link = &(*link)->next;
-        *link = record;
+        OGQUICSentPacket *compact = realloc(record, sizeof(*record) + record->frameCount * sizeof(OGQUICSentFrame));
+        if (compact) record = compact;
+        if (space->sentTail) space->sentTail->next = record;
+        else space->sent = record;
+        space->sentTail = record;
         if (ackEliciting) {
+            OGControllerSent(connection, record, now);
             connection->bytesInFlight += packetLength;
             space->lastAckElicitingTime = now;
             connection->lastSent = now;
@@ -1750,17 +2301,20 @@ size_t OGQUICConnectionSend(OGQUICConnection *connection, uint8_t *out, size_t c
     size_t length = 0;
     if (capacity > OGQUICDatagramLimit) capacity = OGQUICDatagramLimit;
     if (connection->state == OGQUICStateClosed && !connection->closePending) return 0;
-    if (OGSpaceWantsSend(connection, OGQUICSpaceInitial)) {
+    if (OGSpaceWantsSend(connection, OGQUICSpaceInitial, now)) {
         length = OGBuildPacket(connection, OGQUICSpaceInitial, out, capacity, OGQUICDatagramLimit, now);
         if (connection->closePending) connection->closePending = 0;
         return length;
     }
     for (int level = OGQUICSpaceHandshake; level < OGQUICSpaceCount; level++) {
-        if (!OGSpaceWantsSend(connection, level)) continue;
+        if (!OGSpaceWantsSend(connection, level, now)) continue;
         length += OGBuildPacket(connection, level, out + length, capacity - length, 0, now);
         if (level == OGQUICSpaceApplication) break;
     }
     if (connection->closePending && length) connection->closePending = 0;
+    if (!length && OGWindowAllows(connection) && !OGSpaceHasData(connection, OGQUICSpaceInitial) &&
+        !OGSpaceHasData(connection, OGQUICSpaceHandshake) && !OGSpaceHasData(connection, OGQUICSpaceApplication))
+        connection->controller.appLimited = OGMaximum(connection->controller.delivered + connection->bytesInFlight, 1);
     return length;
 }
 
@@ -1789,6 +2343,12 @@ int OGQUICConnectionPeerCertificateHash(const OGQUICConnection *connection, uint
 int OGQUICConnectionCertificateChanged(const OGQUICConnection *connection)
 {
     return connection && OGQUICTLSCertificateChanged(connection->tls);
+}
+
+int OGQUICConnectionExportKeyingMaterial(const OGQUICConnection *connection, const uint8_t *label, size_t labelLength,
+                                         const uint8_t *context, size_t contextLength, uint8_t *out, size_t length)
+{
+    return connection && OGQUICTLSExportKeyingMaterial(connection->tls, label, labelLength, context, contextLength, out, length);
 }
 
 void OGQUICConnectionClose(OGQUICConnection *connection, uint64_t error, const char *reason)
@@ -1829,8 +2389,9 @@ int64_t OGQUICStreamAccept(OGQUICConnection *connection)
 size_t OGQUICStreamWritable(OGQUICConnection *connection, int64_t id)
 {
     OGQUICStream *stream = OGStreamFind(connection, id);
+    uint64_t limit = OGMinimum(OGMaximum(2 * connection->controller.window, OGQUICStreamSendMinimum), OGQUICStreamSendLimit);
     if (!stream || stream->resetPending || stream->send.fin || connection->state != OGQUICStateEstablished) return 0;
-    return stream->send.data.length >= OGQUICStreamSendLimit ? 0 : (size_t)(OGQUICStreamSendLimit - stream->send.data.length);
+    return OGSendBufferLength(&stream->send) >= limit ? 0 : (size_t)(limit - OGSendBufferLength(&stream->send));
 }
 
 size_t OGQUICStreamWrite(OGQUICConnection *connection, int64_t id, const uint8_t *bytes, size_t length, int fin)
@@ -1862,11 +2423,7 @@ size_t OGQUICStreamRead(OGQUICConnection *connection, int64_t id, uint8_t *bytes
     }
     length = OGReceiveBufferRead(&stream->receive, bytes, capacity);
     if (length) {
-        connection->consumedData += length;
-        if (connection->localMaxData - connection->consumedData < OGQUICConnectionWindow / 2) {
-            connection->localMaxData = connection->consumedData + OGQUICConnectionWindow;
-            connection->maxDataPending = 1;
-        }
+        OGCreditConnection(connection, length);
         if (!stream->receive.hasFinal && stream->receiveLimit - stream->receive.readOffset < OGQUICStreamWindow / 2) {
             stream->receiveLimit = stream->receive.readOffset + OGQUICStreamWindow;
             stream->maxStreamDataPending = 1;
@@ -1892,9 +2449,11 @@ void OGQUICStreamReset(OGQUICConnection *connection, int64_t id, uint64_t error)
         OGRangeFree(&stream->send.lost);
     }
     if ((!local || !unidirectional) && !stream->resetReceived && !(stream->receive.hasFinal && stream->receive.readOffset == stream->receive.finalOffset)) {
-        stream->stopPending = 1;
+        stream->stopPending = !stream->receive.hasFinal;
         stream->resetReceived = 2;
-        OGReceiveBufferFree(&stream->receive);
+        OGStreamStopReceiving(connection, stream);
+    } else if (stream->resetReceived == 1) {
+        stream->resetReceived = 2;
     }
     OGStreamCollect(connection, stream);
 }
@@ -1908,26 +2467,35 @@ size_t OGQUICDatagramMaximum(const OGQUICConnection *connection)
 {
     size_t maximum = OGQUICDatagramLimit - 1 - connection->destinationIDLength - OGQUICPacketNumberLength - OGQUICTagLength - 1 - 2;
     if (!connection->options.enableDatagrams || !connection->peerMaxDatagram) return 0;
-    if (connection->peerMaxDatagram < maximum) maximum = connection->peerMaxDatagram;
+    if (connection->peerMaxDatagram <= 3) return 0;
+    if (connection->peerMaxDatagram - 3 < maximum) maximum = connection->peerMaxDatagram - 3;
     return maximum;
+}
+
+size_t OGQUICDatagramRoom(const OGQUICConnection *connection)
+{
+    uint64_t limit = connection->controller.pacingRate * OGQUICDatagramQueueDelay / 1000 / OGQUICDatagramLimit;
+    if (connection->state != OGQUICStateEstablished) return 0;
+    limit = OGMinimum(OGMaximum(limit, OGQUICDatagramQueueMinimum), OGQUICDatagramQueueLimit);
+    return connection->datagramsOut.count < limit ? (size_t)limit - connection->datagramsOut.count : 0;
+}
+
+size_t OGQUICDatagramsQueued(const OGQUICConnection *connection)
+{
+    return connection->datagramsOut.count;
 }
 
 int OGQUICDatagramSend(OGQUICConnection *connection, const uint8_t *bytes, size_t length)
 {
-    size_t count = 0;
-    if (connection->state != OGQUICStateEstablished || !length || length > OGQUICDatagramMaximum(connection)) return 0;
-    for (OGQUICDatagram *datagram = connection->datagramsOut; datagram; datagram = datagram->next) count++;
-    if (count >= OGQUICDatagramQueueLimit) return 0;
-    return OGEnqueueDatagram(&connection->datagramsOut, NULL, bytes, length);
+    if (!length || length > OGQUICDatagramMaximum(connection) || !OGQUICDatagramRoom(connection)) return 0;
+    return OGEnqueueDatagram(&connection->datagramsOut, bytes, length);
 }
 
 size_t OGQUICDatagramReceive(OGQUICConnection *connection, uint8_t *bytes, size_t capacity)
 {
-    OGQUICDatagram *datagram = connection->datagramsIn;
+    OGQUICDatagram *datagram = OGDequeueDatagram(&connection->datagramsIn);
     size_t length;
     if (!datagram) return 0;
-    connection->datagramsIn = datagram->next;
-    connection->datagramsInCount--;
     length = datagram->length < capacity ? datagram->length : capacity;
     memcpy(bytes, datagram->bytes, length);
     free(datagram);

@@ -52,7 +52,7 @@ u32 hashBytes(const void* data, usize length, u32 seed)
 
     hash += static_cast<u32>(length);
 
-    while (cursor + 4 <= end) {
+    while (end - cursor >= 4) {
         hash += load32(cursor) * kPrime3;
         hash = rotateLeft(hash, 17) * kPrime4;
         cursor += 4;

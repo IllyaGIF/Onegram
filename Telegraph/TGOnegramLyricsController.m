@@ -34,7 +34,7 @@ static const NSTimeInterval TGOnegramLyricsManualScrollPause = 3.0;
 {
     UITableView *_tableView;
     UILabel *_statusLabel;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 
     TGMusicPlayerStatus *_status;
     TGMusicPlayerItem *_item;
@@ -82,7 +82,7 @@ static const NSTimeInterval TGOnegramLyricsManualScrollPause = 3.0;
         _statusLabel.hidden = true;
         [self addSubview:_statusLabel];
 
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:darkBackground ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:darkBackground ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray];
         _activityIndicator.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
         _activityIndicator.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
         [self addSubview:_activityIndicator];

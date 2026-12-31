@@ -208,6 +208,7 @@
 
 @property (retain, nonatomic) TLPeer *peer;
 @property (assign, nonatomic) int32_t max_id;
+@property (assign, nonatomic) int32_t still_unread_count;
 @property (assign, nonatomic) int32_t pts;
 @property (assign, nonatomic) int32_t pts_count;
 
@@ -295,6 +296,7 @@
 
 @property (assign, nonatomic) int64_t channel_id;
 @property (assign, nonatomic) int32_t max_id;
+@property (assign, nonatomic) int32_t still_unread_count;
 
 @end
 

@@ -3,8 +3,12 @@
 #include "base/utility.h"
 #include "css/color.h"
 #include "css/path_data.h"
+#include "paint/box_blur.h"
+#include "paint/style_values.h"
+#include "paint/svg_document.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace mh::paint {
 
@@ -29,57 +33,6 @@ constexpr float kStretch = 4;
 constexpr u32 kSubRows = 4;
 constexpr u32 kRowCoverage = 1023;
 constexpr u32 kFullCoverage = kSubRows * kRowCoverage;
-constexpr float kPi = 3.14159265358979f;
-
-float lengthOf(const Value& value, float basis)
-{
-    if (value.kind == ValueKind::Dimension)
-        return value.unit == Unit::Percent ? basis * value.number / 100 : value.number;
-    if (value.kind == ValueKind::Calc)
-        return style::evaluateCalcNode(static_cast<const css::CalcValue*>(value.pointer)->root, basis);
-    return value.kind == ValueKind::Number ? value.number : 0;
-}
-
-float degreesOf(const Value& value)
-{
-    if (value.kind == ValueKind::Dimension) {
-        switch (value.unit) {
-        case Unit::Rad:
-            return value.number * 180 / kPi;
-        case Unit::Grad:
-            return value.number * 0.9f;
-        case Unit::Turn:
-            return value.number * 360;
-        case Unit::Percent:
-            return value.number * 3.6f;
-        default:
-            return value.number;
-        }
-    }
-    return lengthOf(value, 360);
-}
-
-const Value* layerValue(const style::TreeRef& tree, u32 layer)
-{
-    const Value* root = tree.get();
-    if (!root || root->kind != ValueKind::List || root->separator() != css::ListSeparator::Comma)
-        return root;
-    return root->count ? &root->items()[layer % root->count] : nullptr;
-}
-
-u32 layerCount(const style::TreeRef& tree)
-{
-    const Value* root = tree.get();
-    if (!root)
-        return 0;
-    return root->kind == ValueKind::List && root->separator() == css::ListSeparator::Comma ? root->count : 1;
-}
-
-Keyword layerKeyword(const style::TreeRef& tree, u32 layer, Keyword fallback)
-{
-    const Value* value = layerValue(tree, layer);
-    return value && value->isKeyword() ? value->keywordValue() : fallback;
-}
 
 Rect innerRect(const Rect& rect, const BoxEdges& edges)
 {
@@ -498,45 +451,70 @@ Radii expandedRadii(const Radii& radii, float spread)
 
 class ShadowMask {
 public:
-    ShadowMask(u32 width, u32 height, float scaleX, float scaleY)
-        : m_width(width)
-        , m_height(height)
+    ShadowMask(const Rect& rect, const Radii& radii, float blurRadius, u32 width, u32 height, float scaleX, float scaleY)
+        : m_rect(rect)
+        , m_radii(radii.constrained(rect.width, rect.height))
+        , m_width(width)
         , m_scaleX(scaleX)
         , m_scaleY(scaleY)
+        , m_rectangular(radii.isZero())
     {
-        m_coverage.appendUninitialized(static_cast<usize>(width) * height);
-        m_line.appendUninitialized(max(width, height));
-    }
-
-    u32 at(usize index) const { return m_coverage[index]; }
-
-    void fill(const Rect& rect, const Radii& source)
-    {
-        for (u16& value : m_coverage)
-            value = 0;
-        if (rect.isEmpty())
-            return;
-        const Radii radii = source.constrained(rect.width, rect.height);
-        for (u32 row = 0; row < m_height; ++row) {
-            u16* line = m_coverage.data() + static_cast<usize>(row) * m_width;
-            for (u32 part = 0; part < kSubRows; ++part) {
-                const float y = (row + (part + 0.5f) / kSubRows) / m_scaleY;
-                if (y < rect.y || y >= rect.bottom())
-                    continue;
-                const float left = rect.x + fmaxf(indent(y - rect.y, radii.topLeftX, radii.topLeftY), indent(rect.bottom() - y, radii.bottomLeftX, radii.bottomLeftY));
-                const float right = rect.right() - fmaxf(indent(y - rect.y, radii.topRightX, radii.topRightY), indent(rect.bottom() - y, radii.bottomRightX, radii.bottomRightY));
-                addSpan(line, left * m_scaleX, right * m_scaleX);
+        if (m_rectangular) {
+            fillProfile(m_across, width, rect.x * scaleX, rect.right() * scaleX);
+            fillProfile(m_down, height, rect.y * scaleY, rect.bottom() * scaleY);
+            if (blurRadius > 0) {
+                blurLines<CoverageLane>(m_across.data(), blurRadius * scaleX / 2, 1, width, width, 1);
+                blurLines<CoverageLane>(m_down.data(), blurRadius * scaleY / 2, 1, height, height, 1);
             }
+        } else if (blurRadius > 0) {
+            u16* const coverage = m_blurred.appendUninitialized(static_cast<usize>(width) * height);
+            for (u32 row = 0; row < height; ++row)
+                fillRow(coverage + static_cast<usize>(row) * width, row);
+            blurLines<CoverageLane>(coverage, blurRadius * scaleX / 2, height, width, width, 1);
+            blurLines<CoverageLane>(coverage, blurRadius * scaleY / 2, width, height, 1, width);
         }
     }
 
-    void blur(float radius)
+    const u16* row(u32 index, u16* storage) const
     {
-        blurAxis(radius * m_scaleX / 2, m_height, m_width, m_width, 1);
-        blurAxis(radius * m_scaleY / 2, m_width, m_height, 1, m_width);
+        if (m_rectangular) {
+            const u32 weight = (static_cast<u32>(m_down[index]) << 16) / kFullCoverage;
+            for (u32 column = 0; column < m_width; ++column)
+                storage[column] = static_cast<u16>((m_across[column] * weight + (1u << 15)) >> 16);
+            return storage;
+        }
+        if (!m_blurred.isEmpty())
+            return m_blurred.data() + static_cast<usize>(index) * m_width;
+        fillRow(storage, index);
+        return storage;
     }
 
 private:
+    void fillRow(u16* line, u32 row) const
+    {
+        memset(line, 0, m_width * sizeof(u16));
+        if (m_rect.isEmpty())
+            return;
+        for (u32 part = 0; part < kSubRows; ++part) {
+            const float y = (row + (part + 0.5f) / kSubRows) / m_scaleY;
+            if (y < m_rect.y || y >= m_rect.bottom())
+                continue;
+            const float top = y - m_rect.y, bottom = m_rect.bottom() - y;
+            const float left = m_rect.x + fmaxf(indent(top, m_radii.topLeftX, m_radii.topLeftY), indent(bottom, m_radii.bottomLeftX, m_radii.bottomLeftY));
+            const float right = m_rect.right() - fmaxf(indent(top, m_radii.topRightX, m_radii.topRightY), indent(bottom, m_radii.bottomRightX, m_radii.bottomRightY));
+            addSpan(line, left * m_scaleX, right * m_scaleX);
+        }
+    }
+
+    static void fillProfile(Vector<u16, Pool::Image>& profile, u32 length, float start, float end)
+    {
+        u16* output = profile.appendUninitialized(length);
+        for (u32 index = 0; index < length; ++index) {
+            const float covered = fminf(end, index + 1.0f) - fmaxf(start, static_cast<float>(index));
+            output[index] = static_cast<u16>(fmaxf(covered, 0) * kFullCoverage + 0.5f);
+        }
+    }
+
     static float indent(float distance, float radiusX, float radiusY)
     {
         if (!(distance < radiusY) || !(radiusX > 0))
@@ -559,96 +537,114 @@ private:
         }
     }
 
-    void blurAxis(float sigma, u32 lines, u32 length, usize lineStride, usize stride)
-    {
-        const u32 box = static_cast<u32>(sigma * 3 * sqrtf(2 * kPi) / 4 + 0.5f);
-        if (box < 2)
-            return;
-        const u32 half = box / 2;
-        const bool odd = box & 1;
-        const u32 before[3] = { half, odd ? half : half - 1, half };
-        const u32 after[3] = { odd ? half : half - 1, half, half };
-        for (u32 line = 0; line < lines; ++line) {
-            u16* values = m_coverage.data() + line * lineStride;
-            for (u32 pass = 0; pass < 3; ++pass)
-                average(values, length, stride, before[pass], after[pass]);
-        }
-    }
-
-    void average(u16* values, u32 length, usize stride, u32 before, u32 after)
-    {
-        for (u32 index = 0; index < length; ++index)
-            m_line[index] = values[index * stride];
-        const u32 window = before + after + 1;
-        const u64 reciprocal = ((1u << 24) + window / 2) / window;
-        u32 sum = 0;
-        for (u32 index = 0; index < after && index < length; ++index)
-            sum += m_line[index];
-        for (u32 index = 0; index < length; ++index) {
-            if (index + after < length)
-                sum += m_line[index + after];
-            if (index > before)
-                sum -= m_line[index - before - 1];
-            values[index * stride] = static_cast<u16>((sum * reciprocal + (1u << 23)) >> 24);
-        }
-    }
-
-    Vector<u16, Pool::Image> m_coverage;
-    Vector<u16, Pool::Image> m_line;
+    Vector<u16, Pool::Image> m_across;
+    Vector<u16, Pool::Image> m_down;
+    Vector<u16, Pool::Image> m_blurred;
+    Rect m_rect;
+    Radii m_radii;
     u32 m_width;
-    u32 m_height;
     float m_scaleX;
     float m_scaleY;
+    bool m_rectangular;
 };
 
-Ref<image::Image> renderShadows(const Vector<Shadow, Pool::Image>& shadows, const Rect& box, const Radii& radii, bool inset, float width, float height, float scale, bool& hollow)
+struct ShadowPicture {
+    Vector<Shadow, Pool::Image> shadows;
+    Rect box;
+    Radii radii;
+    float scaleX;
+    float scaleY;
+    bool inset;
+
+    bool paint(image::Bitmap& bitmap) const
+    {
+        const u32 width = bitmap.width, height = bitmap.height;
+        const ShadowMask bounds(box, radii, 0, width, height, scaleX, scaleY);
+        Vector<ShadowMask, Pool::Image> masks;
+        for (const Shadow& shadow : shadows) {
+            const float spread = inset ? -shadow.spread : shadow.spread;
+            const Rect shape { box.x + shadow.x - spread, box.y + shadow.y - spread, box.width + spread * 2, box.height + spread * 2 };
+            masks.push(ShadowMask(shape, expandedRadii(radii, spread), shadow.blur, width, height, scaleX, scaleY));
+        }
+        Vector<u16, Pool::Image> storage;
+        u16* const boundsStorage = storage.appendUninitialized(static_cast<usize>(width) * 2);
+        u16* const maskStorage = boundsStorage + width;
+        Vector<Tint, Pool::Image> line;
+        Tint* const pixels = line.appendUninitialized(width);
+        for (u32 row = 0; row < height; ++row) {
+            memset(pixels, 0, width * sizeof(Tint));
+            const u16* const inside = bounds.row(row, boundsStorage);
+            for (usize index = shadows.size(); index > 0; --index)
+                addShadow(pixels, inside, masks[index - 1].row(row, maskStorage), width, toTint(shadows[index - 1].color, css::ColorSpace::Srgb));
+            writeRow(bitmap.pixels + static_cast<usize>(row) * width, pixels, width);
+        }
+        return true;
+    }
+
+    void addShadow(Tint* pixels, const u16* bounds, const u16* mask, u32 width, const Tint& tint) const
+    {
+        constexpr float kFullStrength = 1 / (static_cast<float>(kFullCoverage) * kFullCoverage);
+        for (u32 column = 0; column < width; ++column) {
+            const u32 inside = min(static_cast<u32>(bounds[column]), kFullCoverage);
+            const u32 cast = min(static_cast<u32>(mask[column]), kFullCoverage);
+            const u32 visible = inset ? inside : kFullCoverage - inside;
+            const u32 strength = inset ? kFullCoverage - cast : cast;
+            if (!visible || !strength)
+                continue;
+            const float amount = static_cast<float>(visible) * strength * kFullStrength;
+            const float remaining = 1 - tint.channel[3] * amount;
+            for (u32 channel = 0; channel < 4; ++channel)
+                pixels[column].channel[channel] = tint.channel[channel] * amount + pixels[column].channel[channel] * remaining;
+        }
+    }
+
+    static void writeRow(u32* output, const Tint* pixels, u32 width)
+    {
+        const auto byte = [](float value) { return static_cast<u32>(value * 255 + 0.5f); };
+        for (u32 column = 0; column < width; ++column) {
+            const float* channel = pixels[column].channel;
+            output[column] = channel[3] > 0
+                ? (byte(channel[3]) << 24) | (byte(channel[0]) << 16) | (byte(channel[1]) << 8) | byte(channel[2])
+                : 0;
+        }
+    }
+
+    bool leavesCenterEmpty() const
+    {
+        constexpr float kMargin = 2;
+        const float x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const float unit = kMargin / fminf(scaleX, scaleY);
+        if (!inset)
+            return fminf(box.width, box.height) > unit * 2;
+        for (const Shadow& shadow : shadows) {
+            const Rect shape { box.x + shadow.x + shadow.spread, box.y + shadow.y + shadow.spread,
+                box.width - shadow.spread * 2, box.height - shadow.spread * 2 };
+            const Radii corners = expandedRadii(radii, -shadow.spread);
+            const float edgeX = unit + shadow.blur * 1.5f + fmaxf(fmaxf(corners.topLeftX, corners.topRightX), fmaxf(corners.bottomLeftX, corners.bottomRightX));
+            const float edgeY = unit + shadow.blur * 1.5f + fmaxf(fmaxf(corners.topLeftY, corners.topRightY), fmaxf(corners.bottomLeftY, corners.bottomRightY));
+            if (x - shape.x < edgeX || shape.right() - x < edgeX || y - shape.y < edgeY || shape.bottom() - y < edgeY)
+                return false;
+        }
+        return true;
+    }
+};
+
+Ref<image::Image> renderShadows(Vector<Shadow, Pool::Image>&& shadows, const Rect& box, const Radii& radii, bool inset, float width, float height, float scale, bool& hollow)
 {
     const float longest = fmaxf(width, height) * scale;
     if (longest > kMaximumShadow)
         scale *= kMaximumShadow / longest;
     const u32 pixelWidth = pixelCount(width, scale, kMaximumShadow);
     const u32 pixelHeight = pixelCount(height, scale, kMaximumShadow);
-    const usize count = static_cast<usize>(pixelWidth) * pixelHeight;
-    ShadowMask bounds(pixelWidth, pixelHeight, pixelWidth / width, pixelHeight / height);
-    bounds.fill(box, radii);
-    ShadowMask mask(pixelWidth, pixelHeight, pixelWidth / width, pixelHeight / height);
-    Vector<Tint, Pool::Image> pixels;
-    pixels.resize(count);
-    for (Tint& pixel : pixels)
-        pixel = Tint {};
-    for (usize index = shadows.size(); index > 0; --index) {
-        const Shadow& shadow = shadows[index - 1];
-        const float spread = inset ? -shadow.spread : shadow.spread;
-        const Rect shape { box.x + shadow.x - spread, box.y + shadow.y - spread, box.width + spread * 2, box.height + spread * 2 };
-        mask.fill(shape, expandedRadii(radii, spread));
-        if (shadow.blur > 0)
-            mask.blur(shadow.blur);
-        const Tint tint = toTint(shadow.color, css::ColorSpace::Srgb);
-        for (usize position = 0; position < count; ++position) {
-            const u32 inside = min(bounds.at(position), kFullCoverage);
-            const u32 cast = min(mask.at(position), kFullCoverage);
-            const u32 visible = inset ? inside : kFullCoverage - inside;
-            const u32 strength = inset ? kFullCoverage - cast : cast;
-            if (!visible || !strength)
-                continue;
-            const float amount = static_cast<float>(visible) * strength / (static_cast<float>(kFullCoverage) * kFullCoverage);
-            const float remaining = 1 - tint.channel[3] * amount;
-            Tint& pixel = pixels[position];
-            for (u32 channel = 0; channel < 4; ++channel)
-                pixel.channel[channel] = tint.channel[channel] * amount + pixel.channel[channel] * remaining;
-        }
-    }
-    Vector<u8, Pool::Image> bytes;
-    u8* output = bytes.appendUninitialized(count * 4);
-    for (const Tint& pixel : pixels) {
-        const u32 color = fromTint(pixel, css::ColorSpace::Srgb);
-        *output++ = static_cast<u8>(color >> 24);
-        *output++ = static_cast<u8>(color >> 16);
-        *output++ = static_cast<u8>(color >> 8);
-        *output++ = static_cast<u8>(color);
-    }
-    hollow = bytes[(static_cast<usize>(pixelHeight / 2) * pixelWidth + pixelWidth / 2) * 4 + 3] == 0;
-    return image::Image::createFromRgba(pixelWidth, pixelHeight, bytes.data());
+    auto* picture = constructAt<ShadowPicture>(memory::allocate(Pool::Image, sizeof(ShadowPicture)),
+        ShadowPicture { move(shadows), box, radii, pixelWidth / width, pixelHeight / height, inset });
+    hollow = picture->leavesCenterEmpty();
+    const auto paint = [](void* context, image::Bitmap& bitmap) { return static_cast<ShadowPicture*>(context)->paint(bitmap); };
+    const auto release = [](void* context) {
+        destroyAt(static_cast<ShadowPicture*>(context));
+        memory::deallocate(Pool::Image, context, sizeof(ShadowPicture));
+    };
+    return image::Image::createFromRecipe(pixelWidth, pixelHeight, { paint, release, picture });
 }
 
 struct SliceAxis {
@@ -723,6 +719,30 @@ const BoxImageCache::Entry* BoxImageCache::insert(BoxImageKey&& key, Ref<image::
     return &m_entries.last();
 }
 
+bool paintSharpShadows(DisplayList& list, const Vector<Shadow, Pool::Image>& shadows, const Rect& box, const Radii& radii)
+{
+    const auto outline = [&](const Shadow& shadow) {
+        return Rect { box.x + shadow.x - shadow.spread, box.y + shadow.y - shadow.spread, box.width + shadow.spread * 2, box.height + shadow.spread * 2 };
+    };
+    const auto surrounds = [](const Shadow& shadow) { return shadow.x == 0 && shadow.y == 0 && shadow.spread >= 0; };
+    for (const Shadow& shadow : shadows) {
+        if (shadow.blur > 0 || !(surrounds(shadow) || intersection(outline(shadow), box).isEmpty()))
+            return false;
+    }
+    for (usize index = shadows.size(); index > 0; --index) {
+        const Shadow& shadow = shadows[index - 1];
+        const Rect shape = outline(shadow);
+        if (shape.isEmpty())
+            continue;
+        const Radii corners = expandedRadii(radii, shadow.spread);
+        if (surrounds(shadow))
+            list.fillRing(shape, corners, box, radii, shadow.color);
+        else
+            list.fillRoundedRect(shape, corners, shadow.color);
+    }
+    return true;
+}
+
 void paintBoxShadows(DisplayList& list, BoxImageCache& cache, const ComputedStyle& style, const BoxFrame& frame, bool inset, float deviceScale, Arena& scratch)
 {
     const style::TreeRef& tree = style.background().boxShadow;
@@ -744,6 +764,8 @@ void paintBoxShadows(DisplayList& list, BoxImageCache& cache, const ComputedStyl
         return;
     reach = ceilf(reach);
     const Radii radii = inset ? innerRadii(frame.radii, frame.border) : frame.radii;
+    if (!inset && paintSharpShadows(list, shadows, box, radii))
+        return;
     const float cornerX = ceilf(fmaxf(fmaxf(radii.topLeftX, radii.topRightX), fmaxf(radii.bottomLeftX, radii.bottomRightX)));
     const float cornerY = ceilf(fmaxf(fmaxf(radii.topLeftY, radii.topRightY), fmaxf(radii.bottomLeftY, radii.bottomRightY)));
     const SliceAxis horizontal(box.x, box.width, cornerX, reach);
@@ -755,7 +777,7 @@ void paintBoxShadows(DisplayList& list, BoxImageCache& cache, const ComputedStyl
     if (!entry) {
         const Rect shape { reach, reach, horizontal.length - reach * 2, vertical.length - reach * 2 };
         bool hollow = false;
-        Ref<image::Image> image = renderShadows(shadows, shape, radii, inset, horizontal.length, vertical.length, deviceScale, hollow);
+        Ref<image::Image> image = renderShadows(move(shadows), shape, radii, inset, horizontal.length, vertical.length, deviceScale, hollow);
         if (!image)
             return;
         entry = cache.insert(move(key), move(image), hollow);
@@ -783,39 +805,22 @@ struct ImageLayers {
     const style::TreeRef& repeat;
     const style::TreeRef& positionX;
     const style::TreeRef& positionY;
-    const style::TreeRef& clip;
     const style::TreeRef& origin;
     Keyword initialOrigin;
     bool mask;
 };
 
-const Value* selectImage(const Value* value, float deviceScale, float& resolution)
+void resolveSize(const Value* size, const Rect& area, const image::ImageInfo* picture, float resolution, float& width, float& height)
 {
-    resolution = 1;
-    if (!value || value->kind != ValueKind::ImageSet)
-        return value;
-    const css::ImageSet& set = *static_cast<const css::ImageSet*>(value->pointer);
-    const css::ImageSetOption* best = nullptr;
-    for (u32 index = 0; index < set.count; ++index) {
-        const css::ImageSetOption& option = set.options[index];
-        if (!(option.resolution > 0))
-            continue;
-        const bool closer = !best || (best->resolution < deviceScale ? option.resolution > best->resolution
-            : option.resolution >= deviceScale && option.resolution < best->resolution);
-        if (closer)
-            best = &option;
-    }
-    if (!best)
-        return nullptr;
-    resolution = best->resolution;
-    return &best->image;
-}
-
-void resolveSize(const Value* size, const Rect& area, float naturalWidth, float naturalHeight, float& width, float& height)
-{
-    const bool natural = naturalWidth > 0 && naturalHeight > 0;
+    const float naturalWidth = picture ? picture->width / resolution : 0, naturalHeight = picture ? picture->height / resolution : 0;
+    const bool natural = naturalWidth > 0 && naturalHeight > 0 && picture->hasNaturalRatio;
     width = natural ? naturalWidth : area.width;
     height = natural ? naturalHeight : area.height;
+    if (natural && !picture->hasNaturalSize) {
+        const float scale = fminf(area.width / naturalWidth, area.height / naturalHeight);
+        width *= scale;
+        height *= scale;
+    }
     if (!size)
         return;
     if (size->isKeyword(Keyword::Cover) || size->isKeyword(Keyword::Contain)) {
@@ -873,35 +878,42 @@ Ref<image::Image> repeatImage(const image::Image& picture, const TileAxis& horiz
     return image::Image::createFromRgba(static_cast<u32>(width), static_cast<u32>(height), bytes.data());
 }
 
-void paintImageLayer(DisplayList& list, const BoxImageSources& sources, const ImageLayers& layers, u32 index, u32 currentColor, const BoxFrame& frame)
+void backgroundClip(const BoxFrame& frame, Keyword clipping, Rect& clip, Radii& radii)
+{
+    clip = frame.rect;
+    radii = frame.radii;
+    if (clipping != Keyword::PaddingBox && clipping != Keyword::ContentBox)
+        return;
+    clip = innerRect(clip, frame.border);
+    radii = innerRadii(radii, frame.border);
+    if (clipping == Keyword::ContentBox) {
+        clip = innerRect(clip, frame.padding);
+        radii = innerRadii(radii, frame.padding);
+    }
+}
+
+void paintImageLayer(DisplayList& list, const BoxImageSources& sources, const ImageLayers& layers, u32 index, Keyword clipping, u32 currentColor, const BoxFrame& frame)
 {
     float resolution;
-    const Value* value = selectImage(layerValue(layers.image, index), sources.deviceScale, resolution);
+    const Value* value = css::selectImage(layerValue(layers.image, index), sources.deviceScale, resolution);
     if (!value || (value->kind != ValueKind::Gradient && value->kind != ValueKind::Url))
         return;
     image::Image* picture = nullptr;
     if (value->kind == ValueKind::Url) {
         picture = sources.content && !value->text().isEmpty() ? sources.content->styleImage(value->text(), layers.mask) : nullptr;
-        if (!picture || !picture->isDecodable())
+        if (!picture || !picture->isDecodable()) {
+            ++sources.awaitedImages;
             return;
+        }
     }
     const Rect paddingBox = innerRect(frame.rect, frame.border);
     const Rect contentBox = innerRect(paddingBox, frame.padding);
-    const Keyword clipping = layerKeyword(layers.clip, index, Keyword::BorderBox);
-    if (clipping == Keyword::Text)
-        return;
-    Rect clip = frame.rect;
-    Radii radii = frame.radii;
+    Rect clip;
+    Radii radii;
+    backgroundClip(frame, clipping, clip, radii);
     if (frame.coversCanvas) {
         clip = frame.canvas;
         radii = {};
-    } else if (clipping == Keyword::PaddingBox || clipping == Keyword::ContentBox) {
-        clip = paddingBox;
-        radii = innerRadii(radii, frame.border);
-        if (clipping == Keyword::ContentBox) {
-            clip = contentBox;
-            radii = innerRadii(radii, frame.padding);
-        }
     }
     const Keyword positioning = layerKeyword(layers.origin, index, layers.initialOrigin);
     const Rect area = positioning == Keyword::PaddingBox ? paddingBox : positioning == Keyword::ContentBox ? contentBox : frame.rect;
@@ -909,8 +921,7 @@ void paintImageLayer(DisplayList& list, const BoxImageSources& sources, const Im
         return;
     TileAxis horizontal { area.width, clip.x, clip.right() };
     TileAxis vertical { area.height, clip.y, clip.bottom() };
-    resolveSize(layerValue(layers.size, index), area, picture ? picture->info().width / resolution : 0,
-        picture ? picture->info().height / resolution : 0, horizontal.size, vertical.size);
+    resolveSize(layerValue(layers.size, index), area, picture ? &picture->info() : nullptr, resolution, horizontal.size, vertical.size);
     if (!(horizontal.size > 0) || !(vertical.size > 0))
         return;
     Keyword repeatX = Keyword::Repeat, repeatY = Keyword::Repeat;
@@ -933,7 +944,7 @@ void paintImageLayer(DisplayList& list, const BoxImageSources& sources, const Im
     vertical.arrange(repeatY, area.y, area.height, layerValue(layers.positionY, index), uniformY, batched);
     Ref<image::Image> image;
     if (picture && horizontal.copies == 1 && vertical.copies == 1) {
-        image = vector ? rasterizeSvgImage(*picture, horizontal.size, vertical.size, sources.deviceScale, sources.vectors)
+        image = vector ? sources.content->svgImages()->rasterize(*picture, horizontal.size, vertical.size, sources.deviceScale)
             : Ref<image::Image>::retain(picture);
     } else {
         BoxImageKey key { layers.image, index + 2, currentColor,
@@ -942,7 +953,7 @@ void paintImageLayer(DisplayList& list, const BoxImageSources& sources, const Im
         if (!entry) {
             Ref<image::Image> rendered;
             if (picture) {
-                rendered = vector ? rasterizeSvgImage(*picture, horizontal.size, vertical.size, sources.deviceScale, sources.vectors)
+                rendered = vector ? sources.content->svgImages()->rasterize(*picture, horizontal.size, vertical.size, sources.deviceScale)
                     : Ref<image::Image>::retain(picture);
                 if (rendered)
                     rendered = repeatImage(*rendered, horizontal, vertical, sources.deviceScale);
@@ -977,6 +988,20 @@ void paintImageLayer(DisplayList& list, const BoxImageSources& sources, const Im
         list.popClip();
 }
 
+Ref<image::Image> cachedGradient(const BoxImageSources& sources, BoxImageKey&& key, const Value& value)
+{
+    const BoxImageCache::Entry* entry = sources.cache.find(key);
+    if (!entry) {
+        const Gradient& gradient = *static_cast<const Gradient*>(value.pointer);
+        const float width = key.geometry[0], height = key.geometry[1];
+        Ref<image::Image> rendered = renderGradient(gradient, shapeOf(gradient, width, height), width, height, 1, 1, key.color, sources.deviceScale, sources.scratch);
+        if (!rendered)
+            return {};
+        entry = sources.cache.insert(move(key), move(rendered), false);
+    }
+    return entry->image;
+}
+
 LayerBlend maskBlend(Keyword composite)
 {
     switch (composite) {
@@ -993,17 +1018,243 @@ LayerBlend maskBlend(Keyword composite)
 
 }
 
-void paintBackgroundImages(DisplayList& list, const BoxImageSources& sources, const ComputedStyle& style, const BoxFrame& frame)
+namespace {
+
+const Value& sideValue(const Value& value, u32 count, u32 side)
+{
+    static constexpr u8 sources[4][4] { { 0, 0, 0, 0 }, { 0, 1, 0, 1 }, { 0, 1, 2, 1 }, { 0, 1, 2, 3 } };
+    return value.kind == ValueKind::List ? value.items()[sources[min(count, 4u) - 1][side]] : value;
+}
+
+constexpr float kMaximumBorderTiles = 4096;
+constexpr float kMaximumBorderEnlargement = 8;
+
+struct BorderImageAxis {
+    float slices[2];
+    float edges[2];
+    float natural;
+    Keyword repeat;
+
+    float middle() const { return fmaxf(0, natural - slices[0] - slices[1]); }
+};
+
+struct BorderImageStrip {
+    float origin;
+    float size;
+    float step;
+    float end;
+};
+
+BorderImageStrip arrangeStrip(Keyword repeat, float start, float length, float tile)
+{
+    if (repeat == Keyword::Stretch || !(tile * kMaximumBorderTiles > length))
+        return { start, length, length, start + length };
+    if (repeat == Keyword::Round) {
+        const float size = length / fmaxf(1, roundf(length / tile));
+        return { start, size, size, start + length - size * 0.5f };
+    }
+    if (repeat == Keyword::Space) {
+        const float count = floorf(length / tile + 0.001f);
+        const float gap = (length - count * tile) / (count + 1);
+        return { start + gap, count ? tile : 0, tile + gap, start + length - gap * 0.5f };
+    }
+    const float first = start + (length - tile) * 0.5f;
+    return { first - ceilf((first - start) / tile) * tile, tile, tile, start + length };
+}
+
+}
+
+bool paintBorderImage(DisplayList& list, const BoxImageSources& sources, const ComputedStyle& style, const BoxFrame& frame)
+{
+    const style::StyleBorderData& border = style.border();
+    float resolution;
+    const Value* source = css::selectImage(border.borderImageSource.get(), sources.deviceScale, resolution);
+    if (!source || (source->kind != ValueKind::Gradient && source->kind != ValueKind::Url))
+        return false;
+    image::Image* picture = nullptr;
+    if (source->kind == ValueKind::Url) {
+        picture = sources.content && !source->text().isEmpty() ? sources.content->styleImage(source->text(), false) : nullptr;
+        if (!picture || !picture->isDecodable()) {
+            ++sources.awaitedImages;
+            return false;
+        }
+    }
+    const float widths[4] { frame.border.top, frame.border.right, frame.border.bottom, frame.border.left };
+    float outsets[4] {};
+    if (const Value* outset = border.borderImageOutset.get()) {
+        for (u32 side = 0; side < 4; ++side) {
+            const Value& value = sideValue(*outset, outset->count, side);
+            outsets[side] = value.kind == ValueKind::Number ? value.number * widths[side] : lengthOf(value, 0);
+        }
+    }
+    const Rect area { frame.rect.x - outsets[3], frame.rect.y - outsets[0],
+        frame.rect.width + outsets[1] + outsets[3], frame.rect.height + outsets[0] + outsets[2] };
+    if (area.isEmpty())
+        return true;
+    float naturalWidth = picture ? picture->info().width / resolution : area.width;
+    float naturalHeight = picture ? picture->info().height / resolution : area.height;
+    if (!(naturalWidth > 0) || !(naturalHeight > 0))
+        return true;
+    float slices[4] { naturalHeight, naturalWidth, naturalHeight, naturalWidth };
+    bool fill = false;
+    if (const Value* slice = border.borderImageSlice.get()) {
+        u32 count = slice->kind == ValueKind::List ? slice->count : 1;
+        fill = slice->kind == ValueKind::List && slice->items()[count - 1].isKeyword(Keyword::Fill);
+        count -= fill;
+        for (u32 side = 0; side < 4; ++side) {
+            const Value& value = sideValue(*slice, count, side);
+            const float limit = slices[side];
+            slices[side] = fminf(limit, value.kind == ValueKind::Number ? value.number / resolution : lengthOf(value, limit));
+        }
+    }
+    float edges[4];
+    const Value* imageWidth = border.borderImageWidth.get();
+    for (u32 side = 0; side < 4; ++side) {
+        const Value* value = imageWidth ? &sideValue(*imageWidth, imageWidth->count, side) : nullptr;
+        edges[side] = !value ? widths[side] : value->isKeyword(Keyword::Auto) ? slices[side]
+            : value->kind == ValueKind::Number ? value->number * widths[side] : lengthOf(*value, side & 1 ? area.width : area.height);
+    }
+    const float fit = fminf(1, fminf(area.width / fmaxf(edges[1] + edges[3], area.width), area.height / fmaxf(edges[0] + edges[2], area.height)));
+    for (float& edge : edges)
+        edge *= fit;
+    Keyword repeatX = Keyword::Stretch, repeatY = Keyword::Stretch;
+    if (const Value* repeat = border.borderImageRepeat.get()) {
+        const bool pair = repeat->kind == ValueKind::List && repeat->count == 2;
+        repeatX = pair ? repeat->items()[0].keywordValue() : repeat->keywordValue();
+        repeatY = pair ? repeat->items()[1].keywordValue() : repeatX;
+    }
+    Ref<image::Image> image;
+    if (picture) {
+        float enlargement = 1;
+        for (u32 side = 0; side < 4; ++side) {
+            if (slices[side] > 0)
+                enlargement = fmaxf(enlargement, fminf(edges[side] / slices[side], kMaximumBorderEnlargement));
+        }
+        image = picture->info().format == image::ImageFormat::Svg
+            ? sources.content->svgImages()->rasterize(*picture, naturalWidth, naturalHeight, sources.deviceScale * enlargement) : Ref<image::Image>::retain(picture);
+    } else {
+        image = cachedGradient(sources, { border.borderImageSource, 1, style.color(), { naturalWidth, naturalHeight, sources.deviceScale } }, *source);
+    }
+    if (!image)
+        return true;
+    const BorderImageAxis horizontal { { slices[3], slices[1] }, { edges[3], edges[1] }, naturalWidth, repeatX };
+    const BorderImageAxis vertical { { slices[0], slices[2] }, { edges[0], edges[2] }, naturalHeight, repeatY };
+    const auto draw = [&](const Rect& part, const Rect& target, const Rect& clip) {
+        if (part.isEmpty() || target.isEmpty())
+            return;
+        const float scaleX = target.width / part.width, scaleY = target.height / part.height;
+        const Rect whole { target.x - part.x * scaleX, target.y - part.y * scaleY, naturalWidth * scaleX, naturalHeight * scaleY };
+        const Rect visible = intersection(target, clip);
+        if (!visible.isEmpty())
+            list.drawImage(*image, whole, visible);
+    };
+    const auto cell = [&](u32 column, u32 row) {
+        const auto part = [](const BorderImageAxis& axis, u32 index, float& start, float& length) {
+            start = index == 0 ? 0 : index == 1 ? axis.slices[0] : axis.natural - axis.slices[1];
+            length = index == 0 ? axis.slices[0] : index == 1 ? axis.middle() : axis.slices[1];
+        };
+        const auto place = [](const BorderImageAxis& axis, u32 index, float start, float length, float& from, float& size) {
+            from = index == 0 ? start : index == 1 ? start + axis.edges[0] : start + length - axis.edges[1];
+            size = index == 0 ? axis.edges[0] : index == 1 ? fmaxf(0, length - axis.edges[0] - axis.edges[1]) : axis.edges[1];
+        };
+        Rect sourcePart, target;
+        part(horizontal, column, sourcePart.x, sourcePart.width);
+        part(vertical, row, sourcePart.y, sourcePart.height);
+        place(horizontal, column, area.x, area.width, target.x, target.width);
+        place(vertical, row, area.y, area.height, target.y, target.height);
+        if (sourcePart.isEmpty() || target.isEmpty())
+            return;
+        const auto scaleAlong = [](const BorderImageAxis& across) {
+            return across.slices[0] > 0 && across.edges[0] > 0 ? across.edges[0] / across.slices[0]
+                : across.slices[1] > 0 && across.edges[1] > 0 ? across.edges[1] / across.slices[1] : 1;
+        };
+        const auto edgeScale = [](const BorderImageAxis& across, u32 index) { return across.edges[index / 2] / across.slices[index / 2]; };
+        const float scaleX = row == 1 ? scaleAlong(vertical) : edgeScale(vertical, row);
+        const float scaleY = column == 1 ? scaleAlong(horizontal) : edgeScale(horizontal, column);
+        const auto columns = arrangeStrip(column == 1 ? horizontal.repeat : Keyword::Stretch, target.x, target.width, sourcePart.width * scaleX);
+        const auto rows = arrangeStrip(row == 1 ? vertical.repeat : Keyword::Stretch, target.y, target.height, sourcePart.height * scaleY);
+        for (float y = rows.origin; rows.size > 0 && y < rows.end; y += rows.step) {
+            for (float x = columns.origin; columns.size > 0 && x < columns.end; x += columns.step)
+                draw(sourcePart, { x, y, columns.size, rows.size }, target);
+        }
+    };
+    for (u32 row = 0; row < 3; ++row) {
+        for (u32 column = 0; column < 3; ++column) {
+            if (row != 1 || column != 1 || fill)
+                cell(column, row);
+        }
+    }
+    return true;
+}
+
+void paintGeneratedImage(DisplayList& list, const BoxImageSources& sources, const layout::ReplacedBox& box, const Rect& target)
+{
+    const Value& value = *box.generatedImage;
+    if (value.kind == ValueKind::Gradient) {
+        const u32 color = box.computed().color();
+        if (const auto image = cachedGradient(sources, { box.generatedTree, box.generatedIndex + 1, color, { target.width, target.height, sources.deviceScale } }, value))
+            list.drawImage(*image, target, target);
+        return;
+    }
+    if (!box.picture)
+        return;
+    if (box.picture->info().format == image::ImageFormat::Svg)
+        sources.content->svgImages()->paint(*box.picture, target, target, list, sources.deviceScale);
+    else
+        list.drawImage(*box.picture, target, target);
+}
+
+bool hasBackgroundImage(const ComputedStyle& style)
+{
+    const style::TreeRef& images = style.background().backgroundImage;
+    for (u32 index = layerCount(images); index > 0; --index) {
+        const Value* image = layerValue(images, index - 1);
+        if (image && !image->isKeyword(Keyword::None))
+            return true;
+    }
+    return false;
+}
+
+bool clipsBackgroundToText(const ComputedStyle& style)
+{
+    const style::TreeRef& tree = style.background().backgroundClip;
+    for (u32 index = layerCount(tree); index > 0; --index) {
+        if (layerKeyword(tree, index - 1, Keyword::BorderBox) == Keyword::Text)
+            return true;
+    }
+    return false;
+}
+
+Keyword backgroundClipping(const style::StyleBackgroundData& background, u32 layer, const BoxFrame& frame)
+{
+    const Keyword clipping = layerKeyword(background.backgroundClip, layer, Keyword::BorderBox);
+    const bool local = frame.scrolls && layerKeyword(background.backgroundAttachment, layer, Keyword::Scroll) == Keyword::Local;
+    return local && clipping == Keyword::BorderBox ? Keyword::PaddingBox : clipping;
+}
+
+void paintBackground(DisplayList& list, const BoxImageSources& sources, const ComputedStyle& style, const BoxFrame& frame, bool textLayers)
 {
     const style::StyleBackgroundData& background = style.background();
+    const u32 count = max(1u, layerCount(background.backgroundImage));
+    const u32 color = background.backgroundColor.resolve(style.color());
+    const Keyword colorClip = backgroundClipping(background, count - 1, frame);
+    if ((color & 0xff) && !frame.coversCanvas && (colorClip == Keyword::Text) == textLayers) {
+        Rect clip;
+        Radii radii;
+        backgroundClip(frame, colorClip, clip, radii);
+        list.fillRoundedRect(clip, radii, color);
+    }
     const Value* root = background.backgroundImage.get();
     if (!root || root->isKeyword())
         return;
     const ImageLayers layers { background.backgroundImage, background.backgroundSize, background.backgroundRepeat,
-        background.backgroundPositionX, background.backgroundPositionY, background.backgroundClip, background.backgroundOrigin,
+        background.backgroundPositionX, background.backgroundPositionY, background.backgroundOrigin,
         Keyword::PaddingBox, false };
-    for (u32 layer = layerCount(layers.image); layer > 0; --layer)
-        paintImageLayer(list, sources, layers, layer - 1, style.color(), frame);
+    for (u32 layer = count; layer > 0; --layer) {
+        const Keyword clipping = backgroundClipping(background, layer - 1, frame);
+        if ((clipping == Keyword::Text) == textLayers)
+            paintImageLayer(list, sources, layers, layer - 1, clipping, style.color(), frame);
+    }
 }
 
 namespace {
@@ -1363,14 +1614,14 @@ void endMask(DisplayList& list, const BoxImageSources& sources, const ComputedSt
 {
     const style::StyleVisualData& visual = style.visual();
     const ImageLayers layers { visual.maskImage, visual.maskSize, visual.maskRepeat, visual.maskPositionX, visual.maskPositionY,
-        visual.maskClip, visual.maskOrigin, Keyword::BorderBox, true };
+        visual.maskOrigin, Keyword::BorderBox, true };
     list.beginLayer(1, LayerBlend::DestinationIn);
     const u32 count = layerCount(layers.image);
     for (u32 layer = count; layer > 0; --layer) {
         const LayerBlend blend = layer < count ? maskBlend(layerKeyword(visual.maskComposite, layer - 1, Keyword::Add)) : LayerBlend::SourceOver;
         if (blend != LayerBlend::SourceOver)
             list.beginLayer(1, blend);
-        paintImageLayer(list, sources, layers, layer - 1, style.color(), frame);
+        paintImageLayer(list, sources, layers, layer - 1, layerKeyword(visual.maskClip, layer - 1, Keyword::BorderBox), style.color(), frame);
         if (blend != LayerBlend::SourceOver)
             list.endLayer();
     }

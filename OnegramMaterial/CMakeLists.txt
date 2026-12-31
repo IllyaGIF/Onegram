@@ -71,28 +71,37 @@ qt_add_qml_module(OnegramMaterialUi
     Qml/SettingsRow.qml
     Qml/ProfileCard.qml
     Qml/PeerAvatar.qml
+    Qml/ScallopShape.qml
     Qml/UnreadBadge.qml
+    Qml/UnreadOnlyPanel.qml
     Qml/FolderTabs.qml
     Qml/EmptyState.qml
     Qml/ConnectionBanner.qml
+    Qml/SessionReviewBanner.qml
     Qml/SearchField.qml
     Qml/ChatPage.qml
     Qml/MessageBubble.qml
+    Qml/MessagePoll.qml
     Qml/ChatComposer.qml
     Qml/FormPage.qml
     Qml/FormRow.qml
     Qml/FormLine.qml
     Qml/FormLeading.qml
     Qml/FormSlider.qml
+    Qml/FormSwitch.qml
     Qml/FormActions.qml
     Qml/FormProfile.qml
     Qml/FormChips.qml
     Qml/FormFastScroller.qml
     Qml/FormTabs.qml
     Qml/Player.qml
+    Qml/PlayerActionsRow.qml
+    Qml/PlayerBackdrop.qml
+    Qml/PlayerCoverExtension.qml
     Qml/PlayerColor.js
     Qml/PlayerControlsRow.qml
     Qml/PlayerCover.qml
+    Qml/PlayerCoverDeck.qml
     Qml/PlayerHeaderButton.qml
     Qml/PlayerIcon.qml
     Qml/PlayerIcons.js
@@ -119,6 +128,8 @@ if(IOS)
     Source/OGMaterialConversion.mm
     Source/OGMaterialEngine.h
     Source/OGMaterialEngine.mm
+    Source/OGMaterialFrameClock.h
+    Source/OGMaterialFrameClock.mm
     Source/OGMaterialImageProvider.h
     Source/OGMaterialImageProvider.mm
     Source/OGMaterialPlayerView.h

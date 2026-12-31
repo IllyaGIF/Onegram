@@ -10,6 +10,7 @@ Item {
     property string altFill
     property real iconSize: 24
     property string text
+    property real textSize: 15
     property string badgeText
     property real factor: 1
     property real targetWidth: 48
@@ -29,7 +30,10 @@ Item {
     readonly property bool hasAlt: altStroke.length > 0 || altFill.length > 0
     readonly property real springWidth: widthSpring.value
 
+    property bool holdable: false
+
     signal clicked()
+    signal held()
 
     width: Math.max(1, Math.round(widthSpring.value * factor))
     height: Math.max(1, Math.round(baseHeight * factor))
@@ -91,7 +95,7 @@ Item {
         color: root.currentForeground
         font.family: "Roboto"
         font.weight: Font.Medium
-        font.pixelSize: 15
+        font.pixelSize: root.textSize
         font.features: { "tnum": 1 }
         anchors.verticalCenter: parent.verticalCenter
         x: root.iconCenterX + root.iconSize / 2 + 8
@@ -158,5 +162,10 @@ Item {
         id: area
         anchors.fill: parent
         onClicked: root.clicked()
+        onPressAndHold: function(mouse) {
+            mouse.accepted = root.holdable
+            if (root.holdable)
+                root.held()
+        }
     }
 }

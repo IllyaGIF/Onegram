@@ -52,6 +52,7 @@ extern "C" {
 bool OGBackgroundNotificationsEnabled(void);
 bool OGAPNsNotificationsEnabled(void);
 void TGCrashLogThreadStacks(NSString *reason);
+void TGCrashLogCurrentThreadStack(NSString *reason);
 #ifdef __cplusplus
 }
 #endif

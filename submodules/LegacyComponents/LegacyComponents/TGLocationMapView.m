@@ -1,4 +1,6 @@
 #import "TGLocationMapView.h"
+#import "TGOpenStreetMapOverlay.h"
+#import "TGOpenStreetMapTileView.h"
 
 #if defined(ONEGRAM_ARMV6)
 #import "LegacyComponentsIos6Compat.h"
@@ -57,6 +59,39 @@ static MKCoordinateRegion TGIOS3RegionForMapRect(MKMapRect rect)
     }
     return self;
 }
+
+#if defined(ONEGRAM_ARMV6)
+
+- (UIView *)annotationContainerInView:(UIView *)view
+{
+    for (UIView *subview in view.subviews)
+    {
+        if ([NSStringFromClass([subview class]) rangeOfString:@"AnnotationContainer"].location != NSNotFound)
+            return subview;
+        UIView *container = [self annotationContainerInView:subview];
+        if (container != nil)
+            return container;
+    }
+    return nil;
+}
+
+- (void)addOpenStreetMapTiles
+{
+    UIView *annotationContainer = [self annotationContainerInView:self];
+    if (annotationContainer == nil)
+        return;
+    TGOpenStreetMapTileView *tileView = [[TGOpenStreetMapTileView alloc] initWithMapView:self];
+    [annotationContainer.superview insertSubview:tileView belowSubview:annotationContainer];
+}
+
+#else
+
+- (void)addOpenStreetMapTiles
+{
+    [self addOverlay:[[TGOpenStreetMapOverlay alloc] init]];
+}
+
+#endif
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
 {

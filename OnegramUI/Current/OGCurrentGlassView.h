@@ -18,6 +18,7 @@ FOUNDATION_EXPORT BOOL OGCurrentGlassLiveAvailable(void);
 @property (nonatomic) OGCurrentGlassLevel level;
 @property (nonatomic) OGCurrentGlassTint tint;
 @property (nonatomic, retain) UIColor *customTintColor;
+@property (nonatomic, retain) UIColor *solidColor;
 @property (nonatomic) BOOL dark;
 @property (nonatomic) BOOL sharpBackdrop;
 @property (nonatomic) CGFloat cornerRadius;

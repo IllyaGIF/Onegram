@@ -304,7 +304,9 @@ static void TGImageCacheTrim(uint64_t limit)
     dispatch_once(&onceToken, ^
     {
         queue = dispatch_queue_create("com.telegraph.diskcache", 0);
+#if !defined(ONEGRAM_ARMV6)
         dispatch_set_target_queue(queue, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
+#endif
         dispatch_queue_set_specific(queue, &TGCacheDiskQueueKey, &TGCacheDiskQueueKey, NULL);
         
         if (cacheFileManager == nil)

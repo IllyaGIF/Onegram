@@ -1,14 +1,43 @@
 #include "OGMaterialMessageText.h"
 
+#include <QtCore/QVariantMap>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QTextOption>
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGTextNode>
 
+#include <algorithm>
 #include <cmath>
+
+static QList<QTextLayout::FormatRange> OGMaterialDisjointRanges(const QList<QTextLayout::FormatRange> &ranges)
+{
+    QList<int> bounds;
+    for (const QTextLayout::FormatRange &range : ranges)
+        bounds << range.start << range.start + range.length;
+    std::sort(bounds.begin(), bounds.end());
+    bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+
+    QList<QTextLayout::FormatRange> result;
+    for (int index = 0; index + 1 < bounds.size(); ++index)
+    {
+        QTextLayout::FormatRange segment;
+        segment.start = bounds.at(index);
+        segment.length = bounds.at(index + 1) - segment.start;
+        for (const QTextLayout::FormatRange &range : ranges)
+        {
+            if (range.start <= segment.start && range.start + range.length >= segment.start + segment.length)
+                segment.format.merge(range.format);
+        }
+        if (!segment.format.isEmpty())
+            result.append(segment);
+    }
+    return result;
+}
 
 OGMaterialMessageText::OGMaterialMessageText(QQuickItem *parent)
     : QQuickItem(parent)
+    , m_linkColor(Qt::blue)
+    , m_spoilersRevealed(false)
     , m_color(Qt::black)
     , m_lineHeight(20.0)
     , m_maximumWidth(0.0)
@@ -36,6 +65,50 @@ void OGMaterialMessageText::setText(const QString &text)
     Q_EMIT textChanged();
 }
 
+QVariantList OGMaterialMessageText::formats() const
+{
+    return m_formats;
+}
+
+void OGMaterialMessageText::setFormats(const QVariantList &formats)
+{
+    if (m_formats == formats)
+        return;
+    m_formats = formats;
+    layoutText();
+    Q_EMIT formatsChanged();
+}
+
+QColor OGMaterialMessageText::linkColor() const
+{
+    return m_linkColor;
+}
+
+void OGMaterialMessageText::setLinkColor(const QColor &linkColor)
+{
+    if (m_linkColor == linkColor)
+        return;
+    m_linkColor = linkColor;
+    if (!m_formats.isEmpty())
+        layoutText();
+    Q_EMIT linkColorChanged();
+}
+
+bool OGMaterialMessageText::spoilersRevealed() const
+{
+    return m_spoilersRevealed;
+}
+
+void OGMaterialMessageText::setSpoilersRevealed(bool spoilersRevealed)
+{
+    if (m_spoilersRevealed == spoilersRevealed)
+        return;
+    m_spoilersRevealed = spoilersRevealed;
+    if (!m_formats.isEmpty())
+        layoutText();
+    Q_EMIT spoilersRevealedChanged();
+}
+
 QColor OGMaterialMessageText::color() const
 {
     return m_color;
@@ -46,7 +119,10 @@ void OGMaterialMessageText::setColor(const QColor &color)
     if (m_color == color)
         return;
     m_color = color;
-    update();
+    if (m_formats.isEmpty())
+        update();
+    else
+        layoutText();
     Q_EMIT colorChanged();
 }
 
@@ -136,6 +212,92 @@ void OGMaterialMessageText::geometryChange(const QRectF &newGeometry, const QRec
     }
 }
 
+int OGMaterialMessageText::positionAt(qreal x, qreal y) const
+{
+    if (y < 0.0 || m_lineHeight <= 0.0)
+        return -1;
+    const int index = int(y / m_lineHeight);
+    if (index >= m_layout.lineCount())
+        return -1;
+    const QTextLine line = m_layout.lineAt(index);
+    const QRectF bounds = line.naturalTextRect();
+    if (x < bounds.left() || x > bounds.right())
+        return -1;
+    return line.xToCursor(x, QTextLine::CursorOnCharacter);
+}
+
+QString OGMaterialMessageText::linkAt(qreal x, qreal y) const
+{
+    const int position = positionAt(x, y);
+    if (position < 0)
+        return QString();
+    for (const QVariant &value : m_formats)
+    {
+        const QVariantMap format = value.toMap();
+        const QString link = format.value(QStringLiteral("link")).toString();
+        const int start = format.value(QStringLiteral("start")).toInt();
+        if (!link.isEmpty() && position >= start && position < start + format.value(QStringLiteral("length")).toInt())
+            return link;
+    }
+    return QString();
+}
+
+bool OGMaterialMessageText::hiddenSpoilerAt(qreal x, qreal y) const
+{
+    const int position = m_spoilersRevealed ? -1 : positionAt(x, y);
+    if (position < 0)
+        return false;
+    for (const QVariant &value : m_formats)
+    {
+        const QVariantMap format = value.toMap();
+        const int start = format.value(QStringLiteral("start")).toInt();
+        if (format.value(QStringLiteral("style")).toString() == QLatin1String("spoiler") && position >= start && position < start + format.value(QStringLiteral("length")).toInt())
+            return true;
+    }
+    return false;
+}
+
+QList<QTextLayout::FormatRange> OGMaterialMessageText::formatRanges() const
+{
+    QList<QTextLayout::FormatRange> ranges;
+    QList<QTextLayout::FormatRange> spoilers;
+    for (const QVariant &value : m_formats)
+    {
+        const QVariantMap format = value.toMap();
+        const QString style = format.value(QStringLiteral("style")).toString();
+        QTextLayout::FormatRange range;
+        range.start = format.value(QStringLiteral("start")).toInt();
+        range.length = format.value(QStringLiteral("length")).toInt();
+        if (range.start < 0 || range.length <= 0 || range.start + range.length > m_text.size())
+            continue;
+        if (style == QLatin1String("bold"))
+            range.format.setFontWeight(QFont::Bold);
+        else if (style == QLatin1String("italic"))
+            range.format.setFontItalic(true);
+        else if (style == QLatin1String("underline"))
+            range.format.setFontUnderline(true);
+        else if (style == QLatin1String("strikethrough"))
+            range.format.setFontStrikeOut(true);
+        else if (style == QLatin1String("code"))
+            range.format.setFontFamilies(QStringList{ QStringLiteral("Menlo"), QStringLiteral("Courier New"), QStringLiteral("Courier") });
+        else if (style == QLatin1String("link"))
+            range.format.setForeground(m_linkColor);
+        else if (style == QLatin1String("spoiler") && !m_spoilersRevealed)
+        {
+            QColor cover = m_color;
+            cover.setAlphaF(0.25f);
+            range.format.setForeground(QColor(Qt::transparent));
+            range.format.setBackground(cover);
+            spoilers.append(range);
+            continue;
+        }
+        else
+            continue;
+        ranges.append(range);
+    }
+    return OGMaterialDisjointRanges(ranges + spoilers);
+}
+
 void OGMaterialMessageText::layoutText()
 {
     if (!isComponentComplete())
@@ -153,6 +315,7 @@ void OGMaterialMessageText::layoutText()
     m_layout.setTextOption(option);
     m_layout.setFont(m_font);
     m_layout.setText(text);
+    m_layout.setFormats(formatRanges());
 
     m_contentWidth = 0.0;
     m_lastLineWidth = 0.0;

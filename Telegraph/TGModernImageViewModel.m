@@ -1,6 +1,7 @@
 #import "TGModernImageViewModel.h"
 
 #import "TGModernImageView.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 
 @interface TGModernImageViewModel ()
 {
@@ -64,7 +65,7 @@
 
 static void TGModernImageViewModelDrawOperation(__unused CGContextRef context, TGModernDrawingOperation *operation)
 {
-    [(UIImage *)operation.object drawInRect:operation.rect blendMode:(CGBlendMode)operation.flags alpha:1.0f];
+    OGPlatformDrawStretchableImage((UIImage *)operation.object, operation.rect, (CGBlendMode)operation.flags);
 }
 
 - (bool)recordDrawing:(TGModernDrawingRecording *)recording
@@ -83,7 +84,7 @@ static void TGModernImageViewModelDrawOperation(__unused CGContextRef context, T
     [super drawInContext:context];
     
     if (!self.skipDrawInContext && self.alpha > FLT_EPSILON && !self.hidden)
-        [_image drawInRect:self.bounds blendMode:_blendMode alpha:1.0f];
+        OGPlatformDrawStretchableImage(_image, self.bounds, _blendMode);
 }
 
 - (void)sizeToFit

@@ -13,6 +13,8 @@
 #import "TGLegacyComponentsContext.h"
 #import "TGCustomActionSheet.h"
 #import "TGCustomAlertView.h"
+#import "TGOwnGradientWallpaper.h"
+#import "TGGradientWallpaperController.h"
 
 NSString *const TGOnegramChatWallpaperDidChangeNotification = @"TGOnegramChatWallpaperDidChangeNotification";
 
@@ -194,6 +196,7 @@ NSString *const TGOnegramChatWallpaperDidChangeNotification = @"TGOnegramChatWal
     NSMutableArray *actions = [[NSMutableArray alloc] init];
     if ([UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary])
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramChatWallpaper.Choose") action:@"choose"]];
+    [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Wallpaper.SetColor") action:@"color"]];
     if ([self hasImageForPeerId:peerId])
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramChatWallpaper.Remove") action:@"remove" type:TGActionSheetActionTypeDestructive]];
     [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
@@ -202,6 +205,17 @@ NSString *const TGOnegramChatWallpaperDidChangeNotification = @"TGOnegramChatWal
     {
         if ([action isEqualToString:@"remove"])
             [TGOnegramChatWallpapers removeImageForPeerId:peerId];
+        else if ([action isEqualToString:@"color"])
+        {
+            UIViewController *strongController = weakController;
+            if (strongController == nil)
+                return;
+            [TGGradientWallpaperController presentFromController:strongController completion:^(TGOwnGradientWallpaperInfo *wallpaper)
+            {
+                if (![TGOnegramChatWallpapers setImage:[wallpaper image] forPeerId:peerId])
+                    [TGOnegramChatWallpapers presentFailureAlert];
+            }];
+        }
         else if ([action isEqualToString:@"choose"])
         {
             UIViewController *strongController = weakController;

@@ -43,8 +43,28 @@ struct LineSpace {
     LayoutUnit available() const { return right - left; }
 };
 
+struct BoxState {
+    u32 piece;
+    LayoutUnit baseline;
+    LayoutUnit top;
+    LayoutUnit bottom;
+    LayoutUnit ascent;
+    LayoutUnit descent;
+    Keyword align;
+    u32 parent;
+    bool counts;
+};
+
+struct AtomicState {
+    u32 piece;
+    LayoutUnit top;
+    LayoutUnit bottom;
+    Keyword align;
+    u32 parent;
+};
+
 struct LineState {
-    Vector<LinePiece, Pool::Layout> pieces;
+    Vector<LinePiece, Pool::Layout>& pieces;
     LayoutUnit width;
     bool forcedBreak;
     bool hasContent;
@@ -98,10 +118,20 @@ bool overflowWrapAnywhere(const ComputedStyle& style)
     return wrap == Keyword::Anywhere || wrap == Keyword::BreakWord || style.text().wordBreak == Keyword::BreakWord;
 }
 
+MH_ALWAYS_INLINE bool isSpaceUnit(u16 unit)
+{
+    return unit == ' ' || unit == '\t' || unit == 0x3000;
+}
+
+bool isBreakOpportunity(const InlineContent& content, const InlineItem& item)
+{
+    return item.type == InlineItemType::Control && content.text[item.start] == kZeroWidthSpace && content.breaks[item.end] == text::kLineBreakAllowed;
+}
+
 bool spaceHangs(const InlineContent& content, const InlineItem& item, u32 offset)
 {
     u16 unit = content.text[offset];
-    if (unit != ' ' && unit != '\t' && unit != 0x3000)
+    if (!isSpaceUnit(unit))
         return false;
     if (item.flags & kItemBreakSpaces)
         return false;
@@ -127,7 +157,7 @@ LayoutUnit textIndent(const ComputedStyle& style, LayoutUnit contentWidth, bool&
         else if (item.isKeyword(Keyword::Hanging))
             hanging = true;
         else if (item.kind == ValueKind::Dimension)
-            indent = item.unit == css::Unit::Percent ? LayoutUnit::fromFloat(contentWidth.toFloat() * item.number / 100) : LayoutUnit::fromFloat(item.number);
+            indent = item.unit == css::Unit::Percent ? LayoutUnit::fromFloatTruncated(contentWidth.toFloat() * item.number / 100) : LayoutUnit::fromFloatTruncated(item.number);
     }
     return indent;
 }
@@ -168,16 +198,55 @@ const Value* overflowMarker(const BlockBox& block)
     return marker && (marker->isKeyword(Keyword::Ellipsis) || marker->kind == ValueKind::String) ? marker : nullptr;
 }
 
-u32 lineClamp(const BlockBox& block)
+}
+
+struct LineStorage {
+    LineStorage* next { nullptr };
+    Vector<LinePiece, Pool::Layout> pieces;
+    Vector<u32, Pool::Layout> openStack;
+    Vector<u32, Pool::Layout> lineStartStack;
+    Vector<u32, Pool::Layout> pendingFloats;
+    Vector<u32, Pool::Layout> uncommitted;
+    Vector<u8, Pool::Layout> atomicDone;
+    Vector<BoxState, Pool::Layout> boxes;
+    Vector<u32, Pool::Layout> stack;
+    Vector<AtomicState, Pool::Layout> atomics;
+    Vector<u32, Pool::Layout> pieceBox;
+    Vector<FontBox, Pool::Layout> fonts;
+};
+
+void releaseLineStorage(LineStorage* storage)
 {
-    const Box* owner = block.parent;
-    if (!block.has(kBoxAnonymous) || !owner || owner->kind != BoxKind::Flex || block.previous || block.next)
-        return 0;
-    const Keyword display = owner->computed().display();
-    if (display != Keyword::WebkitBox && display != Keyword::WebkitInlineBox)
-        return 0;
-    const auto& layout = owner->computed().layout();
-    return layout.webkitBoxOrient == Keyword::Vertical && layout.webkitLineClamp > 0 ? static_cast<u32>(layout.webkitLineClamp) : 0;
+    while (storage) {
+        LineStorage* next = storage->next;
+        destroyAt(storage);
+        memory::deallocate(Pool::Layout, storage, sizeof(LineStorage));
+        storage = next;
+    }
+}
+
+namespace {
+
+LineStorage& takeLineStorage(LayoutContext& context)
+{
+    LineStorage* storage = context.lineStorage;
+    if (!storage)
+        return *constructAt<LineStorage>(memory::allocate(Pool::Layout, sizeof(LineStorage)));
+    context.lineStorage = storage->next;
+    storage->openStack.clear();
+    storage->lineStartStack.clear();
+    storage->pendingFloats.clear();
+    storage->uncommitted.clear();
+    return *storage;
+}
+
+static bool startsContainer(const Box& block)
+{
+    for (const Box* sibling = block.has(kBoxAnonymous) ? block.previous : nullptr; sibling; sibling = sibling->previous) {
+        if (sibling->isInFlow() && !sibling->has(kBoxOutsideMarker))
+            return false;
+    }
+    return true;
 }
 
 class LineBuilder {
@@ -191,15 +260,27 @@ public:
         , m_contentLeft(contentLeft)
         , m_contentTop(contentTop)
         , m_contentWidth(contentWidth)
+        , m_storage(takeLineStorage(context))
     {
         m_atomicDone.resize(m_content.items.size());
         for (u8& done : m_atomicDone)
             done = 0;
         m_root = fontBox(context, block.computed());
-        m_indent = textIndent(block.computed(), contentWidth, m_indentEachLine, m_indentHanging);
+        if (startsContainer(block))
+            m_indent = textIndent(block.computed(), contentWidth, m_indentEachLine, m_indentHanging);
         m_overflowMarker = overflowMarker(block);
-        m_lineClamp = lineClamp(block);
+        m_lineClamp = space.clamp && !space.clamp->reached ? space.clamp : nullptr;
+        m_ignoresEmptyInlines = !inStandardsMode(block);
     }
+
+    ~LineBuilder()
+    {
+        m_storage.next = m_context.lineStorage;
+        m_context.lineStorage = &m_storage;
+    }
+
+    LineBuilder(const LineBuilder&) = delete;
+    LineBuilder& operator=(const LineBuilder&) = delete;
 
     InlineResult run();
 
@@ -213,7 +294,18 @@ private:
     void finishLine(LineState& line, LineSpace& space, bool firstLine, bool clamped);
     void truncateLine(const LineState& line, const LineSpace& space, const u32* order, bool clamped, PieceExtent* extents, FragmentItem& ellipsis);
     void layoutBlockInInline(LineState& line);
+    LayoutUnit blockPosition(const BlockResult& result) const;
+    LayoutUnit clearedPosition(const Box& box) const;
+    bool followsContent(const LineState& line, u32 index) const;
+    bool endsUnwrapped(const LineState& line) const;
+    LayoutUnit pendingMargin() const { return m_space.collapsesTop && !m_result.hasLines ? LayoutUnit() : m_strut.sum(); }
+    void settleMargins();
     LayoutUnit trailingHang(const LineState& line) const;
+    LayoutUnit available(const LineSpace& space) const { return minUnit(space.available(), m_balancedWidth); }
+    LayoutUnit hyphenWidth(const InlineItem& item);
+    void restart();
+    u32 countLines(LayoutUnit width, u32 limit);
+    void balanceLines();
 
     BlockBox& m_block;
     InlineContent& m_content;
@@ -224,20 +316,27 @@ private:
     LayoutUnit m_contentTop;
     LayoutUnit m_contentWidth;
     LayoutUnit m_cursor;
+    MarginStrut m_strut;
     FontBox m_root;
     LayoutUnit m_indent;
+    bool m_besideEarlierFloats { false };
     bool m_indentEachLine { false };
     bool m_indentHanging { false };
     bool m_afterForcedBreak { false };
     const Value* m_overflowMarker { nullptr };
-    u32 m_lineClamp { 0 };
+    LineClamp* m_lineClamp { nullptr };
+    bool m_ignoresEmptyInlines { false };
+    LayoutUnit m_balancedWidth { LayoutUnit::max() };
+    const InlineItem* m_hyphenItem { nullptr };
+    LayoutUnit m_hyphenWidth;
     u32 m_itemIndex { 0 };
     u32 m_offset { 0 };
-    Vector<u32, Pool::Layout> m_openStack;
-    Vector<u32, Pool::Layout> m_lineStartStack;
-    Vector<u32, Pool::Layout> m_pendingFloats;
-    Vector<u32, Pool::Layout> m_uncommitted;
-    Vector<u8, Pool::Layout> m_atomicDone;
+    LineStorage& m_storage;
+    Vector<u32, Pool::Layout>& m_openStack { m_storage.openStack };
+    Vector<u32, Pool::Layout>& m_lineStartStack { m_storage.lineStartStack };
+    Vector<u32, Pool::Layout>& m_pendingFloats { m_storage.pendingFloats };
+    Vector<u32, Pool::Layout>& m_uncommitted { m_storage.uncommitted };
+    Vector<u8, Pool::Layout>& m_atomicDone { m_storage.atomicDone };
     u32 m_committedMark { 0 };
     LayoutUnit inlineOuterSize(const Box& box) const { return m_content.vertical ? box.marginBoxHeight() : box.marginBoxWidth(); }
     LayoutUnit blockOuterSize(const Box& box) const { return m_content.vertical ? box.marginBoxWidth() : box.marginBoxHeight(); }
@@ -363,6 +462,8 @@ void LineBuilder::placeFloatItem(u32 index, LineState& line, LineSpace& space)
     LineSpace updated = lineSpaceAt(space.top, m_root.lineHeight);
     space.left = updated.left;
     space.right = updated.right;
+    if (m_uncommitted.isEmpty())
+        m_besideEarlierFloats = space.available() < m_contentWidth;
 }
 
 void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
@@ -395,9 +496,11 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
             LayoutUnit edge = startEdge(*item.box, m_mode);
             line.pieces.push({ m_itemIndex, item.start, item.end, edge, LayoutUnit(), LayoutUnit(), item.bidiLevel, true });
             line.width += edge;
-            const Box& box = *item.box;
-            if (box.border.horizontal() + box.padding.horizontal() > LayoutUnit())
-                line.hasContent = true;
+            if (!line.hasContent) {
+                const Box& box = *item.box;
+                const auto margin = lineEdges(box.margin, m_mode), border = lineEdges(box.border, m_mode), padding = lineEdges(box.padding, m_mode);
+                line.hasContent = margin.left != LayoutUnit() || margin.right != LayoutUnit() || border.horizontal() + padding.horizontal() > LayoutUnit();
+            }
             m_openStack.push(m_itemIndex);
             ++m_itemIndex;
             continue;
@@ -406,6 +509,7 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
             LayoutUnit edge = endEdge(*item.box, m_mode);
             line.pieces.push({ m_itemIndex, item.start, item.end, edge, LayoutUnit(), LayoutUnit(), item.bidiLevel, true });
             line.width += edge;
+            line.hasContent = line.hasContent || edge != LayoutUnit();
             if (!m_openStack.isEmpty())
                 m_openStack.pop();
             ++m_itemIndex;
@@ -417,6 +521,8 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
         case InlineItemType::OutOfFlow:
             line.pieces.push({ m_itemIndex, item.start, item.end, LayoutUnit(), LayoutUnit(), LayoutUnit(), item.bidiLevel, false });
             ++m_itemIndex;
+            if (isBreakOpportunity(content, item) && line.hasContent)
+                point = { true, static_cast<u32>(line.pieces.size()), item.end, LayoutUnit(), m_itemIndex, item.end, line.width, true };
             continue;
         case InlineItemType::Floating:
             placeFloatItem(m_itemIndex, line, space);
@@ -428,6 +534,14 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
             line.hasContent = true;
             ++m_itemIndex;
             m_offset = item.end;
+            for (; m_itemIndex < count && content.items[m_itemIndex].type == InlineItemType::CloseTag; ++m_itemIndex) {
+                const InlineItem& closing = content.items[m_itemIndex];
+                const LayoutUnit edge = endEdge(*closing.box, m_mode);
+                line.pieces.push({ m_itemIndex, closing.start, closing.end, edge, LayoutUnit(), LayoutUnit(), closing.bidiLevel, true });
+                line.width += edge;
+                if (!m_openStack.isEmpty())
+                    m_openStack.pop();
+            }
             return;
         case InlineItemType::BlockInInline:
             if (line.hasContent || line.pieces.size() > m_lineStartStack.size())
@@ -446,9 +560,9 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
             }
             LayoutUnit width = inlineOuterSize(*item.box);
             bool breakBefore = content.breaks[item.start] == text::kLineBreakAllowed;
-            if (breakBefore && line.hasContent)
+            if (breakBefore && line.hasContent && !(point.valid && point.offset == item.start))
                 point = { true, static_cast<u32>(line.pieces.size()), line.pieces.isEmpty() ? 0 : line.pieces.last().end, line.pieces.isEmpty() ? LayoutUnit() : line.pieces.last().width, m_itemIndex, item.start, line.width, line.hasContent };
-            if (line.hasContent && line.width + width > space.available() && point.valid) {
+            if (line.hasContent && line.width + width > available(space) && point.valid) {
                 rollback(line, point);
                 return;
             }
@@ -473,6 +587,9 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
         bool noWrap = item.flags & kItemNoWrap;
         bool breakSpaces = item.flags & kItemBreakSpaces;
         bool anywhere = !noWrap && overflowWrapAnywhere(item.box->computed());
+        const LayoutUnit limit = available(space);
+        if (item.flags & kItemTabs)
+            placeTabs(item, position, line.width + (m_block.has(kBoxRtl) ? m_contentLeft + m_contentWidth - space.right : space.left - m_contentLeft));
         u32 pieceIndex = static_cast<u32>(line.pieces.size());
         line.pieces.push({ m_itemIndex, position, position, LayoutUnit(), LayoutUnit(), LayoutUnit(), item.bidiLevel, false });
         while (position < item.end) {
@@ -488,7 +605,7 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
                 --trimmed;
             LayoutUnit segment = itemWidth(item, position, next);
             LayoutUnit visible = itemWidth(item, position, trimmed);
-            if (line.width + visible > space.available() && (line.hasContent || trimmed > position)) {
+            if (line.width + visible > limit && (line.hasContent || trimmed > position)) {
                 if (point.valid && line.hasContent) {
                     if (line.pieces[pieceIndex].end == line.pieces[pieceIndex].start && pieceIndex + 1 == line.pieces.size() && point.pieceCount <= pieceIndex)
                         line.pieces.pop();
@@ -503,7 +620,7 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
                         usize after;
                         u32 code = text::codePointAt(content.text.data(), item.end, scan, after);
                         if (breaker.boundaryBefore(code) && scan > position) {
-                            if (line.width + itemWidth(item, position, scan) > space.available())
+                            if (line.width + itemWidth(item, position, scan) > limit)
                                 break;
                             cut = scan;
                         }
@@ -536,10 +653,13 @@ void LineBuilder::breakLine(LineState& line, LineSpace& space, bool firstLine)
             piece.end = next;
             piece.width += segment;
             line.width += segment;
-            if (trimmed > position)
+            if (trimmed > position || (item.flags & kItemPreserveSpaces))
                 line.hasContent = true;
             position = next;
             bool opportunity = next < content.breaks.size() && (content.breaks[next] == text::kLineBreakAllowed || (breakSpaces && content.text[next - 1] == ' ')) && !noWrap;
+            if (opportunity && content.text[next - 1] == kSoftHyphen && line.hasContent && point.valid && breaksAtSoftHyphen(content, item, next)
+                && line.width + hyphenWidth(item) > limit)
+                opportunity = false;
             if (opportunity && line.hasContent) {
                 u32 resumeItem = next == item.end ? m_itemIndex + 1 : m_itemIndex;
                 point = { true, static_cast<u32>(line.pieces.size()), piece.end, piece.width, resumeItem, next, line.width, line.hasContent };
@@ -570,43 +690,151 @@ LayoutUnit LineBuilder::trailingHang(const LineState& line) const
     return LayoutUnit();
 }
 
+LayoutUnit LineBuilder::blockPosition(const BlockResult& result) const
+{
+    if (m_space.collapsesTop && !m_result.hasLines)
+        return m_contentTop;
+    MarginStrut collapsed = m_strut;
+    collapsed.append(result.before);
+    return m_cursor + collapsed.sum();
+}
+
+LayoutUnit LineBuilder::clearedPosition(const Box& box) const
+{
+    const Keyword clear = box.computed().box().clear;
+    if (clear == Keyword::None || !m_space.exclusions)
+        return LayoutUnit::indefinite();
+    const bool rtl = m_block.computed().rightToLeft();
+    const LayoutUnit floatBottom = m_space.exclusions->clearance(clearsLeft(clear, rtl), clearsRight(clear, rtl));
+    if (floatBottom == LayoutUnit::min())
+        return LayoutUnit::indefinite();
+    BlockResult margins {};
+    margins.before.append(box.margin.top);
+    const LayoutUnit position = floatBottom - m_space.bfcTop;
+    return blockPosition(margins) < position ? position : LayoutUnit::indefinite();
+}
+
+bool LineBuilder::followsContent(const LineState& line, u32 index) const
+{
+    while (index-- > 0) {
+        const InlineItem& item = m_content.items[line.pieces[index].item];
+        const InlineItemType type = item.type;
+        if ((type == InlineItemType::Atomic && !(item.flags & kItemOutsideMarker)) || (type == InlineItemType::Text && line.pieces[index].width > LayoutUnit()))
+            return true;
+    }
+    return false;
+}
+
+bool LineBuilder::endsUnwrapped(const LineState& line) const
+{
+    for (u32 index = static_cast<u32>(line.pieces.size()); index > 0; --index) {
+        const InlineItem& item = m_content.items[line.pieces[index - 1].item];
+        if (item.type == InlineItemType::Text)
+            return item.flags & kItemNoWrap;
+        if (item.type == InlineItemType::Atomic)
+            return false;
+    }
+    return false;
+}
+
+void LineBuilder::settleMargins()
+{
+    m_cursor += pendingMargin();
+    if (m_space.collapsesTop && !m_result.hasLines)
+        m_result.before.append(m_strut);
+    m_strut = {};
+}
+
 void LineBuilder::layoutBlockInInline(LineState& line)
 {
     InlineItem& item = m_content.items[line.pieces.last().item];
     Box& box = *item.box;
+    BlockResult result {};
+    LayoutUnit top = m_cursor;
+    LayoutUnit height;
     if (m_content.vertical) {
         layoutFormattingRoot(box, m_context, m_space.containingHeight, m_contentWidth, false);
         const auto margin = lineEdges(box.margin, m_mode);
         positionAtomic(box, m_contentLeft + margin.left, m_cursor + margin.top);
+        height = blockOuterSize(box);
+        m_cursor += height;
+        m_result.hasLines = true;
     } else {
         resolveBorderAndPadding(box, m_contentWidth);
         resolveMargins(box, m_contentWidth);
         LayoutUnit width;
         if (!resolveUsedWidth(box, m_context, m_contentWidth, width))
-            width = clampBorderBoxWidth(box, m_contentWidth - box.margin.horizontal(), m_contentWidth);
+            width = shrinksInFlow(box) ? shrinkToFit(box, m_context, m_contentWidth)
+                : clampBorderBoxWidth(box, m_context, m_contentWidth - box.margin.horizontal(), m_contentWidth);
         box.width = width;
-        box.x = m_contentLeft + box.margin.left;
+        alignInFlow(box, m_block, m_contentLeft, m_contentWidth);
         box.y = m_cursor + box.margin.top;
+        LayoutUnit cleared = clearedPosition(box);
         if (box.has(kBoxFormattingRoot) || box.kind != BoxKind::Block) {
-            layoutFormattingRoot(box, m_context, m_contentWidth, m_space.containingHeight, false);
-            box.x = m_contentLeft + box.margin.left;
-            box.y = m_cursor + box.margin.top;
-        } else {
+            layoutFormattingRoot(box, m_context, m_contentWidth, m_space.containingHeight, shrinksInFlow(box));
+            result.before.append(box.margin.top);
+            result.after.append(box.margin.bottom);
+            box.y = cleared.isIndefinite() ? blockPosition(result) : cleared;
+            LayoutUnit left = m_contentLeft, available = m_contentWidth;
+            if (m_space.exclusions && !m_space.exclusions->isEmpty()) {
+                const LayoutUnit start = m_space.bfcLeft + m_contentLeft, end = start + m_contentWidth;
+                LayoutOpportunity opportunity = m_space.exclusions->opportunity(m_space.bfcTop + box.y, LayoutUnit::fromRaw(1), start, end);
+                if (opportunity.width() < m_contentWidth && isAutoSize(box.computed().box().width))
+                    layoutFormattingRoot(box, m_context, opportunity.width(), m_space.containingHeight, shrinksInFlow(box));
+                const LayoutUnit fitted = m_space.exclusions->fitBlock(m_space.bfcTop + box.y, box.marginBoxWidth(), box.marginBoxHeight(), start, end, opportunity) - m_space.bfcTop;
+                if (fitted > box.y)
+                    box.y = cleared = fitted;
+                left = opportunity.left - m_space.bfcLeft;
+                available = opportunity.width();
+            }
+            alignInFlow(box, m_block, left, available);
+        } else if (!cleared.isIndefinite()) {
+            box.y = cleared;
             BlockSpace space { m_contentWidth, m_space.containingHeight, m_space.bfcLeft + box.x, m_space.bfcTop + box.y, m_space.exclusions, LayoutUnit::indefinite() };
-            BlockResult result {};
             layoutBlockFlow(box, m_context, space, result);
+        } else {
+            const auto layoutAt = [&](LayoutUnit y) {
+                box.y = y;
+                BlockSpace space { m_contentWidth, m_space.containingHeight, m_space.bfcLeft + box.x, m_space.bfcTop + box.y, m_space.exclusions, LayoutUnit::indefinite() };
+                layoutBlockFlow(box, m_context, space, result);
+            };
+            const u32 mark = m_space.exclusions ? m_space.exclusions->mark() : 0;
+            BlockResult expected {};
+            expected.before = expectedTopMargins(box, m_contentWidth);
+            layoutAt(blockPosition(expected));
+            const LayoutUnit settled = blockPosition(result);
+            if (settled != box.y && m_space.exclusions && !m_space.exclusions->isEmpty()) {
+                m_space.exclusions->rewind(mark);
+                layoutAt(settled);
+            }
+            box.y = settled;
+        }
+        top = box.y;
+        height = box.height;
+        if (!cleared.isIndefinite()) {
+            settleMargins();
+            m_cursor = result.selfCollapsing ? box.y : box.y + box.height;
+            m_strut = result.after;
+            m_result.hasLines = true;
+        } else if (result.selfCollapsing) {
+            m_strut.append(result.before);
+            m_strut.append(result.after);
+        } else {
+            m_strut.append(result.before);
+            settleMargins();
+            m_cursor = box.y + box.height;
+            m_strut = result.after;
+            m_result.hasLines = true;
         }
     }
-    const auto height = blockOuterSize(box);
     FragmentItem fragment {};
     fragment.type = FragmentType::Line;
     fragment.x = m_contentLeft;
-    fragment.y = m_cursor;
+    fragment.y = top;
     fragment.width = m_contentWidth;
     fragment.height = height;
+    fragment.box = &box;
     m_content.fragments.push(fragment);
-    m_cursor += height;
-    m_result.hasLines = true;
 }
 
 void LineBuilder::truncateLine(const LineState& line, const LineSpace& space, const u32* order, bool clamped, PieceExtent* extents, FragmentItem& ellipsis)
@@ -762,6 +990,19 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
         }
         break;
     }
+    text::ShapeResult* hyphen = nullptr;
+    if (lastText != ~0u && !line.last && !line.forcedBreak) {
+        LinePiece& piece = line.pieces[lastText];
+        const InlineItem& item = content.items[piece.item];
+        if (breaksAtSoftHyphen(content, item, piece.end)) {
+            hyphen = shapeHyphen(item, m_context);
+            m_content.extraShapes.push(hyphen);
+            for (text::ShapedGlyph& glyph : hyphen->glyphs)
+                glyph.cluster = piece.start;
+            piece.width += LayoutUnit::fromRaw(hyphen->width);
+            line.width += LayoutUnit::fromRaw(hyphen->width);
+        }
+    }
     LayoutUnit indent;
     if (firstLine || (m_indentEachLine && m_afterForcedBreak))
         indent = m_indentHanging ? LayoutUnit() : m_indent;
@@ -837,9 +1078,9 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
         offset = rtlBlock ? offset : LayoutUnit();
     if (align == Keyword::Center && offset < LayoutUnit())
         offset = LayoutUnit();
-    LayoutUnit x = space.left + (rtlBlock ? LayoutUnit() : indent) + offset;
     if (rtlBlock)
-        x -= indent;
+        offset -= hanging;
+    LayoutUnit x = space.left + (rtlBlock ? LayoutUnit() : indent) + offset;
     for (u32 visual = 0; visual < count; ++visual) {
         LinePiece& piece = line.pieces[order[visual]];
         piece.x = x;
@@ -853,31 +1094,29 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
     if (clamped || (m_overflowMarker && contentWidth > space.available()))
         truncateLine(line, space, order, clamped, extents, ellipsis);
 
-    struct BoxState {
-        u32 piece;
-        LayoutUnit baseline;
-        LayoutUnit top;
-        LayoutUnit bottom;
-        LayoutUnit ascent;
-        LayoutUnit descent;
-        Keyword align;
-        u32 parent;
-    };
-    Vector<BoxState, Pool::Layout> boxes;
-    Vector<u32, Pool::Layout> stack;
+    auto& boxes = m_storage.boxes;
+    auto& stack = m_storage.stack;
+    boxes.clear();
+    stack.clear();
     LayoutUnit rootLeading = m_root.lineHeight - (m_root.ascent + m_root.descent);
-    LayoutUnit rootTopLeading = LayoutUnit::fromRaw(rootLeading.raw() / 2);
-    boxes.push({ ~0u, LayoutUnit(), -(m_root.ascent + rootTopLeading), m_root.descent + (rootLeading - rootTopLeading), m_root.ascent, m_root.descent, Keyword::Baseline, ~0u });
+    LayoutUnit rootTopLeading((rootLeading / 2).floor());
+    boxes.push({ ~0u, LayoutUnit(), -(m_root.ascent + rootTopLeading), m_root.descent + (rootLeading - rootTopLeading), m_root.ascent, m_root.descent, Keyword::Baseline, ~0u, !m_ignoresEmptyInlines });
     stack.push(0);
-    struct AtomicState {
-        u32 piece;
-        LayoutUnit top;
-        LayoutUnit bottom;
-        Keyword align;
-        u32 parent;
-    };
-    Vector<AtomicState, Pool::Layout> atomics;
-    Vector<u32, Pool::Layout> pieceBox;
+    u32 visibleCount = count;
+    while (m_ignoresEmptyInlines && visibleCount > 0) {
+        const LinePiece& piece = line.pieces[visibleCount - 1];
+        const InlineItem& item = content.items[piece.item];
+        bool collapsed = item.type == InlineItemType::OpenTag || item.type == InlineItemType::CloseTag
+            || (item.type == InlineItemType::Text && !(item.flags & kItemPreserveSpaces));
+        for (u32 offset = piece.start; collapsed && item.type == InlineItemType::Text && offset < piece.end; ++offset)
+            collapsed = spaceHangs(content, item, offset);
+        if (!collapsed)
+            break;
+        --visibleCount;
+    }
+    auto& atomics = m_storage.atomics;
+    auto& pieceBox = m_storage.pieceBox;
+    atomics.clear();
     pieceBox.resize(count);
     auto shiftFor = [&](const ComputedStyle& style, const BoxState& parent, const FontBox& parentFont, LayoutUnit boxTop, LayoutUnit boxBottom, LayoutUnit ownLineHeight, Keyword& keyword) {
         const Length& alignment = style.box().verticalAlign;
@@ -900,7 +1139,8 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
             return baseline;
         }
     };
-    Vector<FontBox, Pool::Layout> fonts;
+    auto& fonts = m_storage.fonts;
+    fonts.clear();
     fonts.push(m_root);
     for (u32 index = 0; index < count; ++index) {
         LinePiece& piece = line.pieces[index];
@@ -910,19 +1150,34 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
         if (item.type == InlineItemType::OpenTag) {
             FontBox font = fontBox(m_context, item.box->computed());
             LayoutUnit leading = font.lineHeight - (font.ascent + font.descent);
-            LayoutUnit topLeading = LayoutUnit::fromRaw(leading.raw() / 2);
+            LayoutUnit topLeading((leading / 2).floor());
             LayoutUnit top = -(font.ascent + topLeading);
             LayoutUnit bottom = font.descent + (leading - topLeading);
             Keyword keyword;
             LayoutUnit baseline = shiftFor(item.box->computed(), boxes[current], fonts[current], top, bottom, font.lineHeight, keyword);
-            boxes.push({ index, baseline, baseline + top, baseline + bottom, font.ascent, font.descent, keyword, current });
+            boxes.push({ index, baseline, baseline + top, baseline + bottom, font.ascent, font.descent, keyword, current, !m_ignoresEmptyInlines || (piece.edge && (startEdge(*item.box, m_mode) != LayoutUnit() || endEdge(*item.box, m_mode) != LayoutUnit())) });
             fonts.push(font);
             stack.push(static_cast<u32>(boxes.size() - 1));
             pieceBox[index] = stack.last();
         } else if (item.type == InlineItemType::CloseTag) {
             if (stack.size() > 1)
                 stack.pop();
-        } else if (item.type == InlineItemType::Text && item.shape && item.fonts && item.box->computed().text().lineHeight.isKeyword() && piece.end > piece.start) {
+        } else if (item.type == InlineItemType::ForcedBreak) {
+            const auto within = [&](u32 inner) {
+                while (inner != ~0u && inner != current)
+                    inner = boxes[inner].parent;
+                return inner == current;
+            };
+            bool occupied = false;
+            for (const AtomicState& atomic : atomics)
+                occupied |= within(atomic.parent);
+            for (u32 inner = 0; inner < boxes.size(); ++inner)
+                occupied |= boxes[inner].counts && within(inner);
+            boxes[current].counts |= !occupied;
+        } else if (item.type == InlineItemType::Text || item.type == InlineItemType::Control) {
+            boxes[current].counts |= index < visibleCount;
+        }
+        if (item.type == InlineItemType::Text && item.shape && item.fonts && item.box->computed().text().lineHeight.isKeyword() && piece.end > piece.start) {
             text::Font* primary = item.fonts->primaryFont();
             BoxState& state = boxes[current];
             for (const text::ShapedRun& run : item.shape->runs) {
@@ -937,7 +1192,7 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
             const auto margin = lineEdges(box.margin, m_mode);
             const auto size = blockOuterSize(box);
             LayoutUnit ascent = m_content.vertical ? size / 2 :
-                (box.has(kBoxOutsideMarker) || box.kind != BoxKind::Replaced) && !box.baseline.isIndefinite()
+                !box.baseline.isIndefinite()
                     ? margin.top + box.baseline : size;
             LayoutUnit top = -ascent;
             LayoutUnit bottom = size - ascent;
@@ -961,7 +1216,7 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
     };
     if (line.hasContent) {
         for (const BoxState& box : boxes) {
-            if (box.align != Keyword::Top && box.align != Keyword::Bottom)
+            if (box.counts && box.align != Keyword::Top && box.align != Keyword::Bottom)
                 include(box.top, box.bottom);
         }
         for (const AtomicState& atomic : atomics) {
@@ -969,7 +1224,7 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
                 include(atomic.top, atomic.bottom);
         }
         for (const BoxState& box : boxes) {
-            if (box.align == Keyword::Top || box.align == Keyword::Bottom) {
+            if (box.counts && (box.align == Keyword::Top || box.align == Keyword::Bottom)) {
                 LayoutUnit height = box.bottom - box.top;
                 if (lineBottom - lineTop < height)
                     lineBottom = lineTop + height;
@@ -1063,6 +1318,10 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
         fragment.y = top + baseline + state.baseline - state.ascent - border.top - padding.top;
         fragment.height = state.ascent + state.descent + border.vertical() + padding.vertical();
         fragment.baseline = state.ascent + border.top + padding.top;
+        if (!line.hasContent) {
+            fragment.y = top;
+            fragment.height = fragment.baseline = LayoutUnit();
+        }
         fragment.box = &box;
         fragment.item = open.item;
         fragment.bidiLevel = open.level;
@@ -1082,6 +1341,10 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
             fragment.type = FragmentType::Text;
             fragment.x = piece.x;
             fragment.width = piece.width;
+            if (hyphen && index == lastText && (piece.level & 1)) {
+                fragment.x += LayoutUnit::fromRaw(hyphen->width);
+                fragment.width -= LayoutUnit::fromRaw(hyphen->width);
+            }
             fragment.y = top + baseline + state.baseline - ascent;
             fragment.height = ascent + descent;
             fragment.baseline = ascent;
@@ -1095,6 +1358,16 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
             fragment.visibleStart = extents[index].hidden ? piece.end : extents[index].start;
             fragment.visibleEnd = extents[index].end;
             m_content.fragments.push(fragment);
+            if (hyphen && index == lastText && fragment.visibleEnd == piece.end) {
+                fragment.width = LayoutUnit::fromRaw(hyphen->width);
+                fragment.x = piece.level & 1 ? piece.x : piece.x + piece.width - fragment.width;
+                fragment.end = fragment.visibleEnd = piece.start + 1;
+                fragment.visibleStart = piece.start;
+                fragment.shape = hyphen;
+                fragment.box = nullptr;
+                fragment.expansion = LayoutUnit();
+                m_content.ellipses.push(fragment);
+            }
         } else if (item.type == InlineItemType::Atomic) {
             Box& box = *item.box;
             const auto margin = lineEdges(box.margin, m_mode);
@@ -1131,8 +1404,11 @@ void LineBuilder::finishLine(LineState& line, LineSpace& space, bool firstLine, 
                 box.staticX = axes.blockReverse ? m_block.width - top : top;
                 box.staticY = m_content.sidewaysLeft ? m_block.height - piece.x : piece.x;
             } else {
-                box.staticX = piece.x;
-                box.staticY = top;
+                const bool inlineOrigin = box.computed().flags & style::kStyleBlockified;
+                box.staticX = inlineOrigin ? piece.x : rtlBlock ? m_contentLeft + m_contentWidth : m_contentLeft;
+                box.staticY = top + (line.hasContent ? LayoutUnit() : pendingMargin());
+                if (!inlineOrigin && followsContent(line, index))
+                    box.staticY += lineHeight;
             }
             queueOutOfFlow(box, m_context);
         }
@@ -1183,30 +1459,94 @@ void LineBuilder::recordAtomic(Box& box, const LinePiece& piece)
     m_content.fragments.push(fragment);
 }
 
+LayoutUnit LineBuilder::hyphenWidth(const InlineItem& item)
+{
+    if (m_hyphenItem != &item) {
+        text::ShapeResult* shape = shapeHyphen(item, m_context);
+        m_hyphenWidth = LayoutUnit::fromRaw(shape->width);
+        m_hyphenItem = &item;
+        destroyAt(shape);
+        memory::deallocate(Pool::Layout, shape, sizeof(text::ShapeResult));
+    }
+    return m_hyphenWidth;
+}
+
+void LineBuilder::restart()
+{
+    m_itemIndex = 0;
+    m_offset = 0;
+    m_openStack.clear();
+}
+
+u32 LineBuilder::countLines(LayoutUnit width, u32 limit)
+{
+    m_balancedWidth = width;
+    restart();
+    LineState line { m_storage.pieces, LayoutUnit(), false, false, false, false };
+    u32 lines = 0;
+    while (m_itemIndex < m_content.items.size() && lines <= limit) {
+        LineSpace space { m_contentLeft, m_contentLeft + m_contentWidth, m_contentTop };
+        const u32 item = m_itemIndex, offset = m_offset;
+        breakLine(line, space, !lines);
+        if (m_itemIndex == item && m_offset == offset)
+            return limit + 1;
+        if (line.hasContent)
+            ++lines;
+    }
+    return lines;
+}
+
+void LineBuilder::balanceLines()
+{
+    constexpr u32 kMaximumLines = 6;
+    if (m_block.computed().text().textWrapStyle != Keyword::Balance || m_lineClamp
+        || (m_space.exclusions && !m_space.exclusions->isEmpty()))
+        return;
+    for (const InlineItem& item : m_content.items) {
+        if (item.type == InlineItemType::Floating || item.type == InlineItemType::BlockInInline || item.type == InlineItemType::ForcedBreak)
+            return;
+    }
+    const u32 lines = countLines(LayoutUnit::max(), kMaximumLines);
+    LayoutUnit fits = LayoutUnit::max();
+    if (lines > 1 && lines <= kMaximumLines) {
+        LayoutUnit low = m_contentWidth / static_cast<i32>(lines);
+        fits = m_contentWidth;
+        while (fits - low > LayoutUnit::fromRaw(1)) {
+            const LayoutUnit middle = low + (fits - low) / 2;
+            if (countLines(middle, lines) <= lines)
+                fits = middle;
+            else
+                low = middle;
+        }
+    }
+    m_balancedWidth = fits;
+}
+
 InlineResult LineBuilder::run()
 {
     clearFragments(m_content);
     m_cursor = m_contentTop;
-    m_itemIndex = 0;
-    m_offset = 0;
-    m_openStack.clear();
-    LineState line;
+    balanceLines();
+    restart();
+    LineState line { m_storage.pieces, LayoutUnit(), false, false, false, false };
     bool first = true;
-    u32 lines = 0;
     LayoutUnit clampedBottom = LayoutUnit::indefinite();
     u32 guard = 0;
     while (m_itemIndex < m_content.items.size() && guard++ < 1000000) {
-        LineSpace space = lineSpaceAt(m_cursor, m_root.lineHeight);
+        LineSpace space = lineSpaceAt(m_cursor + pendingMargin(), m_root.lineHeight);
         u32 before = m_itemIndex;
         u32 beforeOffset = m_offset;
         m_committedMark = m_space.exclusions ? m_space.exclusions->mark() : 0;
         m_uncommitted.clear();
+        m_besideEarlierFloats = space.available() < m_contentWidth;
         breakLine(line, space, first);
         if (line.blockInInline) {
             layoutBlockInInline(line);
             first = false;
             continue;
         }
+        if (line.hasContent || line.forcedBreak)
+            settleMargins();
         if (m_itemIndex == before && m_offset == beforeOffset && !line.forcedBreak && line.pieces.size() <= m_lineStartStack.size()) {
             if (space.available() < m_contentWidth && m_space.exclusions) {
                 LayoutUnit next = m_space.exclusions->nextChange(m_space.bfcTop + m_cursor, m_root.lineHeight, m_space.bfcLeft + m_contentLeft, m_space.bfcLeft + m_contentLeft + m_contentWidth);
@@ -1217,7 +1557,8 @@ InlineResult LineBuilder::run()
             }
             break;
         }
-        if (line.hasContent && line.width - trailingHang(line) > space.available() && space.available() < m_contentWidth && m_space.exclusions && !m_space.exclusions->isEmpty()) {
+        const LayoutUnit overflowing = line.hasContent && m_besideEarlierFloats && !endsUnwrapped(line) ? line.width - trailingHang(line) : LayoutUnit();
+        if (overflowing > LayoutUnit() && overflowing > space.available() && m_space.exclusions && !m_space.exclusions->isEmpty()) {
             LayoutUnit next = m_space.exclusions->nextChange(m_space.bfcTop + m_cursor, m_root.lineHeight, m_space.bfcLeft + m_contentLeft, m_space.bfcLeft + m_contentLeft + m_contentWidth);
             if (next != LayoutUnit::max()) {
                 m_itemIndex = before;
@@ -1233,22 +1574,55 @@ InlineResult LineBuilder::run()
                 continue;
             }
         }
-        if (line.hasContent)
-            ++lines;
-        const bool clamped = m_lineClamp && lines == m_lineClamp && clampedBottom.isIndefinite() && m_itemIndex < m_content.items.size();
-        finishLine(line, space, first, clamped);
-        if (clamped)
+        const bool last = m_lineClamp && !m_lineClamp->reached && line.hasContent && --m_lineClamp->remaining == 0;
+        finishLine(line, space, first, last && m_itemIndex < m_content.items.size());
+        if (last) {
+            m_lineClamp->reached = true;
             clampedBottom = m_cursor;
+        }
         m_afterForcedBreak = line.forcedBreak;
         first = false;
     }
     for (u32 pending : m_pendingFloats)
-        positionFloat(*m_content.items[pending].box, m_cursor);
+        positionFloat(*m_content.items[pending].box, m_cursor + pendingMargin());
     m_pendingFloats.clear();
+    if (!m_space.passesMargins)
+        settleMargins();
+    m_result.after = m_strut;
     m_result.height = (clampedBottom.isIndefinite() ? m_cursor : clampedBottom) - m_contentTop;
     return m_result;
 }
 
+}
+
+static void shiftRelativeInlines(BlockBox& block, const BlockSpace& space, LayoutUnit contentWidth)
+{
+    auto& content = *block.inlineContent;
+    if (!content.relative)
+        return;
+    LayoutUnit x, y;
+    const auto shift = [&](FragmentItem& fragment, const Box* box) {
+        if (box && inlineRelativeOffset(*box, block, contentWidth, space.containingHeight, x, y)) {
+            fragment.x += x;
+            fragment.y += y;
+        }
+    };
+    for (auto& fragment : content.fragments)
+        shift(fragment, fragment.box);
+    for (auto& ellipsis : content.ellipses) {
+        if (ellipsis.end > ellipsis.start)
+            shift(ellipsis, content.items[ellipsis.item].box);
+    }
+    for (auto& item : content.items) {
+        if (item.type != InlineItemType::Atomic && item.type != InlineItemType::Floating && item.type != InlineItemType::OutOfFlow && item.type != InlineItemType::BlockInInline)
+            continue;
+        if (!inlineRelativeOffset(*item.box, block, contentWidth, space.containingHeight, x, y))
+            continue;
+        item.box->x += x;
+        item.box->y += y;
+        item.box->staticX += x;
+        item.box->staticY += y;
+    }
 }
 
 InlineResult layoutInlineContent(BlockBox& block, LayoutContext& context, const BlockSpace& space, LayoutUnit contentLeft, LayoutUnit contentTop, LayoutUnit contentWidth)
@@ -1260,7 +1634,9 @@ InlineResult layoutInlineContent(BlockBox& block, LayoutContext& context, const 
     content.sidewaysLeft = block.computed().text().writingMode == Keyword::SidewaysLr;
     if (!axes.vertical) {
         LineBuilder builder(block, context, space, contentLeft, contentTop, contentWidth);
-        return builder.run();
+        const InlineResult result = builder.run();
+        shiftRelativeInlines(block, space, contentWidth);
+        return result;
     }
     const bool reverseInline = content.sidewaysLeft;
     const LayoutUnit inlineStart = reverseInline ? block.border.bottom + block.padding.bottom : contentTop;
@@ -1281,10 +1657,20 @@ InlineResult layoutInlineContent(BlockBox& block, LayoutContext& context, const 
     }
     for (auto& ellipsis : content.ellipses)
         orient(ellipsis);
+    shiftRelativeInlines(block, space, contentWidth);
     return result;
 }
 
-IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
+namespace {
+
+bool sameEdges(const BoxStrut& first, const BoxStrut& second)
+{
+    return first.top == second.top && first.right == second.right && first.bottom == second.bottom && first.left == second.left;
+}
+
+}
+
+IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context, bool& changedEdges)
 {
     collectInlineItems(block, context);
     InlineContent& content = *block.inlineContent;
@@ -1292,7 +1678,14 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
     const bool vertical = WritingAxes(block.computed()).vertical;
     bool eachLine;
     bool hanging;
-    LayoutUnit indent = textIndent(block.computed(), LayoutUnit(), eachLine, hanging);
+    const auto hasLine = [&] {
+        for (const InlineItem& item : content.items) {
+            if (item.type != InlineItemType::Floating && item.type != InlineItemType::OutOfFlow && item.type != InlineItemType::BlockInInline && !(item.flags & kItemOutsideMarker))
+                return true;
+        }
+        return false;
+    };
+    LayoutUnit indent = startsContainer(block) && hasLine() ? textIndent(block.computed(), LayoutUnit(), eachLine, hanging) : LayoutUnit();
     IntrinsicSizes result {};
     LayoutUnit line = indent;
     LayoutUnit run = indent;
@@ -1300,17 +1693,23 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
     bool atLineStart = true;
     auto finishLine = [&]() {
         result.maximum = maxUnit(result.maximum, line - trailingSpaces);
-        result.minimum = maxUnit(result.minimum, run - trailingSpaces);
+        result.minimum = maxUnit(result.minimum, run);
         line = LayoutUnit();
         run = LayoutUnit();
         trailingSpaces = LayoutUnit();
         atLineStart = true;
     };
+    const auto resolveEdges = [&](Box& box, bool withPadding) {
+        const BoxStrut margin = box.margin, border = box.border, padding = box.padding;
+        if (withPadding)
+            resolveBorderAndPadding(box, LayoutUnit());
+        resolveMargins(box, LayoutUnit());
+        changedEdges |= !sameEdges(margin, box.margin) || !sameEdges(border, box.border) || !sameEdges(padding, box.padding);
+    };
     for (InlineItem& item : content.items) {
         switch (item.type) {
         case InlineItemType::OpenTag:
-            resolveBorderAndPadding(*item.box, LayoutUnit());
-            resolveMargins(*item.box, LayoutUnit());
+            resolveEdges(*item.box, true);
             line += startEdge(*item.box, mode);
             run += startEdge(*item.box, mode);
             break;
@@ -1322,7 +1721,7 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
         case InlineItemType::BlockInInline:
             if (item.type == InlineItemType::BlockInInline) {
                 IntrinsicSizes child = intrinsicSizes(*item.box, context);
-                resolveMargins(*item.box, LayoutUnit());
+                resolveEdges(*item.box, false);
                 if (vertical) {
                     layoutAtomicInline(*item.box, context, context.viewportWidth(), LayoutUnit::indefinite());
                     child.minimum = child.maximum = item.box->height;
@@ -1338,7 +1737,7 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
             if (item.flags & kItemOutsideMarker)
                 break;
             IntrinsicSizes child = intrinsicSizes(*item.box, context);
-            resolveMargins(*item.box, LayoutUnit());
+            resolveEdges(*item.box, false);
             if (vertical) {
                 layoutAtomicInline(*item.box, context, context.viewportWidth(), LayoutUnit::indefinite());
                 child.minimum = child.maximum = item.box->height;
@@ -1347,8 +1746,10 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
             line += child.maximum + margins;
             bool before = item.type == InlineItemType::Floating || content.breaks[item.start] == text::kLineBreakAllowed;
             if (before) {
-                result.minimum = maxUnit(result.minimum, run - trailingSpaces);
+                result.minimum = maxUnit(result.minimum, run);
                 run = LayoutUnit();
+            } else {
+                run += trailingSpaces;
             }
             run += child.minimum + margins;
             trailingSpaces = LayoutUnit();
@@ -1360,10 +1761,18 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
             break;
         }
         case InlineItemType::Text: {
+            if (item.flags & kItemTabs)
+                placeTabs(item, item.start, line);
             bool noWrap = item.flags & kItemNoWrap;
             bool anywhere = !noWrap && item.box->computed().text().overflowWrap == Keyword::Anywhere;
             for (u32 position = item.start; position < item.end; ++position) {
-                LayoutUnit width = itemWidth(item, position, position + 1);
+                const u32 first = position;
+                if (!anywhere && !isSpaceUnit(content.text[position])) {
+                    while (position + 1 < item.end && !isSpaceUnit(content.text[position + 1])
+                        && (noWrap || content.breaks[position + 1] != text::kLineBreakAllowed))
+                        ++position;
+                }
+                LayoutUnit width = itemWidth(item, first, position + 1);
                 bool space = spaceHangs(content, item, position);
                 bool collapsible = isCollapsibleSpaceAt(content, item, position);
                 if (collapsible && atLineStart)
@@ -1381,6 +1790,11 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
                 if (!opportunity && anywhere && next < item.end && !text::isTrailSurrogate(content.text[next]))
                     opportunity = text::nextGraphemeBoundary(content.text.data() + item.start, item.end - item.start, position - item.start) == next - item.start;
                 if (opportunity) {
+                    if (breaksAtSoftHyphen(content, item, next)) {
+                        text::ShapeResult* hyphen = shapeHyphen(item, context);
+                        content.extraShapes.push(hyphen);
+                        run += LayoutUnit::fromRaw(hyphen->width);
+                    }
                     result.minimum = maxUnit(result.minimum, run);
                     run = LayoutUnit();
                     trailingSpaces = LayoutUnit();
@@ -1388,6 +1802,13 @@ IntrinsicSizes inlineIntrinsicSizes(BlockBox& block, LayoutContext& context)
             }
             break;
         }
+        case InlineItemType::Control:
+            if (isBreakOpportunity(content, item)) {
+                result.minimum = maxUnit(result.minimum, run);
+                run = LayoutUnit();
+                trailingSpaces = LayoutUnit();
+            }
+            break;
         default:
             break;
         }

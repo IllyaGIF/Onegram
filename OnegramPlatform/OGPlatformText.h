@@ -13,6 +13,7 @@
 
 @interface UITextView (OGTextInputCompatibility)
 @property (nonatomic, readonly) UITextRange *selectedTextRange;
+@property (nonatomic, readonly) UITextRange *markedTextRange;
 - (CGRect)caretRectForPosition:(UITextPosition *)position;
 @end
 #endif
@@ -120,6 +121,9 @@ FOUNDATION_EXPORT BOOL OGPlatformLanguageIsRightToLeft(NSString *languageCode);
 FOUNDATION_EXPORT CGSize OGPlatformTextSize(NSString *text, UIFont *font, CGSize constrainedSize, UILineBreakMode lineBreakMode);
 FOUNDATION_EXPORT CGSize OGPlatformSingleLineTextSize(NSString *text, UIFont *font);
 FOUNDATION_EXPORT void OGPlatformDrawSingleLineText(NSString *text, UIFont *font, CGPoint point);
+typedef bool (*OGPlatformTextSizeReplacement)(NSString *text, UIFont *font, CGSize constrainedSize, NSInteger lineBreakMode, bool singleLine, CGSize *size);
+typedef bool (*OGPlatformTextDrawReplacement)(NSString *text, UIFont *font, CGPoint point);
+FOUNDATION_EXPORT void OGPlatformTextSetReplacement(OGPlatformTextSizeReplacement sizeReplacement, OGPlatformTextDrawReplacement drawReplacement);
 FOUNDATION_EXPORT CGFloat OGPlatformFontLineHeight(UIFont *font);
 FOUNDATION_EXPORT CGFloat OGPlatformFontCapHeight(UIFont *font);
 

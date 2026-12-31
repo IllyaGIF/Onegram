@@ -1,5 +1,6 @@
 #import "../OnegramRuntime/OGStartupDiagnostics.h"
 #import "TGTelegraphDialogListCompanion.h"
+#import "TGIconBadge.h"
 #import "TGStoryScheduler.h"
 #import "TGDialogListRequestBuilder.h"
 #import "TGCommon.h"
@@ -57,6 +58,8 @@
 #import "../submodules/LegacyComponents/LegacyComponents/TGMenuSheetController.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGLocationLiveSessionItemView.h"
 #import "TGLiveLocationTitlePanel.h"
+#import "TGSessionReviewTitlePanel.h"
+#import "TGSessionReviews.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGLocationViewController.h"
 
 #import "TGPresentation.h"
@@ -130,6 +133,8 @@ static NSComparisonResult OGCompatDialogOrderPinnedFirst(id<TGDialogListItem> ob
     NSMutableSet *_pagedConversationIds;
     SMetaDisposable *_liveLocationDisposable;
     TGLiveLocationTitlePanel *_liveLocationPanel;
+    TGSessionReviewTitlePanel *_sessionReviewPanel;
+    NSArray *_liveLocations;
     
     SMetaDisposable *_adItemDisposable;
     bool _loadedAd;
@@ -199,6 +204,7 @@ static NSComparisonResult OGCompatDialogOrderPinnedFirst(id<TGDialogListItem> ob
     [_actionHandle reset];
     [ActionStageInstance() removeWatcher:self];
     [_liveLocationDisposable dispose];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_stateDisposable dispose];
     [_adItemDisposable dispose];
     
@@ -245,9 +251,56 @@ static NSComparisonResult OGCompatDialogOrderPinnedFirst(id<TGDialogListItem> ob
             [strongSelf setLiveLocations:next];
     }]];
     
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:TGSessionReviewsUpdatedNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sessionReviewsUpdated:) name:TGSessionReviewsUpdatedNotification object:nil];
+    TGDispatchOnMainThread(^
+    {
+        [weakSelf updateTitlePanel];
+    });
+}
+
+- (void)sessionReviewsUpdated:(NSNotification *)__unused notification
+{
+    [self updateTitlePanel];
 }
 
 - (void)setLiveLocations:(NSArray *)liveLocations
+{
+    _liveLocations = liveLocations;
+    [self updateTitlePanel];
+}
+
+- (void)updateTitlePanel
+{
+    NSArray *reviews = [TGSessionReviews pendingReviews];
+    if (reviews.count != 0 && !self.dialogListController.externallyPresented)
+        [self presentSessionReviewPanel:reviews];
+    else
+        [self presentLiveLocationPanel:_liveLocations];
+}
+
+- (void)presentSessionReviewPanel:(NSArray *)reviews
+{
+    if (_sessionReviewPanel == nil)
+        _sessionReviewPanel = [[TGSessionReviewTitlePanel alloc] initWithFrame:CGRectZero];
+    TGSessionReview *review = reviews[0];
+    _sessionReviewPanel.confirmed = ^
+    {
+        [TGSessionReviews confirmReview:review];
+    };
+    _sessionReviewPanel.rejected = ^
+    {
+        [TGSessionReviews rejectReview:review];
+    };
+    CGSize screenSize = TGScreenSize();
+    CGFloat width = MIN(screenSize.width, screenSize.height);
+    if ([self.dialogListController isViewLoaded])
+        width = MIN(width, self.dialogListController.view.frame.size.width);
+    [_sessionReviewPanel setTitle:[TGSessionReviews titleForReviews:reviews] text:[TGSessionReviews textForReview:review] width:width];
+    [self.dialogListController setCurrentTitlePanel:_sessionReviewPanel];
+}
+
+- (void)presentLiveLocationPanel:(NSArray *)liveLocations
 {
     __weak TGTelegraphDialogListCompanion *weakSelf = self;
     if (liveLocations.count > 0)
@@ -2815,7 +2868,7 @@ static NSComparisonResult OGCompatDialogOrderPinnedFirst(id<TGDialogListItem> ob
                 TGDispatchOnMainThread(^
                 {
                     if (![arguments[@"previous"] boolValue])
-                        [[UIApplication sharedApplication] setApplicationIconBadgeNumber:unreadCount];
+                        [TGIconBadge updateWithUnreadChatsCount:unreadCount];
                     if (unreadCount == 0)
                     {
                         OGPlatformCancelAllLocalNotifications([UIApplication sharedApplication]);

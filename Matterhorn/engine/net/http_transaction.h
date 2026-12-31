@@ -4,9 +4,12 @@
 #include "net/connect_race.h"
 #include "net/connection_pool.h"
 #include "net/event_loop.h"
+#include "net/fetch_metadata.h"
 #include "net/http1_parser.h"
 #include "net/http2_session.h"
 #include "net/http_headers.h"
+#include "net/authentication.h"
+#include "net/preflight_cache.h"
 #include "net/resolver.h"
 #include "net/tls.h"
 #include "net/url.h"
@@ -47,6 +50,37 @@ class HstsStore;
 class HttpCache;
 class NetworkThread;
 
+struct LoadOptions;
+class ResourceLoader;
+struct NetworkContext;
+
+class DetachedLoads {
+public:
+    DetachedLoads() = default;
+    ~DetachedLoads();
+
+    DetachedLoads(const DetachedLoads&) = delete;
+    DetachedLoads& operator=(const DetachedLoads&) = delete;
+
+    void refresh(NetworkContext& context, const Url& url, const LoadOptions& options);
+    void adopt(NetworkContext& context, ResourceLoader* loader);
+
+private:
+    struct Entry;
+
+    static constexpr u32 kMaximumRefreshes = 8;
+
+    Entry* m_first { nullptr };
+};
+
+class RequestFilter {
+public:
+    virtual bool allowsRequest(const Url& url, const Url& site, RequestDestination destination) = 0;
+
+protected:
+    ~RequestFilter() = default;
+};
+
 struct NetworkContext {
     EventLoop& loop;
     Resolver& resolver;
@@ -60,11 +94,16 @@ struct NetworkContext {
     BlobUrlStore blobUrls {};
     NetworkThread* transport { nullptr };
     HttpCache* bytecodeCache { nullptr };
+    RequestFilter* filter { nullptr };
+    PreflightCache preflights {};
+    AuthenticationCache authentication {};
+    DetachedLoads detached {};
 };
 
 class HttpClientDelegate : public HttpResponseSink {
 public:
     virtual void onTransactionComplete(NetError error) = 0;
+    virtual void onBodySent(usize) { }
 
 protected:
     ~HttpClientDelegate() = default;
@@ -78,6 +117,7 @@ enum class HttpMethod : u8 {
     Delete,
     Patch,
     Options,
+    Other,
 };
 
 StringView methodName(HttpMethod method);
@@ -92,11 +132,15 @@ enum class HttpProtocol : u8 {
 
 struct HttpRequestOptions {
     const HeaderList* headers { nullptr };
+    StringView methodName;
     StringView accept;
+    StringView userAgent;
     const u8* body { nullptr };
     usize bodyLength { 0 };
     bool hasBody { false };
     bool allowBrotli { true };
+    u8 urgency { kDefaultUrgency };
+    bool connectOnly { false };
     Delivery delivery { Delivery::BetweenScripts };
     u32 traceRequest { 0 };
 };
@@ -142,10 +186,12 @@ private:
     void onConnectionSlotAvailable() override;
     void onConnectWon(platform::TcpSocket& socket) override;
     void onConnectFailed(bool timedOut) override;
+    void reportBodySent(usize total);
     void onStreamResponseStart(u16 status) override;
     void onStreamHeader(StringView name, StringView value) override;
     void onStreamHeadersComplete() override;
     void onStreamData(const u8* data, usize length) override;
+    void onStreamBodySent(usize length) override;
     void onStreamClosed(StreamEnd end) override;
 
     static void resolved(void* context, ResolveResult& result);
@@ -166,6 +212,7 @@ private:
     void continueReceiving();
     bool retry();
     void scheduleAcquire();
+    bool overridesHeader(StringView name) const;
     void buildHttp1Request();
     void armTimer(u32 milliseconds);
     void touch();
@@ -190,6 +237,7 @@ private:
     usize m_bodyLength { 0 };
     usize m_bodySent { 0 };
     StringView m_accept;
+    StringView m_userAgent;
     Vector<char, Pool::Network> m_host;
     Vector<char, Pool::Network> m_key;
     Vector<char, Pool::Network> m_authority;
@@ -205,14 +253,16 @@ private:
     StringView m_tlsCipherSuite;
     u16 m_port { 0 };
     u8 m_retries { 0 };
-    HttpMethod m_method { HttpMethod::Get };
+    Vector<char, Pool::Network> m_method;
     HttpProtocol m_protocol { HttpProtocol::None };
     u32 m_traceRequest { 0 };
     u32 m_traceNavigation { 0 };
     bool m_secure { false };
     bool m_head { false };
     bool m_hasBody { false };
+    bool m_connectOnly { false };
     bool m_allowBrotli { true };
+    u8 m_urgency { kDefaultUrgency };
     bool m_reused { false };
     bool m_receivedAny { false };
     bool m_reusableOnComplete { false };

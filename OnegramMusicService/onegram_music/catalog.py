@@ -330,23 +330,27 @@ class Catalog:
         return self._references.submit(self.reference.search, query)
 
     def search(self, query, limit):
-        releases, tracks = self.store.search(query, limit)
+        releases = self.store.search_releases(query, limit)
         pending = [future for future in (self._submit(self._resolvers, ("info", release.info_hash), self._resolver_for(release))
                                          for release in releases[:SEARCH_RESOLVE_LIMIT] if release.state == STATE_PENDING)
                    if future is not None]
         if pending:
             done, _ = concurrent.futures.wait(pending, timeout=SEARCH_RESOLVE_WAIT)
             if any(future.result() for future in done):
-                releases, tracks = self.store.search(query, limit)
+                releases = self.store.search_releases(query, limit)
         with self._guard:
             resolving = any(release.state == STATE_PENDING and ("info", release.info_hash) in self._background
                             for release in releases[:SEARCH_RESOLVE_LIMIT])
         for release in releases[:WARM_RELEASES]:
             self._submit(self._warmers, ("warm", release.topic_id), self._warmer(lambda release=release: self.cover(release.topic_id, WARM_SIDE)))
+        return releases, resolving
+
+    def search_tracks(self, query, limit):
+        tracks = self.store.search_tracks(query, limit)
         for track in tracks[:WARM_TRACKS]:
             self._submit(self._warmers, ("warm", track.release.topic_id, track.file_index),
                          self._warmer(lambda track=track: self.track_cover(track.release.topic_id, track.file_index, WARM_SIDE)))
-        return releases, tracks, resolving
+        return tracks
 
     def _resolver_for(self, release):
         def work():

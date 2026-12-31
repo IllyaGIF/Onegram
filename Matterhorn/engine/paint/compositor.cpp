@@ -69,11 +69,6 @@ Rect mapped(const PlaneTransform& transform, const Rect& rect)
     return { bounds.x, bounds.y, bounds.width, bounds.height };
 }
 
-Rect outset(const Rect& rect, float x, float y)
-{
-    return { rect.x - x, rect.y - y, rect.width + 2 * x, rect.height + 2 * y };
-}
-
 bool keepsAxes(const PlaneTransform& transform)
 {
     return transform.affine() && transform.b == 0 && transform.c == 0 && transform.a > 0 && transform.d > 0;
@@ -86,9 +81,13 @@ bool contains(const Rect& outer, const Rect& inner)
         && outer.right() >= inner.right() - tolerance && outer.bottom() >= inner.bottom() - tolerance;
 }
 
-float scaleOf(const PlaneTransform& transform)
+template <class Entries> bool holds(const Entries& entries, const image::LiveSurface* surface)
 {
-    return transform.affine() ? fmaxf(hypotf(transform.a, transform.b), hypotf(transform.c, transform.d)) : 1;
+    for (const auto& entry : entries) {
+        if (&*entry == surface)
+            return true;
+    }
+    return false;
 }
 
 struct SpaceState {
@@ -98,16 +97,20 @@ struct SpaceState {
     bool clipped { false };
     bool blocked { false };
     u32 clips { 0 };
+    float spread { 0 };
 
-    Rect visible(const Rect& rect) const
+    Rect clippedBounds(const Rect& rect) const
     {
         const Rect bounds = mapped(current, rect);
         return clipped ? intersection(bounds, clip) : bounds;
     }
 
+    Rect spreadBounds(const Rect& bounds) const { return bounds.isEmpty() || !spread ? bounds : outset(bounds, spread, spread); }
+    Rect visible(const Rect& rect) const { return spreadBounds(clippedBounds(rect)); }
+
     void addClip(const Rect& rect)
     {
-        clip = visible(rect);
+        clip = clippedBounds(rect);
         clipped = true;
         ++clips;
         blocked |= !current.affine() || clips > kMaximumClips;
@@ -140,6 +143,15 @@ struct SpaceState {
         case Op::BeginDepthGroup:
             blocked = true;
             return true;
+        case Op::BeginFilter: {
+            FilterCommand filter;
+            memcpy(&filter, payload, sizeof(filter));
+            const float reach = filter.reach * scaleOf(current);
+            clip = outset(clip, reach, reach);
+            spread += reach;
+            blocked = true;
+            return true;
+        }
         default:
             return false;
         }
@@ -149,7 +161,7 @@ struct SpaceState {
 bool leavesState(Op op)
 {
     return op == Op::PopClip || op == Op::PopTransform || op == Op::EndTransformSpace || op == Op::EndFixed
-        || op == Op::EndLayer || op == Op::EndDepthGroup;
+        || op == Op::EndLayer || op == Op::EndFilter || op == Op::EndDepthGroup;
 }
 
 template <class Visit> void eachPosition(const SurfaceAnimation& animation, const PlaneTransform& motion, Visit visit)
@@ -164,6 +176,35 @@ template <class Visit> void eachPosition(const SurfaceAnimation& animation, cons
     }
 }
 
+bool followsBottom(const u8* payload)
+{
+    FixedCommand command;
+    memcpy(&command, payload, sizeof(command));
+    return command.followsBottom;
+}
+
+class AnchorScan {
+public:
+    explicit AnchorScan(const DisplayList& list)
+        : m_separate(list.hasFixedForeground())
+    {
+    }
+
+    bool begins(Op op, const u8* payload)
+    {
+        if (op != Op::BeginFixed)
+            return false;
+        m_open = !m_separate || followsBottom(payload);
+        return m_open;
+    }
+
+    bool ends(Op op) const { return op == Op::EndFixed && m_open; }
+
+private:
+    const bool m_separate;
+    bool m_open { false };
+};
+
 PlaneTransform fixedOrigin(const DisplayList& list, float scrollX, float scrollY)
 {
     return list.hasFixedForeground() ? PlaneTransform {} : PlaneTransform::translation(scrollX, scrollY);
@@ -175,6 +216,7 @@ PlanePoint ScrollBinding::shift(float x, float y) const
 {
     switch (kind) {
     case ScrollBindingKind::None:
+    case ScrollBindingKind::Bottom:
         break;
     case ScrollBindingKind::Scroller:
         return { scrollX - x, scrollY - y };
@@ -264,6 +306,12 @@ struct Compositor::Builder {
         bool everything;
     };
 
+    struct Mark {
+        Rect bounds;
+        u32 solidColor;
+        bool everywhere;
+    };
+
     struct Frame {
         i32 layer { -1 };
         bool fixed { false };
@@ -284,6 +332,12 @@ struct Compositor::Builder {
         Vector<u32, Pool::Raster> open;
         Vector<u32, Pool::Raster> sliceOpen;
         Vector<Item, Pool::Raster> items;
+        Vector<Mark, Pool::Raster> marks;
+        Mark trace {};
+        PlaneTransform placement;
+        Rect port {};
+        bool ported { false };
+        bool moves { false };
     };
 
     Compositor& owner;
@@ -297,6 +351,7 @@ struct Compositor::Builder {
     Vector<Occupancy, Pool::Raster> occupancy;
     SpaceState state;
     usize coverStart { 0 };
+    bool documentMarked { false };
 
     Builder(Compositor& compositor, Scene& target, const SceneView& sceneView)
         : owner(compositor)
@@ -448,7 +503,7 @@ struct Compositor::Builder {
         frame.sliceOpen.append(frame.open.data(), frame.open.size());
     }
 
-    i32 addClips(const Frame& frame, u32 serial, PlaneTransform& space, Rect& clip, bool& clipped)
+    i32 addClips(const Frame& frame, u32 serial, PlaneTransform& space, Rect& clip, bool& clipped, const Rect* own = nullptr)
     {
         i32 parent = frame.layer;
         u32 role = kFirstClipRole;
@@ -500,6 +555,8 @@ struct Compositor::Builder {
                 command.op == Op::PushClip ? sizeof(ClipCommand) : sizeof(RoundedClipCommand));
             addClip(command.transform, rounded.rect, rounded.radii);
         }
+        if (own)
+            addClip(state.current, *own, {});
         return parent;
     }
 
@@ -541,9 +598,11 @@ struct Compositor::Builder {
         return true;
     }
 
-    bool drawsOpaquely(const Frame& frame) const
+    bool drawsOpaquely(const Frame& frame) const { return frame.solid && keepsOpacity(frame); }
+
+    bool keepsOpacity(const Frame& frame) const
     {
-        if (!frame.solid || state.blocked)
+        if (state.blocked)
             return false;
         for (const u32 index : frame.open) {
             const OpenCommand& command = commands[index];
@@ -573,6 +632,60 @@ struct Compositor::Builder {
             coverStart = offset;
     }
 
+    void mark(const Mark& trace)
+    {
+        if (!owner.m_drawnSurfaces.isEmpty())
+            frames.last().marks.push(trace);
+    }
+
+    void markDraw(Op op, const u8* payload, const Rect& bounds)
+    {
+        u32 solidColor = 0;
+        if (op == Op::FillRect) {
+            FillRectCommand fill;
+            memcpy(&fill, payload, sizeof(fill));
+            const Frame& frame = frames.last();
+            if ((fill.color & 0xff) == 0xff && keepsAxes(state.current) && clipsPlainly(frame) && keepsOpacity(frame))
+                solidColor = fill.color;
+        }
+        mark({ bounds, solidColor, false });
+    }
+
+    u32 backdropUnder(Rect area) const
+    {
+        bool everywhere = false;
+        u32 color = 0;
+        for (usize depth = frames.size(); depth > 0; --depth) {
+            const Frame& frame = frames[depth - 1];
+            for (usize index = frame.marks.size(); index > 0; --index) {
+                const Mark& below = frame.marks[index - 1];
+                if (everywhere || below.everywhere)
+                    return 0;
+                if (intersection(below.bounds, area).isEmpty())
+                    continue;
+                if (!below.solidColor || (color && color != below.solidColor))
+                    return 0;
+                color = below.solidColor;
+                if (contains(below.bounds, area))
+                    return color;
+            }
+            if (depth == 1)
+                break;
+            if (frame.moves) {
+                everywhere = !frame.ported;
+                area = frame.port;
+            } else if (!everywhere) {
+                area = mapped(frame.placement, area);
+                if (frame.ported)
+                    area = intersection(area, frame.port);
+            }
+        }
+        const bool coversDocument = frames[0].fixed && documentMarked;
+        if (coversDocument || (view.canvasColor & 0xff) != 0xff || (color && color != view.canvasColor))
+            return 0;
+        return view.canvasColor;
+    }
+
     void enterSurface(const Surface& surface, Track& track, usize offset, usize contentStart)
     {
         flush(offset);
@@ -596,7 +709,9 @@ struct Compositor::Builder {
         if (command.flags & kSurfaceScrolls) {
             layer.binding = { ScrollBindingKind::Scroller, command.identity(), command.scrollX, command.scrollY, {}, {}, 0, 0, 0 };
         } else if (fixed) {
-            layer.binding = { ScrollBindingKind::Fixed, 0, command.scrollX, command.scrollY, {}, {}, 0, 0, 0 };
+            const bool separate = scene.list->hasFixedForeground();
+            layer.binding = { separate ? ScrollBindingKind::Bottom : ScrollBindingKind::Fixed, 0, command.scrollX, command.scrollY, {}, {}, 0, 0, 0,
+                surface.followsBottom, scene.list->revealedHeight() };
             if (parent.scroller) {
                 layer.binding.container = parent.scroller->identity();
                 layer.binding.containerX = parent.scroller->scrollX;
@@ -627,14 +742,20 @@ struct Compositor::Builder {
         track.reach = united(track.reach, reach);
         parent.items.push({ -1, track.reach, fixed });
         parent.overlayId = track.serial << kRoleBits | kOverlayRole;
+        const bool scrolls = layer.binding.kind == ScrollBindingKind::Scroller;
 
         Frame frame;
+        frame.trace = { scrolls ? state.clip : track.reach, 0, fixed || (scrolls && !state.clipped) };
+        frame.placement = relative;
+        frame.port = state.clip;
+        frame.ported = state.clipped && !fixed;
+        frame.moves = surface.animated || layer.binding.kind != ScrollBindingKind::None;
         frame.layer = static_cast<i32>(scene.layers.size());
         frame.fixed = parent.fixed;
         frame.contentId = track.serial << kRoleBits | kContentRole;
         frame.total = parent.total * relative;
         frame.scroller = (command.flags & kSurfaceScrolls) ? &command : parent.scroller;
-        const float scale = scaleOf(frame.total);
+        const float scale = frame.total.affine() ? scaleOf(frame.total) : 1;
         track.resolution = fmaxf(track.resolution, scale <= 1.05f ? 1 : fminf(kMaximumResolution, ceilf(scale * 2) / 2));
         frame.resolution = track.resolution;
         sweep(surface, parent, relative, frame);
@@ -655,11 +776,48 @@ struct Compositor::Builder {
         frames.push(move(frame));
     }
 
+    bool showLive(const u8* payload, const Rect& bounds, usize offset)
+    {
+        DrawImageCommand command;
+        memcpy(&command, payload, sizeof(command));
+        image::LiveSurface* const surface = list.image(command.image)->liveSurface();
+        Frame& frame = frames.last();
+        if (!surface || holds(owner.m_repeatedSurfaces, surface) || !keepsOpacity(frame) || !state.current.affine() || !isFinite(state.current)
+            || !isFinite(command.destination) || !isFinite(command.clip))
+            return false;
+        owner.m_requestedSurfaces.push(Ref<image::LiveSurface>::retain(surface));
+        if (!surface->place())
+            return false;
+        if (!surface->serial)
+            surface->serial = ++owner.m_nextSerial;
+        flush(offset);
+        PlaneTransform space, inverse;
+        Rect clip {};
+        bool clipped = false;
+        SceneLayer layer;
+        layer.parent = addClips(frame, surface->serial, space, clip, clipped, contains(command.clip, command.destination) ? nullptr : &command.clip);
+        layer.id = surface->serial << kRoleBits;
+        layer.kind = SceneLayerKind::Live;
+        layer.fixed = frame.fixed;
+        layer.live = surface;
+        layer.backdrop = surface->isOpaque() ? 0 : backdropUnder(bounds);
+        PlaneTransform placement = PlaneTransform::translation(command.destination.x, command.destination.y);
+        placement.a = command.destination.width / static_cast<float>(surface->width());
+        placement.d = command.destination.height / static_cast<float>(surface->height());
+        layer.transform = (space.inverse(inverse) ? inverse : PlaneTransform {}) * state.current * placement;
+        scene.layers.push(layer);
+        frame.items.push({ -1, bounds, false });
+        frame.overlayId = surface->serial << kRoleBits | kOverlayRole;
+        return true;
+    }
+
     void leaveSurface(usize offset, usize next)
     {
         flush(offset);
+        const Mark trace = frames.last().trace;
         frames.pop();
         state = states.takeLast();
+        mark(trace);
         beginSlice(next);
     }
 
@@ -668,6 +826,7 @@ struct Compositor::Builder {
         const PlaneTransform viewport = fixedOrigin(list, scene.scrollX, scene.scrollY);
         addRootFrame(kDocumentPlane, 0);
         usize surfaceIndex = 0;
+        AnchorScan anchors(list);
         for (usize offset = 0; offset < list.size();) {
             CommandHeader header;
             memcpy(&header, list.data() + offset, sizeof(header));
@@ -675,19 +834,24 @@ struct Compositor::Builder {
             const usize next = offset + header.size;
             if (offset == list.fixedStart() && list.hasFixedForeground()) {
                 flush(offset);
+                documentMarked = !frames[0].marks.isEmpty();
                 frames.clear();
                 addRootFrame(kFixedPlane, offset);
             }
             Frame& frame = frames.last();
-            const bool anchor = header.op == Op::BeginFixed && !list.hasFixedForeground();
+            const bool anchor = anchors.begins(header.op, payload);
             if (drawsContent(header.op)) {
                 const Rect bounds = state.visible(drawBounds(header.op, payload));
-                if (!bounds.isEmpty()) {
+                if (header.op == Op::DrawImage && !bounds.isEmpty() && showLive(payload, bounds, offset)) {
+                    beginSlice(next);
+                } else if (!bounds.isEmpty()) {
                     frame.draws = true;
                     frame.sliceBounds = united(frame.sliceBounds, bounds);
                     if (frame.sliceDraws.isEmpty() || !contains(frame.sliceDraws.last(), bounds))
                         frame.sliceDraws.push(bounds);
                 }
+                if (!bounds.isEmpty())
+                    markDraw(header.op, payload, bounds);
                 if (header.op == Op::FillRect) {
                     FillRectCommand fill;
                     memcpy(&fill, payload, sizeof(fill));
@@ -705,7 +869,7 @@ struct Compositor::Builder {
                     frame.open.push(static_cast<u32>(commands.size()));
                     commands.push({ offset, header.size, 0, header.op, {} });
                 }
-            } else if (header.op == Op::EndSurface || (header.op == Op::EndFixed && !list.hasFixedForeground())) {
+            } else if (header.op == Op::EndSurface || anchors.ends(header.op)) {
                 if (frame.open.isEmpty()) {
                     leaveSurface(offset, next);
                 } else {
@@ -740,6 +904,9 @@ void Compositor::reset()
 {
     m_tracks.clear();
     m_surfaces.clear();
+    for (const auto& surface : m_liveSurfaces)
+        surface->withdraw();
+    m_liveSurfaces.clear();
     m_nextExpiry = 0;
     m_nextSweep = 0;
 }
@@ -757,15 +924,23 @@ void Compositor::reduceMemory(u64 now)
 void Compositor::collect(const DisplayList& list, float scrollX, float scrollY)
 {
     m_surfaces.clear();
+    m_drawnSurfaces.clear();
+    m_repeatedSurfaces.clear();
     const PlaneTransform viewport = fixedOrigin(list, scrollX, scrollY);
     SpaceState state;
     Vector<SpaceState, Pool::Raster> states;
     Vector<i32, Pool::Raster> parents;
+    AnchorScan anchors(list);
     for (usize offset = 0; offset < list.size();) {
         CommandHeader header;
         memcpy(&header, list.data() + offset, sizeof(header));
         const u8* payload = list.data() + offset + sizeof(header);
         offset += header.size;
+        if (header.op == Op::DrawImage) {
+            DrawImageCommand command;
+            memcpy(&command, payload, sizeof(command));
+            countLiveSurface(list.image(command.image));
+        }
         if (drawsContent(header.op)) {
             if (!parents.isEmpty()) {
                 Surface& surface = m_surfaces[static_cast<usize>(parents.last())];
@@ -773,10 +948,11 @@ void Compositor::collect(const DisplayList& list, float scrollX, float scrollY)
                 surface.finite &= isFinite(bounds);
                 surface.bounds = united(surface.bounds, bounds);
             }
-        } else if (header.op == Op::BeginSurface || (header.op == Op::BeginFixed && !list.hasFixedForeground())) {
+        } else if (header.op == Op::BeginSurface || anchors.begins(header.op, payload)) {
             Surface surface {};
             if (header.op == Op::BeginFixed) {
                 memcpy(surface.command.key, payload, sizeof(surface.command.key));
+                surface.followsBottom = followsBottom(payload);
                 surface.command.transform = viewport;
                 surface.command.opacity = 1;
                 surface.command.flags = kSurfaceLocal | kSurfaceFixed;
@@ -819,7 +995,7 @@ void Compositor::collect(const DisplayList& list, float scrollX, float scrollY)
             state.clips = clips;
             if (!surface.command.local())
                 state.base = inverse;
-        } else if (header.op == Op::EndSurface || (header.op == Op::EndFixed && !list.hasFixedForeground())) {
+        } else if (header.op == Op::EndSurface || anchors.ends(header.op)) {
             Surface& surface = m_surfaces[static_cast<usize>(parents.takeLast())];
             state = states.takeLast();
             if ((surface.command.flags & kSurfaceScrollable) && state.clipped) {
@@ -835,6 +1011,7 @@ void Compositor::collect(const DisplayList& list, float scrollX, float scrollY)
                 Rect bounds = mapped(state.base * surface.command.transform, surface.bounds);
                 if (state.clipped)
                     bounds = intersection(bounds, state.clip);
+                bounds = state.spreadBounds(bounds);
                 parent.finite &= surface.finite && isFinite(bounds);
                 parent.bounds = united(parent.bounds, bounds);
             }
@@ -846,6 +1023,34 @@ void Compositor::collect(const DisplayList& list, float scrollX, float scrollY)
                 states.push(saved);
         }
     }
+}
+
+void Compositor::countLiveSurface(image::Image* image)
+{
+    const image::LiveSurface* const surface = image->liveSurface();
+    if (!surface)
+        return;
+    auto& surfaces = holds(m_drawnSurfaces, surface) ? m_repeatedSurfaces : m_drawnSurfaces;
+    surfaces.push(surface);
+}
+
+void Compositor::settleLiveSurfaces()
+{
+    for (const auto& surface : m_liveSurfaces) {
+        if (holds(m_requestedSurfaces, surface.get()))
+            continue;
+        m_withdrawnSurfaces |= surface->isComposited();
+        surface->withdraw();
+    }
+    m_liveSurfaces = move(m_requestedSurfaces);
+    m_requestedSurfaces.clear();
+}
+
+bool Compositor::takeWithdrawnSurfaces()
+{
+    const bool withdrawn = m_withdrawnSurfaces;
+    m_withdrawnSurfaces = false;
+    return withdrawn;
 }
 
 void Compositor::observe(u64 now)
@@ -955,6 +1160,7 @@ Ref<Scene> Compositor::build(const Ref<DisplayList>& list, float scrollX, float 
     scene->list = list;
     scene->scrollX = scrollX;
     scene->scrollY = scrollY;
+    m_requestedSurfaces.clear();
     Builder builder(*this, *scene, view);
     builder.run();
     cost = anchoredCost = 0;
@@ -1043,6 +1249,7 @@ Ref<Scene> Compositor::compose(const Ref<DisplayList>& list, float scrollX, floa
         m_reportPlanes = false;
         if (dearest < 0) {
             reportAnimations();
+            settleLiveSurfaces();
             m_anchorsDetached = !list->hasAttachedSticky();
             for (const Surface& surface : m_surfaces)
                 m_anchorsDetached &= (surface.wanted && !surface.attached) || !surface.anchored();

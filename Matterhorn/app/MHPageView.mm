@@ -1,4 +1,5 @@
 #import "MHPageView.h"
+#import "MHSystemSupport.h"
 
 @implementation MHPageView
 
@@ -49,7 +50,9 @@
 - (void)offerCopyingText:(NSString*)text
 {
     [_offeredText release];
-    _offeredText = [text copy];
+    _offeredText = clipboardAvailable() ? [text copy] : nil;
+    if (!_offeredText)
+        return;
     if (![self isFirstResponder] && ![self becomeFirstResponder])
         return;
     UIMenuController* menu = [UIMenuController sharedMenuController];
@@ -64,8 +67,17 @@
     [super dealloc];
 }
 
+- (UIView*)screenView
+{
+    UIView* view = self;
+    while (view.superview && ![view.superview isKindOfClass:[UIWindow class]])
+        view = view.superview;
+    return view;
+}
+
 - (void)deliverTouches:(NSSet*)touches phase:(MHPageTouchPhase)phase
 {
+    UIView* screen = [self screenView];
     MHPageTouch contacts[32];
     NSUInteger count = 0;
     for (UITouch* touch in touches) {
@@ -81,7 +93,7 @@
         if (!identifier)
             continue;
         _lastTouchPoint = [touch locationInView:self];
-        contacts[count++] = { [identifier unsignedIntValue], [touch locationInView:self], [touch locationInView:nil], touch.timestamp };
+        contacts[count++] = { [identifier unsignedIntValue], [touch locationInView:self], [touch locationInView:screen], touch.timestamp };
         if (phase == MHPageTouchEnd || phase == MHPageTouchCancel)
             [_touchIdentifiers removeObjectForKey:key];
     }

@@ -62,6 +62,7 @@ const CGFloat TGPhotoPaintDefaultColorLocation = 1.0f;
     CGPoint _gestureStartLocation;
     
     CGFloat _location;
+    UIColor *_customColor;
     bool _dragging;
     
     CGFloat _weight;
@@ -126,19 +127,58 @@ const CGFloat TGPhotoPaintDefaultColorLocation = 1.0f;
     return [super pointInside:point withEvent:event];
 }
 
+- (TGPaintSwatch *)swatchWithCustomColor:(UIColor *)color
+{
+    return [self.swatch swatchWithCustomColor:color colorLocation:[self locationClosestToColor:color]];
+}
+
+- (CGFloat)locationClosestToColor:(UIColor *)color
+{
+    const NSInteger steps = 100;
+    CGFloat red = 0.0f, green = 0.0f, blue = 0.0f;
+    [TGPhotoPaintColorPicker _colorComponentsForColor:color red:&red green:&green blue:&blue];
+    
+    CGFloat closestLocation = 0.0f;
+    CGFloat closestDistance = CGFLOAT_MAX;
+    for (NSInteger step = 0; step <= steps; step++)
+    {
+        CGFloat location = (CGFloat)step / steps;
+        CGFloat paletteRed = 0.0f, paletteGreen = 0.0f, paletteBlue = 0.0f;
+        [TGPhotoPaintColorPicker _colorComponentsForColor:[TGPhotoPaintColorPicker colorForLocation:location] red:&paletteRed green:&paletteGreen blue:&paletteBlue];
+        CGFloat distance = (red - paletteRed) * (red - paletteRed) + (green - paletteGreen) * (green - paletteGreen) + (blue - paletteBlue) * (blue - paletteBlue);
+        if (distance < closestDistance)
+        {
+            closestDistance = distance;
+            closestLocation = location;
+        }
+    }
+    return closestLocation;
+}
+
 - (TGPaintSwatch *)swatch
 {
+    if (_customColor != nil)
+        return [[TGPaintSwatch swatchWithColor:_customColor colorLocation:_location brushWeight:_weight] swatchWithCustomColor:_customColor colorLocation:_location];
+    
     return [TGPaintSwatch swatchWithColor:[TGPhotoPaintColorPicker colorForLocation:_location] colorLocation:_location brushWeight:_weight];
 }
 
 - (void)setSwatch:(TGPaintSwatch *)swatch
 {
     [self setLocation:swatch.colorLocaton];
+    if (swatch.custom)
+    {
+        _customColor = swatch.color;
+        [_knobView setColor:_customColor];
+    }
     [self setWeight:swatch.brushWeight];
 }
 
 - (UIColor *)color
 {
+    if (_customColor != nil)
+        return _customColor;
+    
     return [TGPhotoPaintColorPicker colorForLocation:_location];
 }
 
@@ -150,6 +190,7 @@ const CGFloat TGPhotoPaintDefaultColorLocation = 1.0f;
 - (void)setLocation:(CGFloat)location animated:(bool)animated
 {
     _location = location;
+    _customColor = nil;
     [_knobView setColor:[TGPhotoPaintColorPicker colorForLocation:_location]];
     
     if (animated)

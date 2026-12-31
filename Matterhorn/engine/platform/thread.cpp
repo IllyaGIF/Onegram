@@ -2,11 +2,12 @@
 
 #include "base/check.h"
 
-#include <sys/time.h>
 #include <time.h>
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <unistd.h>
 #endif
 
 namespace mh::platform {
@@ -36,6 +37,21 @@ void nameCurrentThread(const char* name)
 
 }
 
+void holdPriority(SteadyPriority priority)
+{
+#if defined(__APPLE__)
+    if (sysconf(_SC_NPROCESSORS_CONF) < 2)
+        return;
+    const mach_port_t thread = pthread_mach_thread_np(pthread_self());
+    thread_extended_policy_data_t steady { false };
+    thread_policy_set(thread, THREAD_EXTENDED_POLICY, reinterpret_cast<thread_policy_t>(&steady), THREAD_EXTENDED_POLICY_COUNT);
+    thread_precedence_policy_data_t precedence { static_cast<integer_t>(priority) };
+    thread_policy_set(thread, THREAD_PRECEDENCE_POLICY, reinterpret_cast<thread_policy_t>(&precedence), THREAD_PRECEDENCE_POLICY_COUNT);
+#else
+    static_cast<void>(priority);
+#endif
+}
+
 Mutex::Mutex()
 {
     MH_CHECK(pthread_mutex_init(&m_mutex, nullptr) == 0);
@@ -48,7 +64,15 @@ Mutex::~Mutex()
 
 ConditionVariable::ConditionVariable()
 {
+#if defined(__APPLE__)
     MH_CHECK(pthread_cond_init(&m_condition, nullptr) == 0);
+#else
+    pthread_condattr_t attributes;
+    MH_CHECK(pthread_condattr_init(&attributes) == 0);
+    MH_CHECK(pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC) == 0);
+    MH_CHECK(pthread_cond_init(&m_condition, &attributes) == 0);
+    pthread_condattr_destroy(&attributes);
+#endif
 }
 
 ConditionVariable::~ConditionVariable()
@@ -58,13 +82,22 @@ ConditionVariable::~ConditionVariable()
 
 bool ConditionVariable::waitFor(Mutex& mutex, u32 milliseconds)
 {
-    timeval now;
-    gettimeofday(&now, nullptr);
-    u64 nanoseconds = static_cast<u64>(now.tv_usec) * 1000u + static_cast<u64>(milliseconds % 1000) * 1000000u;
+    timespec duration;
+    duration.tv_sec = static_cast<time_t>(milliseconds / 1000);
+    duration.tv_nsec = static_cast<long>(milliseconds % 1000) * 1000000;
+#if defined(__APPLE__)
+    return pthread_cond_timedwait_relative_np(&m_condition, mutex.native(), &duration) == 0;
+#else
     timespec deadline;
-    deadline.tv_sec = now.tv_sec + static_cast<time_t>(milliseconds / 1000) + static_cast<time_t>(nanoseconds / 1000000000u);
-    deadline.tv_nsec = static_cast<long>(nanoseconds % 1000000000u);
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += duration.tv_sec;
+    deadline.tv_nsec += duration.tv_nsec;
+    if (deadline.tv_nsec >= 1000000000) {
+        deadline.tv_nsec -= 1000000000;
+        ++deadline.tv_sec;
+    }
     return pthread_cond_timedwait(&m_condition, mutex.native(), &deadline) == 0;
+#endif
 }
 
 Thread::~Thread()

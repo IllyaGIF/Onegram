@@ -14,6 +14,7 @@
 
 #include <QtGui/QGuiApplication>
 #include <QtGui/QOpenGLContext>
+#include <QtGui/QOpenGLExtraFunctions>
 
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/ES2/glext.h>
@@ -212,6 +213,15 @@ void QIOSContext::swapBuffers(QPlatformSurface *surface)
     }
 
     [EAGLContext setCurrentContext:m_eaglContext];
+    if (framebufferObject.depthRenderbuffer) {
+        const GLenum attachments[] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+        const GLsizei attachmentCount = m_format.stencilBufferSize() > 0 ? 2 : 1;
+        glBindFramebuffer(GL_FRAMEBUFFER, framebufferObject.handle);
+        if (m_format.majorVersion() >= 3)
+            context()->extraFunctions()->glInvalidateFramebuffer(GL_FRAMEBUFFER, attachmentCount, attachments);
+        else
+            glDiscardFramebufferEXT(GL_FRAMEBUFFER, attachmentCount, attachments);
+    }
     glBindRenderbuffer(GL_RENDERBUFFER, framebufferObject.colorRenderbuffer);
     [m_eaglContext presentRenderbuffer:GL_RENDERBUFFER];
 }

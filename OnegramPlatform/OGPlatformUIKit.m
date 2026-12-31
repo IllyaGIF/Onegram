@@ -395,6 +395,88 @@ static void OGPlatformInstallCollectionViewHighlightGuard(void)
     OGPlatformOriginalCollectionViewUnhighlightAll = (OGPlatformCollectionViewUnhighlightAllFunction)method_setImplementation(method, (IMP)OGPlatformCollectionViewUnhighlightAll);
 }
 
+typedef void (*OGPlatformCollectionViewUnhighlightItemFunction)(id, SEL, NSIndexPath *, BOOL, BOOL);
+
+static OGPlatformCollectionViewUnhighlightItemFunction OGPlatformOriginalCollectionViewUnhighlightItem = NULL;
+
+static void OGPlatformCollectionViewUnhighlightItem(id collectionView, SEL selector, NSIndexPath *indexPath, BOOL animated, BOOL notifyDelegate)
+{
+    CFTypeRef retainedIndexPath = indexPath == nil ? NULL : CFRetain((__bridge CFTypeRef)indexPath);
+    OGPlatformOriginalCollectionViewUnhighlightItem(collectionView, selector, indexPath, animated, notifyDelegate);
+    if (retainedIndexPath != NULL)
+        CFRelease(retainedIndexPath);
+}
+
+static void OGPlatformInstallCollectionViewUnhighlightItemGuard(void)
+{
+    if (OGPlatformMajorVersion() >= 7)
+        return;
+    Class collectionViewClass = NSClassFromString(@"UICollectionView");
+    if (collectionViewClass == Nil)
+        return;
+    Method method = class_getInstanceMethod(collectionViewClass, NSSelectorFromString(@"_unhighlightItemAtIndexPath:animated:notifyDelegate:"));
+    if (method == NULL || method_getNumberOfArguments(method) != 5)
+        return;
+    OGPlatformOriginalCollectionViewUnhighlightItem = (OGPlatformCollectionViewUnhighlightItemFunction)method_getImplementation(method);
+    method_setImplementation(method, (IMP)OGPlatformCollectionViewUnhighlightItem);
+}
+
+typedef void (*OGPlatformCameraViewDeallocFunction)(__unsafe_unretained id, SEL);
+typedef void (*OGPlatformImagePickerSetSourceTypeFunction)(id, SEL, UIImagePickerControllerSourceType);
+
+static OGPlatformCameraViewDeallocFunction OGPlatformOriginalCameraViewDealloc = NULL;
+static OGPlatformImagePickerSetSourceTypeFunction OGPlatformOriginalImagePickerSetSourceType = NULL;
+static Ivar OGPlatformCameraViewVideoViewIvar = NULL;
+
+static void OGPlatformCameraViewDealloc(__unsafe_unretained id cameraView, SEL selector)
+{
+    id videoView = object_getIvar(cameraView, OGPlatformCameraViewVideoViewIvar);
+    if (videoView != nil)
+    {
+        OGPlatformSetObjectProperty(videoView, @"setDelegate:", nil);
+        OGPlatformPerformAction(videoView, @"viewDidDisappear");
+    }
+    OGPlatformOriginalCameraViewDealloc(cameraView, selector);
+}
+
+static void OGPlatformInstallCameraViewGuard(void)
+{
+    if (OGPlatformOriginalCameraViewDealloc != NULL)
+        return;
+    Class cameraViewClass = NSClassFromString(@"PLCameraView");
+    if (cameraViewClass == Nil)
+        return;
+    Ivar videoViewIvar = class_getInstanceVariable(cameraViewClass, "_videoView");
+    const char *videoViewType = videoViewIvar == NULL ? NULL : ivar_getTypeEncoding(videoViewIvar);
+    if (videoViewType == NULL || videoViewType[0] != '@')
+        return;
+    SEL deallocSelector = NSSelectorFromString(@"dealloc");
+    Method method = class_getInstanceMethod(cameraViewClass, deallocSelector);
+    if (method == NULL || method == class_getInstanceMethod(class_getSuperclass(cameraViewClass), deallocSelector))
+        return;
+    OGPlatformCameraViewVideoViewIvar = videoViewIvar;
+    OGPlatformOriginalCameraViewDealloc = (OGPlatformCameraViewDeallocFunction)method_getImplementation(method);
+    method_setImplementation(method, (IMP)OGPlatformCameraViewDealloc);
+}
+
+static void OGPlatformImagePickerSetSourceType(id imagePicker, SEL selector, UIImagePickerControllerSourceType sourceType)
+{
+    OGPlatformOriginalImagePickerSetSourceType(imagePicker, selector, sourceType);
+    if (sourceType == UIImagePickerControllerSourceTypeCamera)
+        OGPlatformInstallCameraViewGuard();
+}
+
+static void OGPlatformInstallImagePickerGuard(void)
+{
+    if (OGPlatformMajorVersion() != 6)
+        return;
+    Method method = class_getInstanceMethod([UIImagePickerController class], @selector(setSourceType:));
+    if (method == NULL)
+        return;
+    OGPlatformOriginalImagePickerSetSourceType = (OGPlatformImagePickerSetSourceTypeFunction)method_getImplementation(method);
+    method_setImplementation(method, (IMP)OGPlatformImagePickerSetSourceType);
+}
+
 #if !defined(ONEGRAM_IOS3_APPLICATION_BUILD)
 typedef void (*OGPlatformGestureRecognizerSetDelegateFunction)(id, SEL, id);
 
@@ -570,6 +652,8 @@ void OGPlatformInstallUIKitGuards(void)
 
     OGPlatformInstallCollectionViewDataGuard();
     OGPlatformInstallCollectionViewHighlightGuard();
+    OGPlatformInstallCollectionViewUnhighlightItemGuard();
+    OGPlatformInstallImagePickerGuard();
 #if !defined(ONEGRAM_IOS3_APPLICATION_BUILD)
     OGPlatformInstallGestureRecognizerDelegateGuard();
     OGPlatformInstallPretiledImageGuard();
@@ -1027,6 +1111,13 @@ BOOL OGPlatformPresentActivityItems(UIViewController *presenter, NSArray *items,
         {
             OGPlatformSetObjectProperty(popoverController, @"setSourceView:", sourceView);
             OGPlatformSetRectProperty(popoverController, @"setSourceRect:", sourceRect);
+        }
+        else
+        {
+            CGRect presenterBounds = presenter.view.bounds;
+            permittedArrowDirections = 0;
+            OGPlatformSetObjectProperty(popoverController, @"setSourceView:", presenter.view);
+            OGPlatformSetRectProperty(popoverController, @"setSourceRect:", CGRectMake(CGRectGetMidX(presenterBounds), CGRectGetMidY(presenterBounds), 1.0f, 1.0f));
         }
         OGPlatformSetUnsignedIntegerProperty(popoverController, @"setPermittedArrowDirections:", permittedArrowDirections);
     }

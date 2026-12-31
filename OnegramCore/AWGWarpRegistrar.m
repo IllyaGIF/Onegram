@@ -486,6 +486,9 @@ static NSString *AWGWarpObfuscationKey(NSUInteger index) {
     return [NSString stringWithFormat:@"ob:%lu", (unsigned long)index];
 }
 
+static NSString * const kWarpProvenSuffix = @".proven";
+static const NSUInteger kWarpProvenLimit = 4;
+
 static NSString *AWGWarpCutKey(NSUInteger obfuscation, NSString *endpoint) {
     return [NSString stringWithFormat:@"o%lu/%@", (unsigned long)obfuscation, AWGWarpEndpointPrefix(endpoint) ?: @""];
 }
@@ -495,6 +498,34 @@ static NSString *AWGWarpCutKey(NSUInteger obfuscation, NSString *endpoint) {
         (uint16_t)[[_ports objectAtIndex:OGCoreRandomUniform((uint32_t)_ports.count)] unsignedShortValue];
     if (ipv6) return AWGWarpEndpointString([NSString stringWithFormat:@"%@%02x", kWarpIPv6Prefix, 1 + OGCoreRandomUniform(10)], port);
     return [AWGWarpRegistrar randomWarpEndpoint];
+}
+
+- (NSArray *)provenPairs {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray *stored = [defaults arrayForKey:[_network stringByAppendingString:kWarpProvenSuffix]];
+    if (!stored.count) stored = [defaults arrayForKey:[_family stringByAppendingString:kWarpProvenSuffix]];
+    NSMutableArray *pairs = [NSMutableArray arrayWithCapacity:stored.count];
+    for (NSArray *pair in stored) {
+        if (![pair isKindOfClass:[NSArray class]] || pair.count != 2 || ![[pair objectAtIndex:1] isKindOfClass:[NSNumber class]]) continue;
+        NSString *endpoint = [pair objectAtIndex:0];
+        NSUInteger obfuscation = [[pair objectAtIndex:1] unsignedIntegerValue];
+        if (!AWGWarpKnownEndpoint(endpoint, _ports) || (!_ipv6 && [endpoint hasPrefix:@"["]) || obfuscation >= kWarpObfuscationCount) continue;
+        if ([self recentlyFailed:[@"wg/" stringByAppendingString:endpoint]] || [self isCut:AWGWarpCutKey(obfuscation, endpoint)]) continue;
+        [pairs addObject:pair];
+    }
+    return pairs;
+}
+
+- (void)rememberProvenEndpoint:(NSString *)endpoint obfuscation:(NSUInteger)obfuscation {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray *keys = [_family isEqualToString:_network] ? [NSArray arrayWithObject:_network] : [NSArray arrayWithObjects:_network, _family, nil];
+    for (NSString *network in keys) {
+        NSString *key = [network stringByAppendingString:kWarpProvenSuffix];
+        NSMutableArray *pairs = [NSMutableArray arrayWithObject:[NSArray arrayWithObjects:endpoint, [NSNumber numberWithUnsignedInteger:obfuscation], nil]];
+        for (NSArray *pair in [defaults arrayForKey:key])
+            if (pairs.count < kWarpProvenLimit && [pair isKindOfClass:[NSArray class]] && pair.count == 2 && ![[pair objectAtIndex:0] isEqual:endpoint]) [pairs addObject:pair];
+        [defaults setObject:pairs forKey:key];
+    }
 }
 
 - (NSArray *)rankedEndpointsExcluding:(NSString *)excluded limit:(NSUInteger)limit {
@@ -607,6 +638,17 @@ static NSString *AWGWarpCutKey(NSUInteger obfuscation, NSString *endpoint) {
     NSMutableArray *result = [NSMutableArray arrayWithCapacity:count];
     NSMutableSet *hosts = [NSMutableSet set];
     NSUInteger slot = 0;
+    for (NSArray *pair in [self provenPairs]) {
+        if (result.count + 1 >= count) break;
+        NSString *endpoint = [pair objectAtIndex:0];
+        NSString *host = AWGWarpEndpointHost(endpoint);
+        if ([hosts containsObject:host]) continue;
+        AWGConfig *candidate = [self candidateFrom:config endpoint:endpoint obfuscation:[[pair objectAtIndex:1] unsignedIntegerValue]];
+        if (!candidate) continue;
+        [hosts addObject:host];
+        [result addObject:candidate];
+        ++slot;
+    }
     for (NSString *endpoint in endpoints) {
         if (result.count >= count) break;
         NSString *host = AWGWarpEndpointHost(endpoint);
@@ -703,6 +745,7 @@ static NSString *AWGWarpCutKey(NSUInteger obfuscation, NSString *endpoint) {
     if (obfuscation >= 0) [self record:AWGWarpObfuscationKey((NSUInteger)obfuscation) success:YES];
     [_recent removeObjectForKey:[@"wg/" stringByAppendingString:config.peerEndpoint]];
     [self rememberEndpoint:config.peerEndpoint];
+    if (obfuscation >= 0) [self rememberProvenEndpoint:config.peerEndpoint obfuscation:(NSUInteger)obfuscation];
     [self saveSuccess:AWGWarpTransportWireGuard route:[@"wg/" stringByAppendingString:config.peerEndpoint]];
     [self saveStats];
     if (obfuscation >= 0 && AWGWarpRememberedObfuscation() != (NSUInteger)obfuscation) {

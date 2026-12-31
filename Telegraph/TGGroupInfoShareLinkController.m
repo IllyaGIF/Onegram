@@ -26,7 +26,7 @@
     
     TGGroupInfoShareLinkLinkItem *_linkItem;
     TGButtonCollectionItem *_shareItem;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 }
 
 @end
@@ -119,7 +119,7 @@ static NSString *updatedLink(NSString *link) {
     
     if (_linkItem.text.length == 0)
     {
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.frame = CGRectMake(CGFloor((self.view.frame.size.width - _activityIndicator.frame.size.width) / 2.0f), CGFloor((self.view.frame.size.height - _activityIndicator.frame.size.height) / 2.0f), _activityIndicator.frame.size.width, _activityIndicator.frame.size.height);
         [_activityIndicator startAnimating];
         [self.view addSubview:_activityIndicator];

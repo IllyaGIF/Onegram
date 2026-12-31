@@ -1,6 +1,7 @@
 #import "TGSynchronizeActionQueueActor.h"
 
 #import "TGDatabase.h"
+#import "TGMessageRangeLoader.h"
 
 #import "TGTelegraph.h"
 #import "TGTelegramNetworking.h"
@@ -128,63 +129,11 @@
                     }
                 }
                 
-                SSignal *deleteForSelf = [SSignal complete];
-                SSignal *deleteForEveryone = [SSignal complete];
-                
-                if (messageIdsForSelf.count != 0) {
-                    TLRPCmessages_deleteMessages$messages_deleteMessages *deleteMessages = [[TLRPCmessages_deleteMessages$messages_deleteMessages alloc] init];
-                    deleteMessages.n_id = messageIdsForSelf;
-                    deleteForSelf = [[[[[TGTelegramNetworking instance] requestSignal:deleteMessages] catch:^SSignal *(__unused id error) {
-                        return [SSignal complete];
-                    }] onNext:^(TLmessages_AffectedMessages *result) {
-                        if (result != nil)
-                            [[TGTelegramNetworking instance] updatePts:result.pts ptsCount:result.pts_count seq:0];
-                        
-                        NSMutableArray *actions = [[NSMutableArray alloc] initWithCapacity:_currentMids.count];
-                        for (NSNumber *nMid in messageIdsForSelf)
-                        {
-                            TGDatabaseAction action = { .type = TGDatabaseActionDeleteMessage, .subject = [nMid intValue], .arg0 = 0, .arg1 = 0 };
-                            [actions addObject:[[NSValue alloc] initWithBytes:&action objCType:@encode(TGDatabaseAction)]];
-                        }
-                        [TGDatabaseInstance() confirmQueuedActions:actions requireFullMatch:false];
-                    }] onError:^(__unused id error) {
-                        NSMutableArray *actions = [[NSMutableArray alloc] initWithCapacity:_currentMids.count];
-                        for (NSNumber *nMid in messageIdsForSelf)
-                        {
-                            TGDatabaseAction action = { .type = TGDatabaseActionDeleteMessage, .subject = [nMid intValue], .arg0 = 0, .arg1 = 0 };
-                            [actions addObject:[[NSValue alloc] initWithBytes:&action objCType:@encode(TGDatabaseAction)]];
-                        }
-                        [TGDatabaseInstance() confirmQueuedActions:actions requireFullMatch:false];
-                    }];
-                }
-                
-                if (messageIdsForEveryone.count != 0) {
-                    TLRPCmessages_deleteMessages$messages_deleteMessages *deleteMessages = [[TLRPCmessages_deleteMessages$messages_deleteMessages alloc] init];
-                    deleteMessages.n_id = messageIdsForEveryone;
-                    deleteMessages.flags = (1 << 0);
-                    deleteForEveryone = [[[[[TGTelegramNetworking instance] requestSignal:deleteMessages] catch:^SSignal *(__unused id error) {
-                        return [SSignal complete];
-                    }] onNext:^(TLmessages_AffectedMessages *result) {
-                        if (result != nil)
-                            [[TGTelegramNetworking instance] updatePts:result.pts ptsCount:result.pts_count seq:0];
-                        
-                        NSMutableArray *actions = [[NSMutableArray alloc] initWithCapacity:_currentMids.count];
-                        for (NSNumber *nMid in messageIdsForEveryone)
-                        {
-                            TGDatabaseAction action = { .type = TGDatabaseActionDeleteMessage, .subject = [nMid intValue], .arg0 = 0, .arg1 = 0 };
-                            [actions addObject:[[NSValue alloc] initWithBytes:&action objCType:@encode(TGDatabaseAction)]];
-                        }
-                        [TGDatabaseInstance() confirmQueuedActions:actions requireFullMatch:false];
-                    }] onError:^(__unused id error) {
-                        NSMutableArray *actions = [[NSMutableArray alloc] initWithCapacity:_currentMids.count];
-                        for (NSNumber *nMid in messageIdsForEveryone)
-                        {
-                            TGDatabaseAction action = { .type = TGDatabaseActionDeleteMessage, .subject = [nMid intValue], .arg0 = 0, .arg1 = 0 };
-                            [actions addObject:[[NSValue alloc] initWithBytes:&action objCType:@encode(TGDatabaseAction)]];
-                        }
-                        [TGDatabaseInstance() confirmQueuedActions:actions requireFullMatch:false];
-                    }];
-                }
+                NSMutableArray *deleteSignals = [[NSMutableArray alloc] init];
+                for (NSArray *messageIds in TGServerMessageBatches(messageIdsForSelf))
+                    [deleteSignals addObject:[self deleteSignalForMessageIds:messageIds forEveryone:false]];
+                for (NSArray *messageIds in TGServerMessageBatches(messageIdsForEveryone))
+                    [deleteSignals addObject:[self deleteSignalForMessageIds:messageIds forEveryone:true]];
                 
                 __weak TGSynchronizeActionQueueActor *weakSelf = self;
                 void (^completed)() = ^{
@@ -194,7 +143,7 @@
                     }
                 };
                 
-                [_currentDisposable setDisposable:[[SSignal mergeSignals:@[deleteForSelf, deleteForEveryone]] startWithNext:nil error:^(__unused id error) {
+                [_currentDisposable setDisposable:[[SSignal mergeSignals:deleteSignals] startWithNext:nil error:^(__unused id error) {
                     completed();
                 } completed:^{
                     completed();
@@ -518,6 +467,38 @@
     [TGDatabaseInstance() confirmQueuedActions:[NSArray arrayWithObject:[[NSValue alloc] initWithBytes:&action objCType:@encode(TGDatabaseAction)]] requireFullMatch:false];
     
     [self execute:nil];
+}
+
+- (SSignal *)deleteSignalForMessageIds:(NSArray *)messageIds forEveryone:(bool)forEveryone
+{
+    TLRPCmessages_deleteMessages$messages_deleteMessages *deleteMessages = [[TLRPCmessages_deleteMessages$messages_deleteMessages alloc] init];
+    deleteMessages.n_id = messageIds;
+    if (forEveryone)
+        deleteMessages.flags = (1 << 0);
+    
+    void (^confirmDeletion)(void) = ^
+    {
+        NSMutableArray *actions = [[NSMutableArray alloc] initWithCapacity:messageIds.count];
+        for (NSNumber *nMid in messageIds)
+        {
+            TGDatabaseAction action = { .type = TGDatabaseActionDeleteMessage, .subject = [nMid intValue], .arg0 = 0, .arg1 = 0 };
+            [actions addObject:[[NSValue alloc] initWithBytes:&action objCType:@encode(TGDatabaseAction)]];
+        }
+        [TGDatabaseInstance() confirmQueuedActions:actions requireFullMatch:false];
+    };
+    
+    return [[[[[TGTelegramNetworking instance] requestSignal:deleteMessages] catch:^SSignal *(__unused id error)
+    {
+        return [SSignal complete];
+    }] onNext:^(TLmessages_AffectedMessages *result)
+    {
+        if (result != nil)
+            [[TGTelegramNetworking instance] updatePts:result.pts ptsCount:result.pts_count seq:0];
+        confirmDeletion();
+    }] onError:^(__unused id error)
+    {
+        confirmDeletion();
+    }];
 }
 
 - (void)deleteMessagesSuccess:(TLmessages_AffectedMessages *)result

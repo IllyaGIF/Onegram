@@ -5,12 +5,14 @@
 @interface TGAnimatedMediaContextResultCellContents : UIView
 
 @property (nonatomic, strong, readonly) TGBotContextResult *result;
+@property (nonatomic) int64_t peerId;
 
 @end
 
 @interface TGAnimatedMediaContextResultCell : PSUICollectionViewCell
 
 @property (nonatomic, strong) TGBotContextResult *result;
+@property (nonatomic) int64_t peerId;
 
 - (TGAnimatedMediaContextResultCellContents *)_takeContent;
 - (void)_putContent:(TGAnimatedMediaContextResultCellContents *)content;

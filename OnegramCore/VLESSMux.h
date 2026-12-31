@@ -47,6 +47,7 @@ ssize_t VLMuxReceive(VLMuxStream *stream, uint8_t *bytes, size_t capacity);
 int VLMuxStatus(VLMuxStream *stream);
 int VLMuxGRPCStatus(VLMuxStream *stream);
 int VLMuxDescriptor(VLMuxStream *stream);
+void VLMuxStartRelay(VLMuxStream *stream);
 void VLMuxClose(VLMuxStream *stream);
 
 #ifdef __cplusplus

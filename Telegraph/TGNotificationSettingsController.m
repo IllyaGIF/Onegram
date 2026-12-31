@@ -33,6 +33,10 @@
 #import "TGConversationSignals.h"
 
 #import "TGPresentation.h"
+#import "TGExtendedNotificationSignals.h"
+#import "TGIconBadge.h"
+#import "TGReactionNotificationsController.h"
+#import "TGStoryNotificationsController.h"
 
 static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fallback)
 {
@@ -76,6 +80,16 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
     
     id<SDisposable> _contactsJoinedDisposable;
     SMetaDisposable *_updateContactsJoinedDisposable;
+    
+    TGVariantCollectionItem *_storiesItem;
+    TGVariantCollectionItem *_reactionsItem;
+    SMetaDisposable *_storiesDisposable;
+    SMetaDisposable *_reactionsDisposable;
+    
+    TGSwitchCollectionItem *_badgeIncludesMuted;
+    TGSwitchCollectionItem *_badgeIncludesChannels;
+    TGSwitchCollectionItem *_badgeCountsMessages;
+    TGCommentCollectionItem *_badgeComment;
     
     id<SDisposable> _exceptionsDisposable;
 }
@@ -169,6 +183,16 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
         ]];
         [self.menuSections addSection:channelNotificationsSection];
         
+        _storiesItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.Stories") variant:@"" action:@selector(storiesPressed)];
+        _storiesItem.deselectAutomatically = TGIsPad();
+        _reactionsItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.Reactions") variant:@"" action:@selector(reactionsPressed)];
+        _reactionsItem.deselectAutomatically = TGIsPad();
+        [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[_storiesItem, _reactionsItem]]];
+        _storiesDisposable = [[SMetaDisposable alloc] init];
+        _reactionsDisposable = [[SMetaDisposable alloc] init];
+        [self updateStoriesSummary];
+        [self updateReactionsSummary];
+        
         _inAppSounds = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.InAppNotificationsSounds") isOn:TGAppDelegateInstance.soundEnabled];
         _inAppSounds.interfaceHandle = _actionHandle;
         _inAppVibrate = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.InAppNotificationsVibrate") isOn:TGAppDelegateInstance.vibrationEnabled];
@@ -188,6 +212,8 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
         
         TGCollectionMenuSection *inAppNotificationsSection = [[TGCollectionMenuSection alloc] initWithItems:inAppNotificationsSectionItems];
         [self.menuSections addSection:inAppNotificationsSection];
+        
+        [self addBadgeSection];
         
         _joinedContacts = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"NotificationSettings.ContactJoined") isOn:true];
 
@@ -250,6 +276,100 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
     [ActionStageInstance() removeWatcher:self];
     [_contactsJoinedDisposable dispose];
     [_updateContactsJoinedDisposable dispose];
+    [_storiesDisposable dispose];
+    [_reactionsDisposable dispose];
+}
+
+- (void)addBadgeSection
+{
+    __weak TGNotificationSettingsController *weakSelf = self;
+    _badgeIncludesMuted = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.Badge.IncludeMutedChats") isOn:[TGIconBadge includesMutedChats]];
+    _badgeIncludesMuted.toggled = ^(bool value, __unused TGSwitchCollectionItem *item)
+    {
+        [TGIconBadge setIncludesMutedChats:value];
+    };
+    _badgeIncludesChannels = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.Badge.IncludeChannels") isOn:[TGIconBadge includesChannels]];
+    _badgeIncludesChannels.toggled = ^(bool value, __unused TGSwitchCollectionItem *item)
+    {
+        [TGIconBadge setIncludesChannels:value];
+    };
+    _badgeCountsMessages = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.Badge.CountUnreadMessages") isOn:[TGIconBadge countsMessages]];
+    _badgeCountsMessages.toggled = ^(bool value, __unused TGSwitchCollectionItem *item)
+    {
+        [TGIconBadge setCountsMessages:value];
+        __strong TGNotificationSettingsController *strongSelf = weakSelf;
+        [strongSelf updateBadgeComment];
+    };
+    _badgeComment = [[TGCommentCollectionItem alloc] initWithText:@""];
+    [self updateBadgeComment];
+    [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
+        [[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"Notifications.Badge")],
+        _badgeIncludesMuted,
+        _badgeIncludesChannels,
+        _badgeCountsMessages,
+        _badgeComment
+    ]]];
+}
+
+- (void)updateBadgeComment
+{
+    _badgeComment.text = TGLocalized([TGIconBadge countsMessages] ? @"Notifications.Badge.CountUnreadMessages.InfoOn" : @"Notifications.Badge.CountUnreadMessages.InfoOff");
+}
+
+- (void)updateStoriesSummary
+{
+    __weak TGNotificationSettingsController *weakSelf = self;
+    [_storiesDisposable setDisposable:[[[TGExtendedNotificationSignals globalStorySettings] deliverOn:[SQueue mainQueue]] startWithNext:^(TGStoryNotificationSettings *settings)
+    {
+        __strong TGNotificationSettingsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        if (settings.muted == nil)
+            strongSelf->_storiesItem.variant = TGLocalized(@"Notifications.Stories.Important");
+        else
+            strongSelf->_storiesItem.variant = TGLocalized(settings.muted.boolValue ? @"Notifications.Off" : @"Notifications.On");
+    }]];
+}
+
+- (void)updateReactionsSummary
+{
+    __weak TGNotificationSettingsController *weakSelf = self;
+    [_reactionsDisposable setDisposable:[[[TGExtendedNotificationSignals reactionSettings] deliverOn:[SQueue mainQueue]] startWithNext:^(TGReactionNotificationSettings *settings)
+    {
+        __strong TGNotificationSettingsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        NSMutableArray *categories = [[NSMutableArray alloc] init];
+        if (settings.messagesSource != TGReactionNotificationsNobody)
+            [categories addObject:TGLocalized(@"Notifications.Reactions.SubtitleMessages")];
+        if (settings.storiesSource != TGReactionNotificationsNobody)
+            [categories addObject:TGLocalized(@"Notifications.Reactions.SubtitleStories")];
+        strongSelf->_reactionsItem.variant = categories.count == 0 ? TGLocalized(@"Notifications.Off") : [categories componentsJoinedByString:@", "];
+    }]];
+}
+
+- (void)storiesPressed
+{
+    TGStoryNotificationsController *controller = [[TGStoryNotificationsController alloc] init];
+    __weak TGNotificationSettingsController *weakSelf = self;
+    controller.summaryChanged = ^
+    {
+        __strong TGNotificationSettingsController *strongSelf = weakSelf;
+        [strongSelf updateStoriesSummary];
+    };
+    [self.navigationController pushViewController:controller animated:true];
+}
+
+- (void)reactionsPressed
+{
+    TGReactionNotificationsController *controller = [[TGReactionNotificationsController alloc] init];
+    __weak TGNotificationSettingsController *weakSelf = self;
+    controller.summaryChanged = ^
+    {
+        __strong TGNotificationSettingsController *strongSelf = weakSelf;
+        [strongSelf updateReactionsSummary];
+    };
+    [self.navigationController pushViewController:controller animated:true];
 }
 
 - (void)updateExceptions
@@ -351,6 +471,13 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
     _groupExceptionItems = @[];
     _exceptionsPeers = @{};
     
+    [TGIconBadge reset];
+    [_badgeIncludesMuted setIsOn:[TGIconBadge includesMutedChats] animated:true];
+    [_badgeIncludesChannels setIsOn:[TGIconBadge includesChannels] animated:true];
+    [_badgeCountsMessages setIsOn:[TGIconBadge countsMessages] animated:true];
+    [self updateBadgeComment];
+    [TGExtendedNotificationSignals resetCachedStorySettings];
+    
     [self _updateItems:true];
     [self updateExceptions];
     
@@ -407,6 +534,7 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
 {
     _selectingPrivateSound = true;
     TGAlertSoundController *alertSoundController = [[TGAlertSoundController alloc] initWithTitle:TGLocalized(@"Notifications.TextTone") soundInfoList:[self _soundInfoListForSelectedSoundId:[_privateNotificationSettings[@"soundId"] intValue]] defaultId:nil];
+    alertSoundController.currentSoundId = @([_privateNotificationSettings[@"soundId"] intValue]);
     alertSoundController.delegate = self;
     TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[alertSoundController]];
     if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad)
@@ -421,6 +549,7 @@ static NSString *TGIOS6ChannelNotificationLocalized(NSString *key, NSString *fal
 {
     _selectingPrivateSound = false;
     TGAlertSoundController *alertSoundController = [[TGAlertSoundController alloc] initWithTitle:TGLocalized(@"Notifications.TextTone") soundInfoList:[self _soundInfoListForSelectedSoundId:[_groupNotificationSettings[@"soundId"] intValue]] defaultId:nil];
+    alertSoundController.currentSoundId = @([_groupNotificationSettings[@"soundId"] intValue]);
     alertSoundController.delegate = self;
     TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[alertSoundController]];
     if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad)

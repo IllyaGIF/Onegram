@@ -283,6 +283,7 @@ static NSObject *TGEmojiImageWorkLock = nil;
 static NSMutableSet *TGEmojiImageWorkInFlight = nil;
 static NSMutableDictionary *TGEmojiImageWorkCompletions = nil;
 
+NSString *const TGEmojiRenderModeChangedNotification = @"TGEmojiRenderModeChangedNotification";
 static NSString *const TGEmojiRenderModeDefaultsKey = @"TGEmojiRenderMode";
 
 static volatile int TGEmojiStoredRenderMode = -1;
@@ -318,6 +319,7 @@ void TGSetEmojiRenderMode(TGEmojiRenderMode mode)
 
     if (TGEmojiImageCache != nil)
         [TGEmojiImageCache removeAllObjects];
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGEmojiRenderModeChangedNotification object:nil];
 }
 
 static void TGEmojiLoadPack(void)

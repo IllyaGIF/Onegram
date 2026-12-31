@@ -15,6 +15,7 @@ static const CGFloat TGDialogListEditingCurrentTitleSpacing = 4.0f;
 static const CGFloat TGDialogListEditingCurrentExpandedIconInset = 20.0f;
 static const CGFloat TGDialogListEditingCurrentCompactExpandedPadding = 8.0f;
 static const CGFloat TGDialogListEditingCurrentMinimumScale = 0.3f;
+static const CGFloat TGDialogListEditingLabelInset = 2.0f;
 
 @interface TGDialogListCellEditingButton () {
     UIView *_pillView;
@@ -41,7 +42,7 @@ static const CGFloat TGDialogListEditingCurrentMinimumScale = 0.3f;
         _labelView.opaque = false;
         _labelView.textAlignment = UITextAlignmentCenter;
         _labelView.adjustsFontSizeToFitWidth = true;
-        _labelView.minimumFontSize = 9.0f;
+        _labelView.minimumFontSize = 8.0f;
         _labelView.textColor = [UIColor whiteColor];
         
         static UIFont *font;
@@ -367,6 +368,8 @@ static const CGFloat TGDialogListEditingCurrentMinimumScale = 0.3f;
     }
     
     CGFloat offset = _triggered ? bounds.size.width - buttonWidth : 0.0f;
+    labelSize.width = MIN([_labelView sizeThatFits:CGSizeZero].width, MAX(0.0f, buttonWidth - TGDialogListEditingLabelInset * 2.0f));
+    _labelView.bounds = CGRectMake(0.0f, 0.0f, labelSize.width, labelSize.height);
     _labelView.center = CGPointMake(offset + buttonWidth / 2.0f, labelY + labelSize.height / 2.0f);
     if ([TGPresentation brandedIOS6Style] && !_labelOnly)
         iconSize = CGSizeMake(18.0f, 18.0f);

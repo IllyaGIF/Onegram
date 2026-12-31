@@ -4,9 +4,12 @@
 
 #import "TGMusicPlayer.h"
 
+@class TGPresentation;
+
 @interface TGMusicPlayerView : UIView <TGNavigationBarMusicPlayerView>
 
 - (instancetype)initWithNavigationController:(UINavigationController *)navigationController;
+- (instancetype)initPreviewWithPresentation:(TGPresentation *)presentation;
 
 - (void)setStatus:(TGMusicPlayerStatus *)status;
 

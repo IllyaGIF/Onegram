@@ -1,4 +1,5 @@
 #import "TGPreviewLocationItemView.h"
+#import "TGSecretChatMaps.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -9,6 +10,7 @@
 @interface TGPreviewLocationItemView ()
 {
     CLLocation *_location;
+    int64_t _peerId;
     TGLocationAnnotation *_annotation;
     
     TGImageView *_imageView;
@@ -19,18 +21,19 @@
 
 @implementation TGPreviewLocationItemView
 
-- (instancetype)initWithLocationAttachment:(TGLocationMediaAttachment *)attachment
+- (instancetype)initWithLocationAttachment:(TGLocationMediaAttachment *)attachment peerId:(int64_t)peerId
 {
     CLLocation *location = [[CLLocation alloc] initWithLatitude:attachment.latitude longitude:attachment.longitude];
-    return [self initWithLocation:location];
+    return [self initWithLocation:location peerId:peerId];
 }
 
-- (instancetype)initWithLocation:(CLLocation *)location
+- (instancetype)initWithLocation:(CLLocation *)location peerId:(int64_t)peerId
 {
     self = [super initWithType:TGMenuSheetItemTypeDefault];
     if (self != nil)
     {
         _location = location;
+        _peerId = peerId;
         
         _imageView = [[TGImageView alloc] initWithFrame:self.bounds];
         _imageView.backgroundColor = UIColorRGB(0xf9f5ed);
@@ -43,7 +46,7 @@
 {
     CGSize mapImageSize = _imageSize;
     NSString *uri = [[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&flat=1&cornerRadius=-1&offset=-10", _location.coordinate.latitude, _location.coordinate.longitude, (int)mapImageSize.width, (int)mapImageSize.height];
-    [_imageView loadUri:uri withOptions:@{}];
+    [_imageView loadUri:[TGSecretChatMaps thumbnailUri:uri forPeerId:_peerId] withOptions:@{}];
 }
 
 - (CGFloat)preferredHeightForWidth:(CGFloat)__unused width screenHeight:(CGFloat)__unused screenHeight

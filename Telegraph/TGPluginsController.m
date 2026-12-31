@@ -1,4 +1,5 @@
 #import "TGPluginsController.h"
+#import "TGOnegramSettings.h"
 
 #if OG_PLUGINS_AVAILABLE
 
@@ -1345,6 +1346,14 @@ static NSArray *TGPluginSheetCategories(void)
         [weakSelf updatePluginWithFunction:@"set_enabled" arguments:@[identifier, @(value)]];
     }];
     NSMutableArray *controls = [[NSMutableArray alloc] initWithObjects:enabledItem, nil];
+    [controls addObject:[self switchWithTitle:TGPluginsString(@"Pin") value:[[TGOnegramSettings arrayForKey:TGOnegramSettingPluginsPinned] containsObject:identifier] toggled:^(bool value)
+    {
+        NSMutableArray *pinned = [[NSMutableArray alloc] initWithArray:[TGOnegramSettings arrayForKey:TGOnegramSettingPluginsPinned]];
+        [pinned removeObject:identifier];
+        if (value)
+            [pinned addObject:identifier];
+        [TGOnegramSettings setArray:pinned forKey:TGOnegramSettingPluginsPinned];
+    }]];
     [controls addObject:[self switchWithTitle:TGPluginsString(@"AllowSlowRender") value:[_plugin[@"allow_slow_render"] boolValue] toggled:^(bool value)
     {
         [weakSelf updatePluginWithFunction:@"set_allow_slow_render" arguments:@[identifier, @(value)]];
@@ -1410,6 +1419,7 @@ static NSArray *TGPluginSheetCategories(void)
     NSDictionary *_engine;
     NSArray *_plugins;
     NSUInteger _updateCount;
+    NSString *_query;
     id _observer;
     bool _loading;
     bool _reloadRequired;
@@ -1418,6 +1428,15 @@ static NSArray *TGPluginSheetCategories(void)
 @end
 
 @implementation TGPluginsController
+
++ (void)openSettingsOfPluginWithIdentifier:(NSString *)identifier linkAlias:(NSString *)linkAlias
+{
+    TGPluginsCall(@"open_settings", @[identifier, linkAlias ?: @""], ^(id result)
+    {
+        if (![result isKindOfClass:[NSNumber class]] || ![result boolValue])
+            [TGCustomAlertView presentAlertWithTitle:nil message:TGPluginsString(@"SettingsUnavailable") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    });
+}
 
 + (void)openPluginWithIdentifier:(NSString *)identifier
 {
@@ -1560,6 +1579,69 @@ static NSArray *TGPluginSheetCategories(void)
     }];
 }
 
+- (bool)rebuildsForSettingKey:(NSString *)key
+{
+    return [key hasPrefix:@"Onegram.Plugins."];
+}
+
+- (bool)pluginMatchesQuery:(NSDictionary *)plugin
+{
+    if (_query.length == 0)
+        return true;
+    NSString *content = [@[TGPluginsText(plugin[@"name"]), TGPluginsText(plugin[@"id"]), TGPluginsText(plugin[@"author"]), TGPluginsText(plugin[@"description"])] componentsJoinedByString:@"\n"];
+    return [content rangeOfString:_query options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch].location != NSNotFound;
+}
+
+- (TGOnegramActionCollectionItem *)searchItem
+{
+    __weak TGPluginsController *weakSelf = self;
+    return [self actionWithTitle:TGLocalized(@"Common.Search") variant:_query pressed:^
+    {
+        __strong TGPluginsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf pushTextInputWithTitle:TGLocalized(@"Common.Search") text:strongSelf->_query placeholder:TGLocalized(@"Common.Search") secure:false footer:nil completion:^(NSString *text)
+        {
+            __strong TGPluginsController *controller = weakSelf;
+            if (controller == nil)
+                return;
+            controller->_query = text;
+            [controller rebuild];
+        }];
+    }];
+}
+
+- (void)confirmSettingWithKey:(NSString *)key value:(bool)value message:(NSString *)message
+{
+    __weak TGPluginsController *weakSelf = self;
+    [TGCustomAlertView presentAlertWithTitle:nil message:message cancelButtonTitle:TGLocalized(@"Common.Cancel") okButtonTitle:TGLocalized(@"Common.OK") completionBlock:^(bool okButtonPressed)
+    {
+        if (okButtonPressed)
+            [TGOnegramSettings setBool:value forKey:key];
+        [weakSelf rebuild];
+    }];
+}
+
+- (TGCollectionMenuSection *)safetySection
+{
+    __weak TGPluginsController *weakSelf = self;
+    TGSwitchCollectionItem *unknownSourcesItem = [self switchWithTitle:TGPluginsString(@"UnknownSources") value:[TGOnegramSettings boolForKey:TGOnegramSettingPluginsUnknownSources] toggled:^(bool value)
+    {
+        if (value)
+            [weakSelf confirmSettingWithKey:TGOnegramSettingPluginsUnknownSources value:true message:TGPluginsString(@"UnknownSourcesWarning")];
+        else
+            [TGOnegramSettings setBool:false forKey:TGOnegramSettingPluginsUnknownSources];
+    }];
+    TGSwitchCollectionItem *confirmationItem = [self switchWithTitle:TGPluginsString(@"ConfirmSensitive") value:[TGOnegramSettings boolForKey:TGOnegramSettingPluginsConfirmSensitive] toggled:^(bool value)
+    {
+        if (value)
+            [TGOnegramSettings setBool:true forKey:TGOnegramSettingPluginsConfirmSensitive];
+        else
+            [weakSelf confirmSettingWithKey:TGOnegramSettingPluginsConfirmSensitive value:false message:TGPluginsString(@"ConfirmSensitiveWarning")];
+    }];
+    return [self sectionWithHeader:nil items:@[[self linkedItem:unknownSourcesItem settingKey:TGOnegramSettingPluginsUnknownSources], [self linkedItem:confirmationItem settingKey:TGOnegramSettingPluginsConfirmSensitive]] footer:TGPluginsString(@"SafetyInfo")];
+}
+
 - (NSString *)stateForPlugin:(NSDictionary *)plugin
 {
     if ([TGPluginsText(plugin[@"state"]) isEqualToString:@"review"] || [plugin[@"review_required"] boolValue])
@@ -1587,6 +1669,7 @@ static NSArray *TGPluginSheetCategories(void)
     }];
     NSString *versions = _engine != nil ? [NSString stringWithFormat:TGPluginsString(@"EngineFooter"), TGPluginsText(_engine[@"sdk_version"]), TGPluginsText(_engine[@"app_version"])] : nil;
     [sections addObject:[self sectionWithHeader:nil items:@[engineItem, developerItem] footer:versions]];
+    [sections addObject:[self safetySection]];
 
     NSString *updates = _updateCount != 0 ? [[NSString alloc] initWithFormat:TGPluginsString(@"CatalogUpdateCount"), (unsigned long)_updateCount] : nil;
     TGOnegramActionCollectionItem *catalogItem = [self actionWithTitle:TGPluginsString(@"CatalogTitle") variant:updates pressed:^
@@ -1600,14 +1683,21 @@ static NSArray *TGPluginSheetCategories(void)
     }];
     [sections addObject:[self sectionWithHeader:nil items:@[catalogItem] footer:nil]];
 
+    if (_plugins.count != 0)
+        [sections addObject:[self sectionWithHeader:nil items:@[[self searchItem]] footer:nil]];
+
+    NSArray *pinnedIdentifiers = [TGOnegramSettings arrayForKey:TGOnegramSettingPluginsPinned];
+    NSMutableArray *pinnedItems = [[NSMutableArray alloc] init];
     NSMutableArray *onegramItems = [[NSMutableArray alloc] init];
     NSMutableArray *exteraGramItems = [[NSMutableArray alloc] init];
     for (NSDictionary *plugin in _plugins)
     {
         if (![plugin isKindOfClass:[NSDictionary class]])
             continue;
+        if (![self pluginMatchesQuery:plugin])
+            continue;
         NSDictionary *captured = plugin;
-        NSMutableArray *items = [TGPluginsText(plugin[@"platform"]) isEqualToString:@"onegram"] ? onegramItems : exteraGramItems;
+        NSMutableArray *items = [pinnedIdentifiers containsObject:TGPluginsText(plugin[@"id"])] ? pinnedItems : [TGPluginsText(plugin[@"platform"]) isEqualToString:@"onegram"] ? onegramItems : exteraGramItems;
         [items addObject:[self actionWithTitle:TGPluginsText(plugin[@"name"]) variant:[self stateForPlugin:plugin] pressed:^
         {
             __strong TGPluginsController *strongSelf = weakSelf;
@@ -1618,12 +1708,14 @@ static NSArray *TGPluginSheetCategories(void)
             [strongSelf.navigationController pushViewController:controller animated:true];
         }]];
     }
+    if (pinnedItems.count != 0)
+        [sections addObject:[self sectionWithHeader:TGPluginsString(@"PinnedSection") items:pinnedItems footer:onegramItems.count == 0 && exteraGramItems.count == 0 ? TGPluginsString(@"InstallHint") : nil]];
     if (onegramItems.count != 0)
         [sections addObject:[self sectionWithHeader:TGPluginsString(@"OnegramSection") items:onegramItems footer:exteraGramItems.count == 0 ? TGPluginsString(@"InstallHint") : nil]];
     if (exteraGramItems.count != 0)
         [sections addObject:[self sectionWithHeader:TGPluginsString(@"ExteraGramSection") items:exteraGramItems footer:TGPluginsString(@"InstallHint")]];
-    if (onegramItems.count == 0 && exteraGramItems.count == 0)
-        [sections addObject:[self sectionWithHeader:TGPluginsString(@"Installed") items:@[] footer:TGPluginsString(@"Empty")]];
+    if (pinnedItems.count == 0 && onegramItems.count == 0 && exteraGramItems.count == 0)
+        [sections addObject:[self sectionWithHeader:TGPluginsString(@"Installed") items:@[] footer:TGPluginsString(_plugins.count != 0 ? @"CatalogNothingFound" : @"Empty")]];
 
     TGOnegramActionCollectionItem *logsItem = [self actionWithTitle:TGPluginsString(@"Logs") variant:nil pressed:^
     {
@@ -1676,6 +1768,16 @@ static NSArray *TGPluginSheetCategories(void)
 }
 
 + (void)presentInstallPromptForPath:(NSString *)path fileName:(NSString *)fileName
+{
+    if ([TGOnegramSettings boolForKey:TGOnegramSettingPluginsUnknownSources])
+    {
+        [self presentCatalogInstallPromptForPath:path fileName:fileName];
+        return;
+    }
+    [TGCustomAlertView presentAlertWithTitle:TGPluginsString(@"UnknownSources") message:TGPluginsString(@"UnknownSourcesBlocked") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+}
+
++ (void)presentCatalogInstallPromptForPath:(NSString *)path fileName:(NSString *)fileName
 {
     TGViewController *presenter = [TGPluginHost presentingController];
     if (presenter == nil)

@@ -14,7 +14,17 @@
 
 @implementation TGClipboardMenu
 
-+ (TGMenuSheetController *)presentInParentController:(TGViewController *)parentController context:(id<LegacyComponentsContext>)context images:(NSArray *)images hasCaption:(bool)hasCaption hasTimer:(bool)hasTimer recipientName:(NSString *)recipientName completed:(void (^)(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem))completed dismissed:(void (^)(void))dismissed sourceView:(UIView *)sourceView sourceRect:(CGRect (^)(void))sourceRect
++ (bool)selectedItems:(NSArray *)items allHaveSpoilerInContext:(TGMediaEditingContext *)editingContext
+{
+    for (NSObject<TGMediaEditableItem> *item in items)
+    {
+        if (![editingContext hasSpoilerForItem:item])
+            return false;
+    }
+    return items.count != 0;
+}
+
++ (TGMenuSheetController *)presentInParentController:(TGViewController *)parentController context:(id<LegacyComponentsContext>)context images:(NSArray *)images hasCaption:(bool)hasCaption hasTimer:(bool)hasTimer allowsSpoilers:(bool)allowsSpoilers recipientName:(NSString *)recipientName completed:(void (^)(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem))completed dismissed:(void (^)(void))dismissed sourceView:(UIView *)sourceView sourceRect:(CGRect (^)(void))sourceRect
 {
     bool centered = false;
     if (sourceRect == nil)
@@ -49,6 +59,7 @@
     previewItem.parentController = parentController;
     previewItem.allowCaptions = hasCaption;
     previewItem.hasTimer = hasTimer;
+    previewItem.editingContext.spoilersAllowed = allowsSpoilers;
     previewItem.recipientName = recipientName;
     previewItem.sendPressed = ^(UIImage *currentItem)
     {
@@ -78,6 +89,25 @@
     }];
     [itemViews addObject:sendItem];
     
+    TGMenuSheetButtonItemView *spoilerItem = nil;
+    if (allowsSpoilers)
+    {
+        __block __weak TGMenuSheetButtonItemView *weakSpoilerItem = nil;
+        spoilerItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Attachment.EnableSpoiler") type:TGMenuSheetButtonTypeDefault action:^
+        {
+            __strong TGClipboardPreviewItemView *strongPreviewItem = weakPreviewItem;
+            if (strongPreviewItem == nil)
+                return;
+            bool covers = ![self selectedItems:strongPreviewItem.selectionContext.selectedItems allHaveSpoilerInContext:strongPreviewItem.editingContext];
+            for (NSObject<TGMediaEditableItem> *item in strongPreviewItem.selectionContext.selectedItems)
+                [strongPreviewItem.editingContext setHasSpoiler:covers forItem:item];
+            [weakSpoilerItem setTitle:TGLocalized(covers ? @"Attachment.DisableSpoiler" : @"Attachment.EnableSpoiler")];
+        }];
+        weakSpoilerItem = spoilerItem;
+        [itemViews addObject:spoilerItem];
+    }
+    __weak TGMenuSheetButtonItemView *weakSelectionSpoilerItem = spoilerItem;
+    
     __weak TGMenuSheetButtonItemView *weakSendItem = sendItem;
     previewItem.selectionChanged = ^(NSUInteger count)
     {
@@ -91,6 +121,9 @@
         }
         
         strongSendItem.userInteractionEnabled = count > 0;
+        __strong TGMenuSheetButtonItemView *strongSpoilerItem = weakSelectionSpoilerItem;
+        strongSpoilerItem.userInteractionEnabled = count > 0;
+        [strongSpoilerItem setTitle:TGLocalized([self selectedItems:strongPreviewItem.selectionContext.selectedItems allHaveSpoilerInContext:strongPreviewItem.editingContext] ? @"Attachment.DisableSpoiler" : @"Attachment.EnableSpoiler")];
         [strongPreviewItem setCollapsed:count == 0 animated:true];
     };
     
@@ -108,7 +141,7 @@
 
 }
 
-+ (void)presentGalleryInParentController:(TGViewController *)parentController context:(id<LegacyComponentsContext>)context images:(NSArray *)images hasCaption:(bool)hasCaption hasTimer:(bool)hasTimer recipientName:(NSString *)recipientName completed:(void (^)(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem))completed
++ (void)presentGalleryInParentController:(TGViewController *)parentController context:(id<LegacyComponentsContext>)context images:(NSArray *)images hasCaption:(bool)hasCaption hasTimer:(bool)hasTimer allowsSpoilers:(bool)allowsSpoilers recipientName:(NSString *)recipientName completed:(void (^)(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem))completed
 {
     if (images.count == 0)
         return;
@@ -118,6 +151,7 @@
         [selectionContext setItem:(id<TGMediaSelectableItem>)image selected:true];
     
     TGMediaEditingContext *editingContext = [[TGMediaEditingContext alloc] init];
+    editingContext.spoilersAllowed = allowsSpoilers;
     
     TGClipboardGalleryMixin *mixin = [[TGClipboardGalleryMixin alloc] initWithContext:context image:images[0] images:images parentController:parentController thumbnailImage:nil selectionContext:selectionContext editingContext:editingContext suggestionContext:nil hasCaptions:hasCaption hasTimer:hasTimer recipientName:recipientName];
     
@@ -148,6 +182,7 @@
         NSArray *entities = [editingContext entitiesForItem:asset];
         id<TGMediaEditAdjustments> adjustments = [editingContext adjustmentsForItem:asset];
         NSNumber *timer = [editingContext timerForItem:asset];
+        bool hasSpoiler = [editingContext hasSpoilerForItem:asset];
         
         SSignal *inlineSignal = [[SSignal single:asset] map:^id(UIImage *image)
         {
@@ -155,6 +190,8 @@
             dict[@"type"] = @"editedPhoto";
             dict[@"image"] = image;
             
+            if (hasSpoiler)
+                dict[@"spoiler"] = @true;
             if (timer != nil)
                 dict[@"timer"] = timer;
             
@@ -199,6 +236,8 @@
             if (adjustments.paintingData.stickers.count > 0)
                 dict[@"stickers"] = adjustments.paintingData.stickers;
             
+            if (hasSpoiler)
+                dict[@"spoiler"] = @true;
             if (timer != nil)
                 dict[@"timer"] = timer;
             

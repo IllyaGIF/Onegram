@@ -55,6 +55,7 @@ typedef enum {
 @property (nonatomic, strong) TGModernConversationCompanion *companion;
 @property (nonatomic) bool shouldIgnoreAppearAnimationOnce;
 @property (nonatomic) bool shouldOpenKeyboardOnce;
+@property (nonatomic, strong) NSNumber *nextUnreadChatFolderId;
 
 @property (nonatomic) bool canOpenKeyboardWhileInTransition;
 
@@ -84,6 +85,7 @@ typedef enum {
 - (void)setHasUnseenMessagesBelow:(bool)hasUnseenMessagesBelow;
 - (void)setUnreadMessageRangeIfAppropriate:(TGMessageRange)unreadMessageRange;
 
+- (void)updateScreenshotProtection;
 - (void)scrollToMessage:(int32_t)messageId peerId:(int64_t)peerId sourceMessageId:(int32_t)sourceMessageId animated:(bool)animated;
 - (void)openMediaFromMessage:(int32_t)messageId peerId:(int64_t)peerId cancelPIP:(bool)cancelPIP;
 - (void)openMediaFromMessage:(int32_t)messageId peerId:(int64_t)peerId instant:(bool)instant;
@@ -98,6 +100,8 @@ typedef enum {
 - (void)presentPollOptionInputForMessage:(int32_t)messageId;
 - (void)handleSingleTapForMessage:(int32_t)messageId peerId:(int64_t)peerId groupedId:(int64_t)groupedId;
 - (void)handleDoubleTapForMessage:(int32_t)messageId peerId:(int64_t)peerId groupedId:(int64_t)groupedId;
+- (void)presentDiceTooltipForEmoji:(NSString *)emoji;
+- (void)animateDiceSuccessWithConfetti:(bool)showsConfetti;
 - (void)temporaryHighlightMessage:(int32_t)messageId automatically:(bool)automatically;
 - (void)temporaryHighlightMessage:(int32_t)messageId grouped:(bool)grouped automatically:(bool)automatically;
 - (void)showActionsMenuForLink:(NSString *)url webPage:(TGWebPageMediaAttachment *)webPage;
@@ -174,6 +178,7 @@ typedef enum {
 - (void)setPaidMessageStars:(int64_t)paidMessageStars;
 - (void)updateControllerShouldHideInputTextByDefault;
 
+- (int64_t)peerId;
 - (void)openEmbed:(TGWebPageMediaAttachment *)webPage forMessageId:(int32_t)messageId peerId:(int64_t)peerId;
 - (void)openEmbedFromMessageId:(int32_t)messageId peerId:(int64_t)peerId cancelPIP:(bool)cancelPIP;
 
@@ -195,6 +200,7 @@ typedef enum {
 
 - (void)setLoadingMessages:(bool)loadingMessages;
 - (void)messagesDeleted:(NSArray *)messageIds;
+- (void)presentUndoBarWithText:(NSString *)text undo:(void (^)(void))undo;
 
 - (void)pushEarliestUnreadMessageId:(int32_t)messageId;
 

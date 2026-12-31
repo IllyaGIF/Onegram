@@ -124,10 +124,12 @@ struct MseSession {
     static void destroy(MseSession*);
 };
 
+u32 mseSessionOf(StringView url);
 Ref<MseSession> findMseSession(u32, const void* owner);
 u32 createMseSession(const void* owner);
 void destroyMseSession(u32, const void* owner);
 void destroyMseSessions(const void* owner);
+void relieveMseMemory();
 u32 addMseBuffer(u32, const void*, bool audioOnly);
 void removeMseBuffer(u32, const void*, u32 buffer);
 void cancelMseAppend(u32, const void*, u32 buffer);

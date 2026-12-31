@@ -5,8 +5,11 @@
 #import "TGCollectionItemView.h"
 #import "TGApplication.h"
 #import "TGOnegramSettings.h"
-#import "TGMessageReactionsLayout.h"
-#import "TGMessageReactionGlyphView.h"
+#import "TGReactionAnimations.h"
+#import "TGReactionCatalog.h"
+#import "TGReactionFlightView.h"
+#import "TGReactionItemView.h"
+#import "TGReactionPickerView.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGFont.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGImageUtils.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGImageBlur.h"
@@ -21,35 +24,18 @@ static void TGMessageContextMenuApplyShadow(UIView *view, CGFloat cornerRadius)
 static const CGFloat TGChatActionsMenuScale = 0.82225f;
 static const CGFloat TGMessageMenuRowHeight = 44.0f;
 static const CGFloat TGMessageMenuSectionSpacing = 8.0f;
-static const CGFloat TGMessageMenuReactionItemSize = 44.0f;
-static const CGFloat TGMessageMenuReactionInset = 6.0f;
-static const NSUInteger TGMessageMenuCollapsedReactionLimit = 8;
+static const CGFloat TGMessageMenuIOSReactionSpacing = 7.0f;
+static const CGFloat TGMessageMenuIOSReactionSideInset = 17.0f;
+static const CGFloat TGMessageMenuIOSReactionOverhang = 22.0f;
+static const CGFloat TGMessageMenuIOSReactionTailInset = 4.0f;
+static const CGFloat TGMessageMenuIOSReactionCornerRadius = 23.0f;
+static const CGFloat TGMessageMenuAndroidReactionTailOffset = 40.0f;
+static const CGFloat TGMessageMenuAndroidExpandedReactionFraction = 0.35f;
+static const NSTimeInterval TGMessageMenuReactionExpansionDuration = 0.4;
 static NSString *const TGMessageMenuMoreAction = @"__more";
 static NSString *const TGMessageMenuBackAction = @"__back";
 static const CGFloat TGMessageMenuIOSMinimumPreviewHeight = 96.0f;
 static const NSTimeInterval TGMessageMenuIOSDismissDuration = 0.28;
-
-static id TGMessageMenuInterpolatedValue(id from, id to, CGFloat progress)
-{
-    if ([from isKindOfClass:[NSNumber class]] && [to isKindOfClass:[NSNumber class]])
-        return [NSNumber numberWithDouble:[from doubleValue] + ([to doubleValue] - [from doubleValue]) * progress];
-    if (![from isKindOfClass:[NSValue class]] || ![to isKindOfClass:[NSValue class]])
-        return nil;
-    const char *type = [(NSValue *)from objCType];
-    if (strcmp(type, @encode(CGPoint)) == 0)
-    {
-        CGPoint a = [from CGPointValue];
-        CGPoint b = [to CGPointValue];
-        return [NSValue valueWithCGPoint:CGPointMake(a.x + (b.x - a.x) * progress, a.y + (b.y - a.y) * progress)];
-    }
-    if (strcmp(type, @encode(CGRect)) == 0)
-    {
-        CGRect a = [from CGRectValue];
-        CGRect b = [to CGRectValue];
-        return [NSValue valueWithCGRect:CGRectMake(a.origin.x + (b.origin.x - a.origin.x) * progress, a.origin.y + (b.origin.y - a.origin.y) * progress, a.size.width + (b.size.width - a.size.width) * progress, a.size.height + (b.size.height - a.size.height) * progress)];
-    }
-    return nil;
-}
 
 static CGFloat TGMessageMenuSpringProgress(CGFloat damping, CGFloat omega, CGFloat time)
 {
@@ -75,7 +61,7 @@ static void TGMessageMenuAnimateSpring(CALayer *layer, NSString *keyPath, id fro
     {
         CGFloat fraction = (CGFloat)index / (CGFloat)(count - 1);
         CGFloat progress = index == count - 1 ? 1.0f : TGMessageMenuSpringProgress(damping, omega, fraction * (CGFloat)duration);
-        id value = TGMessageMenuInterpolatedValue(from, to, progress);
+        id value = TGReactionInterpolatedValue(from, to, progress);
         if (value == nil)
             return;
         [values addObject:value];
@@ -551,6 +537,9 @@ static CGFloat TGMessageMenuIconHorizontalOffset(UIImage *image)
 
 @end
 
+@interface TGMessageContextMenu () <UIScrollViewDelegate>
+@end
+
 @implementation TGMessageContextMenu
 {
     TGMessageContextMenuStyle _style;
@@ -562,21 +551,16 @@ static CGFloat TGMessageMenuIconHorizontalOffset(UIImage *image)
     UIView *_toolbarShadow;
     UIView *_toolbar;
     NSArray *_toolbarActions;
-    UIView *_tailLarge;
-    UIView *_tailSmall;
     CGFloat _menuScale;
     UIView *_card;
     UIScrollView *_rows;
     NSMutableArray *_rowButtons;
     NSMutableArray *_separators;
-    UIScrollView *_reactionBar;
+    TGReactionPickerView *_reactionPicker;
     UIImageView *_preview;
     CGRect _sourceRect;
     NSArray *_sections;
     NSMutableDictionary *_accessoryViews;
-    NSArray *_reactions;
-    NSArray *_chosenReactions;
-    bool _customReactionsAvailable;
     UIColor *_surfaceColor;
     UIColor *_textColor;
     UIColor *_destructiveColor;
@@ -585,7 +569,6 @@ static CGFloat TGMessageMenuIconHorizontalOffset(UIImage *image)
     UIButton *_trackedButton;
     bool _trackingMoved;
     CGPoint _trackingStart;
-    bool _expanded;
     bool _dismissing;
     __weak UIView *_anchorButton;
     bool _detailedRows;
@@ -593,14 +576,11 @@ static CGFloat TGMessageMenuIconHorizontalOffset(UIImage *image)
     OGCurrentGlassView *_actionGlass;
     CGPoint _pressPoint;
     CGFloat _scrollStep;
-    NSUInteger _collapsedReactionCapacity;
     NSArray *_mainSections;
     NSArray *_moreActions;
     bool _submenuVisible;
     bool _presented;
-    bool _reactionsAppeared;
-    bool _outgoingLayout;
-    UIView *_reactionShadow;
+    bool _reactionChosen;
     void (^_dismissCompletion)(void);
     CGFloat _mainReactionY;
     CGFloat _mainPreviewY;
@@ -609,9 +589,7 @@ static CGFloat TGMessageMenuIconHorizontalOffset(UIImage *image)
     UIScrollView *_stack;
     bool _scrollLayout;
     bool _telegramDesign;
-    UIView *_reactionGlassClip;
-    OGCurrentGlassView *_reactionGlass;
-    CGFloat _stackMaximumOffset;
+    CGFloat _stackRestingOffset;
 }
 
 static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t columns, size_t rows, CGFloat reduction)
@@ -675,6 +653,13 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     return [TGOnegramSettings integerForKey:TGOnegramSettingGeneralMessageMenuStyle] == TGMessageContextMenuStyleAndroid ? TGMessageContextMenuStyleAndroid : TGMessageContextMenuStyleIOS;
 }
 
++ (void)prepareReactionsForWidth:(CGFloat)width
+{
+    TGReactionPickerLayout layout = [self currentStyle] == TGMessageContextMenuStyleAndroid ? TGReactionPickerLayoutAndroid : TGReactionPickerLayoutIOS;
+    CGFloat menuScale = (CGFloat)[TGOnegramSettings integerForKey:TGOnegramSettingMessagesMenuScale] / 100.0f;
+    [TGReactionCatalog prepareTopReactionsWithSide:[TGReactionPickerView itemSideForLayout:layout containerWidth:width / MAX(0.7f, MIN(1.3f, menuScale))]];
+}
+
 - (instancetype)initWithActions:(NSArray *)actions style:(TGMessageContextMenuStyle)style sourceRect:(CGRect)sourceRect previewImage:(UIImage *)previewImage backgroundImage:(UIImage *)backgroundImage
 {
     self = [super initWithFrame:CGRectZero];
@@ -718,6 +703,7 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
             _stack.showsHorizontalScrollIndicator = false;
             _stack.scrollsToTop = false;
             _stack.scrollEnabled = false;
+            _stack.delegate = self;
             [self addSubview:_stack];
             [_stack addSubview:_backdrop];
         }
@@ -747,14 +733,6 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
             [_toolbarShadow addSubview:_toolbar];
             for (UIView *shadowView in @[_cardShadow, _toolbarShadow])
                 TGMessageContextMenuApplyShadow(shadowView, 0.0f);
-            _tailLarge = [[UIView alloc] init];
-            _tailLarge.backgroundColor = _surfaceColor;
-            _tailLarge.userInteractionEnabled = false;
-            [_contents addSubview:_tailLarge];
-            _tailSmall = [[UIView alloc] init];
-            _tailSmall.backgroundColor = _surfaceColor;
-            _tailSmall.userInteractionEnabled = false;
-            [_contents addSubview:_tailSmall];
         }
         _card = [[UIView alloc] init];
         _card.backgroundColor = _surfaceColor;
@@ -771,31 +749,7 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
             _actionGlass = [self createGlassView];
             [_card insertSubview:_actionGlass belowSubview:_rows];
         }
-        if (style == TGMessageContextMenuStyleIOS)
-        {
-            _reactionShadow = [[UIView alloc] init];
-            _reactionShadow.backgroundColor = _telegramDesign ? [UIColor clearColor] : _surfaceColor;
-            _reactionShadow.userInteractionEnabled = false;
-            _reactionShadow.hidden = true;
-            [_contents addSubview:_reactionShadow];
-            if (_telegramDesign)
-            {
-                _reactionGlassClip = [[UIView alloc] init];
-                _reactionGlassClip.userInteractionEnabled = false;
-                _reactionGlassClip.clipsToBounds = true;
-                _reactionGlassClip.layer.anchorPoint = CGPointZero;
-                [_reactionShadow addSubview:_reactionGlassClip];
-                _reactionGlass = [self createGlassView];
-                [_reactionGlassClip addSubview:_reactionGlass];
-            }
-        }
-        _reactionBar = [[UIScrollView alloc] init];
-        _reactionBar.showsVerticalScrollIndicator = false;
-        _reactionBar.showsHorizontalScrollIndicator = false;
-        _reactionBar.backgroundColor = _telegramDesign ? [UIColor clearColor] : _surfaceColor;
-        _reactionBar.clipsToBounds = true;
-        _reactionBar.hidden = true;
-        [_contents addSubview:_reactionBar];
+        [self createReactionPicker];
         
         NSMutableArray *infoActions = [[NSMutableArray alloc] init];
         NSMutableArray *mainActions = [[NSMutableArray alloc] init];
@@ -809,8 +763,8 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
                 [fallback setTitleColor:_textColor forState:UIControlStateNormal];
                 fallback.titleLabel.font = TGSystemFontOfSize(16);
                 [fallback addTarget:self action:@selector(openReactionPicker) forControlEvents:UIControlEventTouchUpInside];
-                [_reactionBar addSubview:fallback];
-                _reactionBar.hidden = false;
+                _reactionPicker.pendingView = fallback;
+                _reactionPicker.hidden = false;
             }
             else if ([name isEqualToString:@"messageTime"] || [name isEqualToString:@"readDate"] || [name isEqualToString:@"reactedList"] || [name isEqualToString:@"seenList"])
                 [infoActions addObject:action];
@@ -881,6 +835,11 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     return self;
 }
 
+- (void)dealloc
+{
+    _stack.delegate = nil;
+}
+
 - (OGCurrentGlassView *)createGlassView
 {
     OGCurrentGlassView *glassView = [[OGCurrentGlassView alloc] init];
@@ -888,6 +847,32 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     [TGCurrentStyle configureGlassView:glassView dark:TGPresentation.current.pallete.isDark];
     glassView.tint = OGCurrentGlassTintPanel;
     return glassView;
+}
+
+- (void)createReactionPicker
+{
+    OGCurrentGlassView *(^glassFactory)(void) = _telegramDesign ? ^OGCurrentGlassView *
+    {
+        return [self createGlassView];
+    } : nil;
+    _reactionPicker = [[TGReactionPickerView alloc] initWithLayout:_style == TGMessageContextMenuStyleAndroid ? TGReactionPickerLayoutAndroid : TGReactionPickerLayoutIOS surfaceColor:_surfaceColor textColor:_textColor glassFactory:glassFactory];
+    _reactionPicker.expandImage = TGMessageMenuIcon(@"expand", _textColor);
+    _reactionPicker.customReactionImage = TGMessageMenuIcon(@"customReactions", _textColor);
+    _reactionPicker.hidden = true;
+    __weak TGMessageContextMenu *weakSelf = self;
+    _reactionPicker.reactionSelected = ^(TGReactionItemView *itemView, bool large)
+    {
+        [weakSelf selectReactionWithItemView:itemView large:large];
+    };
+    _reactionPicker.customReactionRequested = ^
+    {
+        [weakSelf customReactionsPressed];
+    };
+    _reactionPicker.expansionRequested = ^
+    {
+        [weakSelf expandReactions];
+    };
+    [_contents addSubview:_reactionPicker];
 }
 
 - (bool)usesGlassRows
@@ -1120,78 +1105,51 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     [self layoutIfNeeded];
 }
 
+- (void)setPreviewMode:(bool)previewMode
+{
+    _previewMode = previewMode;
+    _reactionPicker.staticContents = previewMode;
+}
+
 - (void)setReactions:(NSArray *)reactions chosenReactions:(NSArray *)chosenReactions customReactionsAvailable:(bool)customReactionsAvailable
 {
-    NSMutableArray *ordered = [[NSMutableArray alloc] init];
-    NSArray *preferred = @[@"❤️", @"🔥", @"👏", @"🙈", @"🐳", @"😈", @"🤡"];
-    for (NSString *candidate in preferred)
-        for (NSString *reaction in reactions)
-            if ([[candidate stringByReplacingOccurrencesOfString:@"\uFE0F" withString:@""] isEqualToString:[reaction stringByReplacingOccurrencesOfString:@"\uFE0F" withString:@""]])
-                [ordered addObject:reaction];
-    for (NSString *reaction in reactions)
-        if (![ordered containsObject:reaction])
-            [ordered addObject:reaction];
-    _reactions = [TGMessageReactionItem reactionsOrderedForDisplay:ordered];
-    _chosenReactions = [chosenReactions copy];
-    _customReactionsAvailable = customReactionsAvailable;
-    CGFloat previousWidth = _reactionBar.hidden ? 0.0f : _reactionBar.layer.bounds.size.width;
-    _reactionBar.hidden = _reactions.count == 0 && !_customReactionsAvailable;
-    [self rebuildReactions];
+    if (_dismissing)
+        return;
+    [_reactionPicker setReactions:reactions chosenReactions:chosenReactions customReactionsAvailable:customReactionsAvailable];
+    _reactionPicker.hidden = reactions.count == 0 && !customReactionsAvailable;
     [self setNeedsLayout];
-    if (_presented && !_dismissing)
+    if (self.superview != nil)
     {
         [self layoutIfNeeded];
-        [self animateReactionsAppearanceFromWidth:previousWidth];
+        [self animateReactionsAppearance];
     }
 }
 
-- (bool)isChosenReaction:(NSString *)reaction
+- (void)setReactionSections:(NSArray *)sections
 {
-    NSString *key = [TGMessageReactionItem keyForReaction:reaction];
-    for (NSString *chosen in _chosenReactions)
-        if ([[TGMessageReactionItem keyForReaction:chosen] isEqualToString:key])
-            return true;
-    return false;
+    [_reactionPicker setSections:sections];
+    [self setNeedsLayout];
 }
 
-- (UIButton *)reactionBarButtonWithIcon:(NSString *)icon tag:(NSInteger)tag accessibilityLabel:(NSString *)accessibilityLabel action:(SEL)action
+- (void)animateReactionsAppearance
 {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.tag = tag;
-    button.accessibilityLabel = accessibilityLabel;
-    [button setImage:TGMessageMenuIcon(icon, _textColor) forState:UIControlStateNormal];
-    if (_style == TGMessageContextMenuStyleAndroid)
+    if (!_reactionPicker.hidden && _reactionPicker.bounds.size.width > FLT_EPSILON)
+        [_reactionPicker animateAppearance];
+}
+
+- (void)expandReactions
+{
+    if (_dismissing || _reactionPicker.expanded)
+        return;
+    [self setSubmenuVisible:false];
+    if (self.reactionSectionsRequested != nil)
+        self.reactionSectionsRequested();
+    [_reactionPicker expand];
+    [UIView animateWithDuration:TGMessageMenuReactionExpansionDuration delay:0.0 options:TGReactionSpringAnimationOptions() animations:^
     {
-        button.backgroundColor = [_textColor colorWithAlphaComponent:0.12f];
-        button.layer.cornerRadius = (TGMessageMenuReactionItemSize - 4.0f) / 2.0f;
-    }
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return button;
-}
-
-- (void)rebuildReactions
-{
-    for (UIView *view in [_reactionBar.subviews copy])
-        [view removeFromSuperview];
-    NSUInteger capacity = _collapsedReactionCapacity != 0 ? _collapsedReactionCapacity : TGMessageMenuCollapsedReactionLimit;
-    bool collapsible = _reactions.count > capacity || _customReactionsAvailable;
-    NSUInteger count = _expanded ? _reactions.count : MIN(collapsible ? MAX((NSUInteger)1, capacity - 1) : capacity, _reactions.count);
-    for (NSUInteger i = 0; i < count; i++)
-    {
-        NSString *reaction = _reactions[i];
-        TGMessageReactionGlyphButton *button = [[TGMessageReactionGlyphButton alloc] initWithReaction:reaction glyphSide:32.0f];
-        button.tag = i;
-        button.glyphView.placeholderColor = [_textColor colorWithAlphaComponent:0.12f];
-        button.layer.cornerRadius = (TGMessageMenuReactionItemSize - 4.0f) / 2.0f;
-        if ([self isChosenReaction:reaction])
-            button.backgroundColor = [TGPresentation.current.pallete.accentColor colorWithAlphaComponent:0.2];
-        [button addTarget:self action:@selector(reactionPressed:) forControlEvents:UIControlEventTouchUpInside];
-        [_reactionBar addSubview:button];
-    }
-    if (_expanded && _customReactionsAvailable)
-        [_reactionBar addSubview:[self reactionBarButtonWithIcon:@"customReactions" tag:-2 accessibilityLabel:TGLocalized(@"MessageReactions.CustomReaction") action:@selector(customReactionsPressed)]];
-    if (collapsible || _expanded)
-        [_reactionBar addSubview:[self reactionBarButtonWithIcon:@"expand" tag:-1 accessibilityLabel:_expanded ? TGLocalized(@"Common.Cancel") : TGLocalized(@"Common.More") action:@selector(expandPressed)]];
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    } completion:nil];
 }
 
 - (TGMessageContextMenuStyle)style
@@ -1247,8 +1205,25 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     CGFloat height = bounds.size.height / scale;
     CGFloat top = MAX(12, self.contentInsets.top + 6) / scale;
     CGFloat bottom = height - MAX(12, self.contentInsets.bottom + 6) / scale;
-    CGFloat reactionHeight = _reactionBar.hidden ? 0 : TGMessageMenuReactionItemSize + TGMessageMenuReactionInset * 2;
+    CGFloat reactionHeight = _reactionPicker.hidden ? 0 : [_reactionPicker collapsedHeight];
     return ([self androidStackHeightForAvailableHeight:MAX(0, bottom - top) reactionHeight:reactionHeight] - 2.0f) * scale;
+}
+
+- (void)keepReactionBarVisible
+{
+    CGFloat scale = _reactionPicker.transform.a;
+    CGFloat reactionHeight = _reactionPicker.bounds.size.height * scale;
+    if (!_stack.scrollEnabled || reactionHeight <= FLT_EPSILON)
+        return;
+    CGFloat lowestY = _mainCardY - TGMessageMenuIOSReactionSpacing * scale - reactionHeight;
+    CGFloat reactionY = MAX(_mainReactionY, MIN(_mainReactionY + _stack.contentOffset.y / _contents.transform.a, lowestY));
+    _reactionPicker.center = CGPointMake(_reactionPicker.center.x, reactionY + reactionHeight / 2.0f);
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView
+{
+    if (scrollView == _stack && !_dismissing)
+        [self keepReactionBarVisible];
 }
 
 - (void)updateSourceRect:(CGRect)sourceRect
@@ -1282,7 +1257,6 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     CGFloat scale = anchor != nil ? TGChatActionsMenuScale : _menuScale * [TGMessageContextMenu screenScaleForStyle:_style];
     CGFloat width = self.bounds.size.width / scale;
     CGFloat height = self.bounds.size.height / scale;
-    _contents.transform = CGAffineTransformIdentity;
     _contents.bounds = CGRectMake(0, 0, width, height);
     _contents.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
     _contents.transform = CGAffineTransformMakeScale(scale, scale);
@@ -1324,25 +1298,13 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
             cardWidth = MIN(width - sideInset * 2, MIN(290.0f, MAX(230.0f, 10.0f + 12.0f + 28.0f + 12.0f + titleWidth + 12.0f + 10.0f)));
     }
     
-    CGFloat maximumReactionWidth = MIN(320, width - sideInset * 2);
-    NSUInteger columns = MAX((NSUInteger)1, (NSUInteger)((maximumReactionWidth - TGMessageMenuReactionInset * 2) / TGMessageMenuReactionItemSize));
-    NSUInteger collapsedCapacity = MIN(TGMessageMenuCollapsedReactionLimit, columns);
-    if (collapsedCapacity != _collapsedReactionCapacity)
-    {
-        _collapsedReactionCapacity = collapsedCapacity;
-        if (_reactions != nil)
-            [self rebuildReactions];
-    }
-    NSUInteger buttons = 0;
-    for (UIView *view in _reactionBar.subviews)
-        if ([view isKindOfClass:[UIButton class]])
-            buttons++;
-    bool reactionsPending = _reactions == nil;
-    CGFloat reactionWidth = _expanded ? maximumReactionWidth : MIN(maximumReactionWidth, reactionsPending ? 180.0f : buttons * TGMessageMenuReactionItemSize + TGMessageMenuReactionInset * 2);
-    NSUInteger rowsCount = _expanded ? (NSUInteger)ceil((CGFloat)buttons / columns) : 1;
-    CGFloat reactionContentHeight = rowsCount * TGMessageMenuReactionItemSize + TGMessageMenuReactionInset * 2;
-    CGFloat reactionHeight = (_reactionBar.hidden || buttons == 0) ? 0 : (_expanded ? MIN(reactionContentHeight, MAX(TGMessageMenuReactionItemSize + TGMessageMenuReactionInset * 2, availableHeight * 0.35f)) : TGMessageMenuReactionItemSize + TGMessageMenuReactionInset * 2);
-    CGFloat reactionGap = reactionHeight > 0 ? (android ? 14 : 8) : 0;
+    CGFloat reactionScale = android ? 1.0f : 1.0f / [TGMessageContextMenu screenScaleForStyle:_style];
+    CGFloat maximumReactionWidth = android ? MIN(320, width - sideInset * 2) : width / reactionScale;
+    CGFloat maximumReactionHeight = android ? availableHeight * TGMessageMenuAndroidExpandedReactionFraction : availableHeight / reactionScale;
+    CGSize reactionSize = _reactionPicker.hidden ? CGSizeZero : [_reactionPicker sizeForContainerWidth:maximumReactionWidth maximumHeight:maximumReactionHeight];
+    CGFloat reactionWidth = reactionSize.width * reactionScale;
+    CGFloat reactionHeight = reactionSize.height * reactionScale;
+    CGFloat reactionGap = reactionHeight > 0 ? (android ? 14 : TGMessageMenuIOSReactionSpacing * reactionScale) : 0;
     
     CGFloat rowsHeight = [self rowsContentHeight];
     CGFloat toolsHeight = _toolbarActions.count == 0 ? 0 : 52;
@@ -1399,21 +1361,10 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
         cardX = (outgoing && !self.previewMode) ? reactionX + reactionWidth - cardWidth : reactionX;
         cardX = MAX(sideInset, MIN(cardX, width - cardWidth - sideInset));
         
-        bool showTail = reactionHeight > 0 && !_expanded;
-        _tailLarge.hidden = !showTail;
-        _tailSmall.hidden = !showTail;
-        if (showTail)
-        {
-            CGFloat tailX = reactionX + reactionWidth - 40.0f;
-            _tailLarge.frame = CGRectMake(tailX - 6.0f, reactionY + reactionHeight - 4.0f, 12.0f, 12.0f);
-            _tailLarge.layer.cornerRadius = 6.0f;
-            _tailSmall.frame = CGRectMake(tailX + 6.0f, reactionY + reactionHeight + 9.0f, 6.0f, 6.0f);
-            _tailSmall.layer.cornerRadius = 3.0f;
-        }
+        _reactionPicker.tailX = reactionWidth - TGMessageMenuAndroidReactionTailOffset;
     }
     else
     {
-        _outgoingLayout = outgoing;
         if (!_submenuVisible)
             _scrollLayout = _stack != nil && !self.previewMode && reactionHeight + reactionGap + previewHeight + (rowsHeight > 0 ? 8 : 0) + rowsHeight > availableHeight + 0.5f;
         if (_submenuVisible)
@@ -1455,34 +1406,26 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
         }
         cardX = outgoing ? CGRectGetMaxX(sourceRect) - cardWidth : sourceRect.origin.x;
         cardX = MAX(sideInset, MIN(cardX, width - cardWidth - sideInset));
-        reactionX = outgoing ? CGRectGetMaxX(sourceRect) - reactionWidth : sourceRect.origin.x;
-        reactionX = MAX(sideInset, MIN(reactionX, width - reactionWidth - sideInset));
+        CGFloat reactionSideInset = TGMessageMenuIOSReactionSideInset * reactionScale;
+        CGFloat reactionOverhang = TGMessageMenuIOSReactionOverhang * reactionScale;
+        CGFloat tailInset = TGMessageMenuIOSReactionTailInset * reactionScale;
+        CGFloat tailMargin = TGMessageMenuIOSReactionCornerRadius * reactionScale;
+        reactionX = outgoing ? CGRectGetMinX(sourceRect) - reactionOverhang - tailInset : CGRectGetMaxX(sourceRect) - reactionWidth + reactionOverhang;
+        reactionX = MAX(reactionSideInset, MIN(reactionX, width - reactionWidth - reactionSideInset));
+        CGFloat tailX = outgoing ? MAX(reactionX + tailMargin, CGRectGetMinX(sourceRect)) : MIN(reactionX + reactionWidth - tailMargin, CGRectGetMaxX(sourceRect) - tailInset);
+        _reactionPicker.tailX = (tailX - reactionX) / reactionScale;
+        _reactionPicker.tailTurnsLeft = outgoing;
         if (!self.previewMode)
         {
             _cardShadow.layer.anchorPoint = CGPointMake(outgoing ? 1.0f : 0.0f, 0.0f);
             _card.layer.anchorPoint = CGPointZero;
-            _reactionBar.layer.anchorPoint = CGPointMake(outgoing ? 1.0f : 0.0f, 0.5f);
-            _reactionShadow.layer.anchorPoint = _reactionBar.layer.anchorPoint;
         }
     }
     
-    _reactionBar.frame = CGRectMake(reactionX, reactionY, reactionWidth, reactionHeight);
-    _reactionBar.layer.cornerRadius = _expanded ? 20 : reactionHeight / 2.0f;
-    if (_reactionShadow != nil)
-    {
-        _reactionShadow.frame = _reactionBar.frame;
-        _reactionShadow.layer.cornerRadius = _reactionBar.layer.cornerRadius;
-        _reactionShadow.hidden = _reactionBar.hidden || reactionHeight <= FLT_EPSILON || self.previewMode;
-        if (!_reactionShadow.hidden)
-            TGMessageContextMenuApplyShadow(_reactionShadow, _reactionShadow.layer.cornerRadius);
-        if (_reactionGlassClip != nil)
-        {
-            _reactionGlassClip.frame = _reactionShadow.bounds;
-            _reactionGlassClip.layer.cornerRadius = _reactionShadow.layer.cornerRadius;
-            _reactionGlass.frame = _reactionGlassClip.bounds;
-            _reactionGlass.cornerRadius = _reactionShadow.layer.cornerRadius;
-        }
-    }
+    _reactionPicker.transform = CGAffineTransformMakeScale(reactionScale, reactionScale);
+    _reactionPicker.bounds = CGRectMake(0.0f, 0.0f, reactionSize.width, reactionSize.height);
+    _reactionPicker.center = CGPointMake(reactionX + reactionWidth / 2.0f, reactionY + reactionHeight / 2.0f);
+    [_reactionPicker setNeedsLayout];
     if (_stack != nil)
     {
         bool scrolling = _scrollLayout && anchor == nil && !android;
@@ -1495,14 +1438,20 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
         _stack.alwaysBounceVertical = scrolling;
         _backdrop.frame = CGRectMake(0, 0, contentSize.width, contentSize.height);
         CGFloat maximumOffset = MAX(0, contentSize.height - self.bounds.size.height);
+        CGFloat restingOffset = maximumOffset;
+        if (_reactionPicker.expanded)
+            restingOffset = 0;
+        else if (scrolling && reactionHeight > FLT_EPSILON)
+            restingOffset = MAX(0, MIN(maximumOffset, (cardY - reactionGap - reactionHeight - top) * scale));
         CGFloat offset = _stack.contentOffset.y;
-        if (!_presented || (fabs(offset - _stackMaximumOffset) < 1.0f && !_stack.dragging && !_stack.decelerating))
-            offset = maximumOffset;
+        if (!_presented || (fabs(offset - _stackRestingOffset) < 1.0f && !_stack.dragging && !_stack.decelerating))
+            offset = restingOffset;
         else
             offset = MAX(0, MIN(offset, maximumOffset));
-        _stackMaximumOffset = maximumOffset;
+        _stackRestingOffset = restingOffset;
         if (fabs(offset - _stack.contentOffset.y) > 0.1f)
             _stack.contentOffset = CGPointMake(0, offset);
+        [self keepReactionBarVisible];
     }
     if (_preview != nil)
     {
@@ -1597,25 +1546,6 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
             rowY += rowHeight;
         }
     }
-    
-    NSUInteger index = 0;
-    CGFloat step = _expanded ? (reactionWidth - TGMessageMenuReactionInset * 2) / columns : TGMessageMenuReactionItemSize;
-    for (UIView *view in _reactionBar.subviews)
-    {
-        if (![view isKindOfClass:[UIButton class]])
-            continue;
-        if (reactionsPending)
-        {
-            view.frame = CGRectMake(0, 0, reactionWidth, reactionHeight);
-            continue;
-        }
-        NSUInteger column = _expanded ? index % columns : index;
-        NSUInteger row = _expanded ? index / columns : 0;
-        CGFloat itemX = TGMessageMenuReactionInset + column * step + CGFloor((step - TGMessageMenuReactionItemSize) / 2.0f);
-        view.frame = CGRectMake(itemX + 2.0f, TGMessageMenuReactionInset + row * TGMessageMenuReactionItemSize + 2.0f, TGMessageMenuReactionItemSize - 4.0f, TGMessageMenuReactionItemSize - 4.0f);
-        index++;
-    }
-    _reactionBar.contentSize = CGSizeMake(reactionWidth, reactionContentHeight);
 }
 
 - (void)presentBelowButton:(UIButton *)button
@@ -1826,49 +1756,7 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
         TGMessageMenuAnimateSpring(_cardShadow.layer, @"transform.scale", @0.25f, @1.0f, 0.72f, 0.42, 0.02);
         TGMessageMenuAnimateCurve(_cardShadow.layer, @"opacity", @0.0f, @1.0f, 0.16, decelerate, 0.02);
     }
-    if (_reactions != nil)
-        [self animateReactionsAppearanceFromWidth:0.0f];
-    else if (!_reactionBar.hidden)
-    {
-        TGMessageMenuAnimateCurve(_reactionBar.layer, @"opacity", @0.0f, @1.0f, 0.18, decelerate, 0.0);
-        TGMessageMenuAnimateCurve(_reactionShadow.layer, @"opacity", @0.0f, @1.0f, 0.18, decelerate, 0.0);
-    }
-}
-
-- (void)animateReactionsAppearanceFromWidth:(CGFloat)previousWidth
-{
-    if (_reactionsAppeared || !_presented || _dismissing || _reactionBar.hidden || _reactionBar.bounds.size.height <= FLT_EPSILON)
-        return;
-    _reactionsAppeared = true;
-    CGRect bounds = _reactionBar.layer.bounds;
-    CGFloat collapsedWidth = previousWidth > FLT_EPSILON ? previousWidth : MIN(bounds.size.width, bounds.size.height);
-    TGMessageMenuAnimateSpring(_reactionBar.layer, @"bounds", [NSValue valueWithCGRect:CGRectMake(bounds.origin.x, bounds.origin.y, collapsedWidth, bounds.size.height)], [NSValue valueWithCGRect:bounds], 0.78f, 0.42, 0.0);
-    if (previousWidth <= FLT_EPSILON)
-        TGMessageMenuAnimateCurve(_reactionBar.layer, @"opacity", @0.0f, @1.0f, 0.12, TGMessageMenuDecelerateTiming(), 0.0);
-    if (_reactionShadow != nil)
-    {
-        CGRect shadowBounds = _reactionShadow.layer.bounds;
-        TGMessageMenuAnimateSpring(_reactionShadow.layer, @"bounds", [NSValue valueWithCGRect:CGRectMake(shadowBounds.origin.x, shadowBounds.origin.y, collapsedWidth, shadowBounds.size.height)], [NSValue valueWithCGRect:shadowBounds], 0.78f, 0.42, 0.0);
-        if (previousWidth <= FLT_EPSILON)
-            TGMessageMenuAnimateCurve(_reactionShadow.layer, @"opacity", @0.0f, @1.0f, 0.2, TGMessageMenuDecelerateTiming(), 0.12);
-    }
-    if (_reactionGlassClip != nil)
-    {
-        CGRect clipBounds = _reactionGlassClip.layer.bounds;
-        TGMessageMenuAnimateSpring(_reactionGlassClip.layer, @"bounds", [NSValue valueWithCGRect:CGRectMake(clipBounds.origin.x, clipBounds.origin.y, collapsedWidth, clipBounds.size.height)], [NSValue valueWithCGRect:clipBounds], 0.78f, 0.42, 0.0);
-    }
-    NSMutableArray *buttons = [[NSMutableArray alloc] init];
-    for (UIView *view in _reactionBar.subviews)
-    {
-        if ([view isKindOfClass:[UIButton class]])
-            [buttons addObject:view];
-    }
-    NSUInteger count = buttons.count;
-    for (NSUInteger index = 0; index < count; index++)
-    {
-        NSUInteger order = _outgoingLayout ? count - 1 - index : index;
-        TGMessageMenuAnimateSpring(((UIView *)buttons[index]).layer, @"transform.scale", @0.01f, @1.0f, 0.6f, 0.38, 0.05 + 0.022 * order);
-    }
+    [self animateReactionsAppearance];
 }
 
 - (void)animateLayer:(CALayer *)layer keyPath:(NSString *)keyPath toValue:(id)value duration:(NSTimeInterval)duration timing:(CAMediaTimingFunction *)timing
@@ -1895,14 +1783,14 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     {
         [self animateLayer:_preview.layer keyPath:@"position" toValue:[NSValue valueWithCGPoint:[self previewSourcePosition]] duration:TGMessageMenuIOSDismissDuration timing:TGMessageMenuDecelerateTiming()];
         [self animateLayer:_preview.layer keyPath:@"transform.scale" toValue:@1.0f duration:TGMessageMenuIOSDismissDuration timing:easeInOut];
+        if (_reactionChosen)
+            [self animateLayer:_preview.layer keyPath:@"opacity" toValue:@0.0f duration:TGMessageMenuIOSDismissDuration timing:easeInOut];
     }
-    for (UIView *view in [NSArray arrayWithObjects:_cardShadow, _reactionBar, _reactionShadow, nil])
-    {
-        [self animateLayer:view.layer keyPath:@"opacity" toValue:@0.0f duration:0.18 timing:easeIn];
-        CALayer *presentationLayer = (CALayer *)view.layer.presentationLayer;
-        id scale = [(presentationLayer != nil ? presentationLayer : view.layer) valueForKeyPath:@"transform.scale"];
-        TGMessageMenuAnimateCurve(view.layer, @"transform.scale", scale ?: @1.0f, view == _cardShadow ? @0.4f : @0.7f, 0.22, easeIn, 0.0);
-    }
+    [_reactionPicker animateDisappearance];
+    [self animateLayer:_cardShadow.layer keyPath:@"opacity" toValue:@0.0f duration:0.18 timing:easeIn];
+    CALayer *cardPresentationLayer = (CALayer *)_cardShadow.layer.presentationLayer;
+    id cardScale = [(cardPresentationLayer != nil ? cardPresentationLayer : _cardShadow.layer) valueForKeyPath:@"transform.scale"];
+    TGMessageMenuAnimateCurve(_cardShadow.layer, @"transform.scale", cardScale ?: @1.0f, @0.4f, 0.22, easeIn, 0.0);
 }
 
 - (void)completeDismissal
@@ -1929,6 +1817,7 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
         UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _rowButtons.count != 0 ? (id)_rowButtons[0] : _card);
         return;
     }
+    [self animateReactionsAppearance];
     self.alpha = 0;
     if (_anchorButton != nil)
     {
@@ -1981,6 +1870,12 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     {
         [self setTrackedButton:nil];
     }
+    [_reactionPicker finishHighlightingAndSelect:false];
+}
+
+- (bool)highlightReactionAtPoint:(CGPoint)point
+{
+    return !_reactionPicker.hidden && [_reactionPicker highlightReactionAtPoint:[self convertPoint:point toView:_reactionPicker]];
 }
 
 - (UIButton *)trackableButtonAtPoint:(CGPoint)point
@@ -1994,18 +1889,9 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
                 return button;
         }
     }
-    if (!_reactionBar.hidden)
-    {
-        CGPoint barPoint = [self convertPoint:point toView:_reactionBar];
-        if (CGRectContainsPoint(_reactionBar.bounds, barPoint))
-        {
-            for (UIView *view in _reactionBar.subviews)
-            {
-                if ([view isKindOfClass:[UIButton class]] && CGRectContainsPoint(CGRectInset(view.frame, -2.0f, -TGMessageMenuReactionInset), barPoint))
-                    return (UIButton *)view;
-            }
-        }
-    }
+    UIView *pendingView = _reactionPicker.pendingView;
+    if (!_reactionPicker.hidden && [pendingView isKindOfClass:[UIButton class]] && CGRectContainsPoint(pendingView.bounds, [self convertPoint:point toView:pendingView]))
+        return (UIButton *)pendingView;
     return nil;
 }
 
@@ -2054,11 +1940,17 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
             if (dx * dx + dy * dy > 8.0f * 8.0f)
                 _trackingMoved = true;
             if (_trackingMoved)
-                [self setTrackedButton:[self trackableButtonAtPoint:point]];
+                [self setTrackedButton:[self highlightReactionAtPoint:point] ? nil : [self trackableButtonAtPoint:point]];
             break;
         }
         case UITouchPhaseEnded:
         {
+            if (_trackingMoved && [self highlightReactionAtPoint:point])
+            {
+                [_reactionPicker finishHighlightingAndSelect:true];
+                [self endTrackingTouch];
+                break;
+            }
             UIButton *button = _trackingMoved ? [self trackableButtonAtPoint:point] : nil;
             [self endTrackingTouch];
             if (button != nil)
@@ -2212,26 +2104,26 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
         [self performAction:_toolbarActions[(NSUInteger)button.tag]];
 }
 
-- (void)reactionPressed:(UIButton *)button
+- (void)selectReactionWithItemView:(TGReactionItemView *)itemView large:(bool)large
 {
-    if (button.tag < 0 || (NSUInteger)button.tag >= _reactions.count)
+    if (_dismissing)
         return;
-    NSString *reaction = _reactions[(NSUInteger)button.tag];
-    void (^selected)(NSString *) = self.reactionSelected;
-    [self dismissAnimated:true completion:^{ if (selected != nil) selected(reaction); }];
+    NSString *reaction = itemView.reaction;
+    TGReactionFlightView *flight = nil;
+    UIView *flightHostView = self.reactionFlightHostView;
+    if (flightHostView != nil && ![_reactionPicker isChosenReaction:reaction])
+        flight = [TGReactionFlightView flightWithItemView:itemView large:large hostView:flightHostView];
+    void (^selected)(NSString *, TGReactionFlightView *, bool) = self.reactionSelected;
+    _reactionChosen = true;
+    [self dismissAnimated:true completion:nil];
+    if (selected != nil)
+        selected(reaction, flight, large);
 }
 
 - (void)customReactionsPressed
 {
     void (^requested)(void) = self.customReactionsRequested;
     [self dismissAnimated:true completion:^{ if (requested != nil) requested(); }];
-}
-
-- (void)expandPressed
-{
-    _expanded = !_expanded;
-    [self rebuildReactions];
-    [self setNeedsLayout];
 }
 
 @end
@@ -2271,7 +2163,7 @@ static UIImage *TGMessageMenuBlurredImage(UIView *view, void *bitmap, size_t col
     _menuTelegramDesign = TGMessageMenuTelegramDesignEnabled();
     _menu.previewMode = true;
     _menu.userInteractionEnabled = false;
-    [_menu setReactions:@[@"❤️", @"🔥", @"👏", @"🙈", @"🐳", @"😈", @"🤡"] chosenReactions:nil customReactionsAvailable:false];
+    [_menu setReactions:@[@"❤️", @"🔥", @"👏", @"🙈", @"🐳", @"😈", @"🤡"] chosenReactions:nil customReactionsAvailable:true];
     [self addSubview:_menu];
     [self setNeedsLayout];
 }

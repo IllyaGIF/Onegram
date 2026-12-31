@@ -22,6 +22,7 @@ constexpr u8 kItemPreserveSpaces = 2;
 constexpr u8 kItemNoWrap = 4;
 constexpr u8 kItemBreakSpaces = 8;
 constexpr u8 kItemOutsideMarker = 16;
+constexpr u8 kItemTabs = 32;
 
 struct InlineItem {
     InlineItemType type;
@@ -85,6 +86,7 @@ struct InlineContent {
     u8 baseLevel;
     bool bidi;
     bool itemsValid;
+    bool relative { false };
     bool vertical { false };
     bool sidewaysLeft { false };
 };

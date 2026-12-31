@@ -53,6 +53,7 @@ struct BoxFrame {
     BoxEdges padding;
     BoxEdges margin;
     bool coversCanvas;
+    bool scrolls;
 };
 
 struct ClipShape {
@@ -63,13 +64,17 @@ struct ClipShape {
 void paintBoxShadows(DisplayList& list, BoxImageCache& cache, const ComputedStyle& style, const BoxFrame& frame, bool inset, float deviceScale, Arena& scratch);
 struct BoxImageSources {
     BoxImageCache& cache;
-    SvgCache* vectors;
     const layout::ReplacedContent* content;
     float deviceScale;
     Arena& scratch;
+    u32& awaitedImages;
 };
 
-void paintBackgroundImages(DisplayList& list, const BoxImageSources& sources, const ComputedStyle& style, const BoxFrame& frame);
+bool hasBackgroundImage(const ComputedStyle& style);
+bool paintBorderImage(DisplayList& list, const BoxImageSources& sources, const ComputedStyle& style, const BoxFrame& frame);
+void paintGeneratedImage(DisplayList& list, const BoxImageSources& sources, const layout::ReplacedBox& box, const Rect& target);
+bool clipsBackgroundToText(const ComputedStyle& style);
+void paintBackground(DisplayList& list, const BoxImageSources& sources, const ComputedStyle& style, const BoxFrame& frame, bool textLayers);
 bool hasClipPath(const ComputedStyle& style);
 void beginClipPath(DisplayList& list, const ComputedStyle& style, const BoxFrame& frame, ClipShape& shape);
 void endClipPath(DisplayList& list, const ClipShape& shape);

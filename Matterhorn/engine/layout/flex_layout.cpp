@@ -9,37 +9,79 @@ namespace {
 using css::ValueKind;
 using style::Value;
 
-struct Alignment {
-    Keyword position;
-    bool last;
-    bool safe;
+bool isRowDirection(Keyword direction)
+{
+    return direction != Keyword::Column && direction != Keyword::ColumnReverse;
+}
+
+struct FlexAxes {
+    explicit FlexAxes(const ComputedStyle& style)
+        : axes(style)
+        , inlineMain(isRowDirection(flexDirectionOf(style)))
+        , row(inlineMain != axes.vertical)
+        , reverse(flexDirectionOf(style) == Keyword::RowReverse || flexDirectionOf(style) == Keyword::ColumnReverse)
+        , wrapReverse(style.layout().flexWrap == Keyword::WrapReverse)
+        , mainReverse(reverse != (inlineMain ? axes.inlineReverse : axes.blockReverse))
+        , crossReverse(wrapReverse != (inlineMain ? axes.blockReverse : axes.inlineReverse))
+    {
+    }
+
+    Keyword mainPosition(Keyword position) const
+    {
+        switch (position) {
+        case Keyword::Normal:
+        case Keyword::Stretch:
+            return Keyword::FlexStart;
+        case Keyword::End:
+            return reverse ? Keyword::FlexStart : Keyword::FlexEnd;
+        case Keyword::Left:
+        case Keyword::Right:
+            if (row)
+                return mainReverse != (position == Keyword::Right) ? Keyword::FlexEnd : Keyword::FlexStart;
+            [[fallthrough]];
+        case Keyword::Start:
+            return reverse ? Keyword::FlexEnd : Keyword::FlexStart;
+        default:
+            return position;
+        }
+    }
+
+    Keyword crossPosition(Keyword position, const Box& child) const
+    {
+        if (position == Keyword::Start || position == Keyword::End)
+            return (position == Keyword::End) != wrapReverse ? Keyword::FlexEnd : Keyword::FlexStart;
+        if (position == Keyword::SelfStart || position == Keyword::SelfEnd) {
+            const WritingAxes childAxes(child.computed());
+            const bool childReverse = row ? childAxes.yReverse() : childAxes.xReverse();
+            return (childReverse != crossReverse) != (position == Keyword::SelfEnd) ? Keyword::FlexEnd : Keyword::FlexStart;
+        }
+        return position;
+    }
+
+    WritingAxes axes;
+    bool inlineMain;
+    bool row;
+    bool reverse;
+    bool wrapReverse;
+    bool mainReverse;
+    bool crossReverse;
 };
 
-Alignment alignmentOf(const style::TreeRef& tree, Keyword fallback)
+Alignment itemAlignment(const style::StyleLayoutData& item, const style::StyleLayoutData& container)
 {
-    Alignment result { fallback, false, false };
-    const Value* value = tree.get();
-    if (!value)
-        return result;
-    if (value->isKeyword()) {
-        result.position = value->keywordValue();
-        return result;
-    }
-    if (value->kind != ValueKind::List)
-        return result;
-    for (u32 index = 0; index < value->count; ++index) {
-        const Value& item = value->items()[index];
-        if (!item.isKeyword())
-            continue;
-        Keyword keyword = item.keywordValue();
-        if (keyword == Keyword::Last)
-            result.last = true;
-        else if (keyword == Keyword::Safe)
-            result.safe = true;
-        else if (keyword != Keyword::Unsafe && keyword != Keyword::First && keyword != Keyword::Legacy)
-            result.position = keyword;
-    }
+    Alignment result = alignmentOf(item.alignSelf, Keyword::Auto);
+    if (result.position == Keyword::Auto)
+        result = alignmentOf(container.alignItems, Keyword::Stretch);
+    if (result.position == Keyword::Normal)
+        result.position = Keyword::Stretch;
     return result;
+}
+
+StaticEdge staticEdge(Keyword position, bool axisReverse)
+{
+    if (position == Keyword::Center)
+        return StaticEdge::Center;
+    return (position == Keyword::FlexEnd) != axisReverse ? StaticEdge::End : StaticEdge::Start;
 }
 
 struct FlexItem {
@@ -61,6 +103,7 @@ struct FlexItem {
     bool autoMainEnd;
     bool autoCrossStart;
     bool autoCrossEnd;
+    bool measuredOnly;
     Alignment align;
     i32 order;
 };
@@ -74,11 +117,6 @@ struct FlexLine {
     LayoutUnit endBaseline {};
 };
 
-bool isRowDirection(Keyword direction)
-{
-    return direction != Keyword::Column && direction != Keyword::ColumnReverse;
-}
-
 LayoutUnit gapValue(const Length& gap, LayoutUnit basis)
 {
     if (gap.isKeyword())
@@ -86,36 +124,41 @@ LayoutUnit gapValue(const Length& gap, LayoutUnit basis)
     return maxUnit(LayoutUnit(), resolveLength(gap, basis));
 }
 
-LayoutUnit mainMinimum(Box& item, LayoutContext& context, bool row, LayoutUnit containerMain)
+LayoutUnit mainMinimum(Box& item, LayoutContext& context, bool row, LayoutUnit containerMain, LayoutUnit transferred)
 {
     const style::StyleBoxData& data = item.computed().box();
     const Length& minimum = row ? data.minWidth : data.minHeight;
+    LayoutUnit limit;
     if (!minimum.isAuto()) {
+        if (row)
+            return resolveWidthLimit(item, context, minimum, containerMain, limit) ? maxUnit(limit, borderPaddingWidth(item)) : borderPaddingWidth(item);
         if (isAutoSize(minimum) || (minimum.hasPercent() && containerMain.isIndefinite()))
-            return row ? borderPaddingWidth(item) : borderPaddingHeight(item);
-        return specifiedToBorderBox(item, resolveLength(minimum, containerMain), row);
+            return borderPaddingHeight(item);
+        return specifiedToBorderBox(item, resolveLength(minimum, containerMain), false);
     }
-    if (item.has(kBoxClipsOverflow))
+    if (isScrollContainer(item))
         return row ? borderPaddingWidth(item) : borderPaddingHeight(item);
     if (!row)
         return borderPaddingHeight(item);
-    LayoutUnit content = contentIntrinsicSizes(item, context).minimum;
+    LayoutUnit content = transferred.isIndefinite() ? contentIntrinsicSizes(item, context).minimum : transferred;
     LayoutUnit specified;
-    if (resolveBorderBoxWidth(item, containerMain, specified))
+    if (resolveBorderBoxWidth(item, context, containerMain, specified))
         content = minUnit(content, specified);
-    const Length& maximum = data.maxWidth;
-    if (!isAutoSize(maximum) && !(maximum.hasPercent() && containerMain.isIndefinite()))
-        content = minUnit(content, specifiedToBorderBox(item, resolveLength(maximum, containerMain), true));
+    if (resolveWidthLimit(item, context, data.maxWidth, containerMain, limit))
+        content = minUnit(content, limit);
     return content;
 }
 
-LayoutUnit mainMaximum(Box& item, bool row, LayoutUnit containerMain)
+LayoutUnit mainMaximum(Box& item, LayoutContext& context, bool row, LayoutUnit containerMain)
 {
     const style::StyleBoxData& data = item.computed().box();
-    const Length& maximum = row ? data.maxWidth : data.maxHeight;
+    LayoutUnit limit;
+    if (row)
+        return resolveWidthLimit(item, context, data.maxWidth, containerMain, limit) ? limit : LayoutUnit::max();
+    const Length& maximum = data.maxHeight;
     if (isAutoSize(maximum) || (maximum.hasPercent() && containerMain.isIndefinite()))
         return LayoutUnit::max();
-    return specifiedToBorderBox(item, resolveLength(maximum, containerMain), row);
+    return specifiedToBorderBox(item, resolveLength(maximum, containerMain), false);
 }
 
 LayoutUnit crossSizeOf(Box& item, LayoutContext& context, bool row, LayoutUnit main, LayoutUnit crossAvailable, LayoutUnit containingHeight, LayoutUnit fixedCross)
@@ -131,6 +174,36 @@ LayoutUnit crossSizeOf(Box& item, LayoutContext& context, bool row, LayoutUnit m
     }
     layoutWithSize(item, context, width, main, containingHeight);
     return item.width;
+}
+
+bool stretchesNaturalHeight(const FlexItem& item)
+{
+    const Box& box = *item.box;
+    return item.align.position == Keyword::Stretch && !item.autoCrossStart && !item.autoCrossEnd && box.hasFlowStorage()
+        && box.computed().box().height.isAuto() && !(aspectRatioOf(box) > 0) && !containsSize(box, false);
+}
+
+bool recallNaturalHeight(Box& box, const LayoutContext& context, LayoutUnit width, LayoutUnit containingHeight)
+{
+    if (box.has(kBoxNeedsLayout | kBoxChildNeedsLayout) || box.naturalHeightPass != context.pass
+        || box.naturalHeightWidth != width || box.naturalHeightEdges != borderPaddingHeight(box)
+        || (box.naturalHeightContaining != containingHeight && dependsOnContainingHeight(box)))
+        return false;
+    box.width = width;
+    box.height = box.naturalHeight;
+    return true;
+}
+
+void rememberNaturalHeight(Box& box, const LayoutContext& context, LayoutUnit containingHeight)
+{
+    box.naturalHeightPass = 0;
+    if (box.has(kBoxNeedsLayout | kBoxChildNeedsLayout))
+        return;
+    box.naturalHeight = box.height;
+    box.naturalHeightWidth = box.width;
+    box.naturalHeightContaining = containingHeight;
+    box.naturalHeightEdges = borderPaddingHeight(box);
+    box.naturalHeightPass = context.pass;
 }
 
 void resolveFlexibleLengths(FlexItem* items, u32 count, LayoutUnit available)
@@ -221,6 +294,73 @@ void resolveFlexibleLengths(FlexItem* items, u32 count, LayoutUnit available)
 
 }
 
+Alignment alignmentOf(const style::TreeRef& tree, Keyword fallback)
+{
+    Alignment result { fallback, false, false };
+    const Value* value = tree.get();
+    if (!value)
+        return result;
+    if (value->isKeyword()) {
+        result.position = value->keywordValue();
+        return result;
+    }
+    if (value->kind != ValueKind::List)
+        return result;
+    for (u32 index = 0; index < value->count; ++index) {
+        const Value& item = value->items()[index];
+        if (!item.isKeyword())
+            continue;
+        Keyword keyword = item.keywordValue();
+        if (keyword == Keyword::Last)
+            result.last = true;
+        else if (keyword == Keyword::Safe)
+            result.safe = true;
+        else if (keyword != Keyword::Unsafe && keyword != Keyword::First && keyword != Keyword::Legacy)
+            result.position = keyword;
+    }
+    return result;
+}
+
+StaticAlignment flexStaticAlignment(const Box& container, const Box& child)
+{
+    const style::StyleLayoutData& layout = container.computed().layout();
+    const FlexAxes flex(container.computed());
+    Alignment justify = alignmentOf(layout.justifyContent, Keyword::FlexStart);
+    if (justify.position == Keyword::SpaceAround || justify.position == Keyword::SpaceEvenly)
+        justify.position = Keyword::Center;
+    Alignment align = itemAlignment(child.computed().layout(), layout);
+    if (align.position == Keyword::Baseline)
+        align.position = align.last ? Keyword::End : Keyword::Start;
+    const StaticEdge main = staticEdge(flex.mainPosition(justify.position), flex.mainReverse);
+    const StaticEdge cross = staticEdge(flex.crossPosition(align.position, child), flex.crossReverse);
+    if (flex.row)
+        return { main, cross, justify.safe, align.safe };
+    return { cross, main, align.safe, justify.safe };
+}
+
+void clampToFlexBasis(Box& item, LayoutContext& context, IntrinsicSizes& sizes)
+{
+    const style::StyleLayoutData& layout = item.computed().layout();
+    if (isAutoSize(layout.flexBasis) || layout.flexBasis.hasPercent())
+        return;
+    const BoxStrut border = item.border, padding = item.padding;
+    resolveBorderAndPadding(item, LayoutUnit());
+    const LayoutUnit base = specifiedToBorderBox(item, maxUnit(LayoutUnit(), resolveLength(layout.flexBasis, LayoutUnit())), true);
+    const LayoutUnit minimum = mainMinimum(item, context, true, LayoutUnit::indefinite(), LayoutUnit::indefinite());
+    const LayoutUnit maximum = maxUnit(minimum, mainMaximum(item, context, true, LayoutUnit::indefinite()));
+    const auto contribution = [&](LayoutUnit size) {
+        if (!(layout.flexGrow > 0))
+            size = minUnit(size, base);
+        if (!(layout.flexShrink > 0))
+            size = maxUnit(size, base);
+        return clampUnit(size, minimum, maximum);
+    };
+    sizes.minimum = contribution(sizes.minimum);
+    sizes.maximum = contribution(sizes.maximum);
+    item.border = border;
+    item.padding = padding;
+}
+
 IntrinsicSizes flexIntrinsicSizes(Box& box, LayoutContext& context)
 {
     const style::StyleLayoutData& layout = box.computed().layout();
@@ -230,6 +370,9 @@ IntrinsicSizes flexIntrinsicSizes(Box& box, LayoutContext& context)
     bool wrap = layout.flexWrap != Keyword::Nowrap;
     IntrinsicSizes result {};
     LayoutUnit gap = gapValue(columnGap ? layout.columnGap : layout.rowGap, LayoutUnit());
+    LayoutUnit contentHeight;
+    const bool knownHeight = row && !wrap && resolveBorderBoxHeight(box, LayoutUnit::indefinite(), contentHeight);
+    contentHeight = maxUnit(LayoutUnit(), contentHeight - borderPaddingHeight(box));
     u32 count = 0;
     for (Box* child = box.firstChild; child; child = child->next) {
         if (child->isOutOfFlow())
@@ -237,12 +380,25 @@ IntrinsicSizes flexIntrinsicSizes(Box& box, LayoutContext& context)
         IntrinsicSizes sizes = intrinsicSizes(*child, context);
         BoxStrut saved = child->margin;
         resolveMargins(*child, LayoutUnit());
+        if (knownHeight && fillsWidthByRatio(*child) && child->computed().box().width.isAuto() && child->computed().box().height.isAuto()
+            && itemAlignment(child->computed().layout(), layout).position == Keyword::Stretch
+            && !child->computed().surround().marginTop.isAuto() && !child->computed().surround().marginBottom.isAuto()) {
+            const BoxStrut border = child->border, padding = child->padding;
+            resolveBorderAndPadding(*child, LayoutUnit());
+            const LayoutUnit stretched = clampBorderBoxHeight(*child, contentHeight - child->margin.vertical(), LayoutUnit::indefinite());
+            const LayoutUnit width = LayoutUnit::fromFloat((stretched - borderPaddingHeight(*child)).toFloat() * replacedRatio(*child)) + borderPaddingWidth(*child);
+            sizes.minimum = sizes.maximum = clampBorderBoxWidth(*child, context, width, LayoutUnit::indefinite());
+            child->border = border;
+            child->padding = padding;
+        }
         LayoutUnit margins = child->margin.horizontal();
         child->margin = saved;
         if (row) {
+            const LayoutUnit unclamped = sizes.minimum;
+            clampToFlexBasis(*child, context, sizes);
             result.maximum += sizes.maximum + margins + (count ? gap : LayoutUnit());
             if (wrap)
-                result.minimum = maxUnit(result.minimum, sizes.minimum + margins);
+                result.minimum = maxUnit(result.minimum, unclamped + margins);
             else
                 result.minimum += sizes.minimum + margins + (count ? gap : LayoutUnit());
         } else {
@@ -254,20 +410,29 @@ IntrinsicSizes flexIntrinsicSizes(Box& box, LayoutContext& context)
     return result;
 }
 
+LayoutUnit percentageBasisHeight(const Box& box, LayoutUnit containingHeight, LayoutUnit fixedHeight)
+{
+    const Box* parent = box.parent;
+    if (!containingHeight.isIndefinite() || !parent || parent->kind != BoxKind::Flex || box.isOutOfFlow())
+        return fixedHeight;
+    const FlexAxes flex(parent->computed());
+    if (flex.row || flex.inlineMain || WritingAxes(box.computed()).vertical || aspectRatioOf(box) > 0)
+        return fixedHeight;
+    const Length& basis = box.computed().layout().flexBasis;
+    return isDefiniteHeight(basis.isAuto() ? box.computed().box().height : basis, containingHeight) ? fixedHeight : LayoutUnit::indefinite();
+}
+
 void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, LayoutUnit fixedHeight)
 {
     const ComputedStyle& style = box.computed();
     const style::StyleLayoutData& layout = style.layout();
-    Keyword direction = layout.flexDirection;
-    const WritingAxes axes(style);
-    const bool inlineMain = isRowDirection(direction);
-    const bool row = inlineMain != axes.vertical;
-    const bool reverse = direction == Keyword::RowReverse || direction == Keyword::ColumnReverse;
-    const bool logicalMainReverse = inlineMain ? axes.inlineReverse : axes.blockReverse;
-    const bool mainReverse = reverse != logicalMainReverse;
-    const bool logicalCrossReverse = inlineMain ? axes.blockReverse : axes.inlineReverse;
+    const FlexAxes flex(style);
+    const WritingAxes& axes = flex.axes;
+    const bool inlineMain = flex.inlineMain;
+    const bool row = flex.row;
+    const bool mainReverse = flex.mainReverse;
+    const bool crossReverse = flex.crossReverse;
     bool wrap = layout.flexWrap != Keyword::Nowrap;
-    bool wrapReverse = layout.flexWrap == Keyword::WrapReverse;
     LayoutUnit contentWidth = maxUnit(LayoutUnit(), box.contentWidth());
     LayoutUnit specifiedHeight;
     bool definiteHeight = resolveOwnHeight(box, context, containingHeight, specifiedHeight);
@@ -278,27 +443,26 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
     LayoutUnit contentHeight = definiteHeight ? maxUnit(LayoutUnit(), specifiedHeight - borderPaddingHeight(box)) : LayoutUnit::indefinite();
     LayoutUnit mainSize = row ? contentWidth : contentHeight;
     LayoutUnit crossSize = row ? contentHeight : contentWidth;
-    LayoutUnit mainGap = gapValue(inlineMain ? layout.columnGap : layout.rowGap, mainSize);
-    LayoutUnit crossGap = gapValue(inlineMain ? layout.rowGap : layout.columnGap, crossSize);
-    const bool crossReverse = wrapReverse != logicalCrossReverse;
+    LayoutUnit percentHeight = contentHeight;
+    if (!fixedHeight.isIndefinite()) {
+        const LayoutUnit height = percentageBasisHeight(box, containingHeight, fixedHeight);
+        percentHeight = height.isIndefinite() ? height : maxUnit(LayoutUnit(), height - borderPaddingHeight(box));
+    }
+    const LayoutUnit percentMain = row ? contentWidth : percentHeight;
+    LayoutUnit mainGap = gapValue(inlineMain ? layout.columnGap : layout.rowGap, percentMain);
+    LayoutUnit crossGap = gapValue(inlineMain ? layout.rowGap : layout.columnGap, row ? percentHeight : contentWidth);
     const auto inlineBasis = axes.inlineSize(contentWidth, contentHeight);
-    Alignment alignItems = alignmentOf(layout.alignItems, Keyword::Stretch);
-    if (alignItems.position == Keyword::Normal)
-        alignItems.position = Keyword::Stretch;
-
     const auto columnItemWidth = [&](const FlexItem& entry) {
         Box& item = *entry.box;
         LayoutUnit width;
         if (resolveUsedWidth(item, context, contentWidth, width))
             return width;
         const bool stretch = entry.align.position == Keyword::Stretch && !entry.autoCrossStart && !entry.autoCrossEnd;
-        return stretch ? clampBorderBoxWidth(item, contentWidth - item.margin.horizontal(), contentWidth) : shrinkToFit(item, context, contentWidth);
+        return stretch ? clampBorderBoxWidth(item, context, contentWidth - item.margin.horizontal(), contentWidth) : shrinkToFit(item, context, contentWidth);
     };
     Vector<FlexItem, Pool::Layout> items;
     for (Box* child = box.firstChild; child; child = child->next) {
         if (child->isOutOfFlow()) {
-            child->staticX = box.border.left + box.padding.left;
-            child->staticY = box.border.top + box.padding.top;
             queueOutOfFlow(*child, context);
             continue;
         }
@@ -322,53 +486,62 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
             : (crossReverse ? surround.marginRight : surround.marginLeft).isAuto();
         entry.autoCrossEnd = row ? (crossReverse ? surround.marginTop : surround.marginBottom).isAuto()
             : (crossReverse ? surround.marginLeft : surround.marginRight).isAuto();
-        entry.align = alignmentOf(itemLayout.alignSelf, Keyword::Auto);
-        if (entry.align.position == Keyword::Auto || entry.align.position == Keyword::Normal)
-            entry.align = alignItems;
+        entry.align = itemAlignment(itemLayout, layout);
         const Length& basis = itemLayout.flexBasis;
         LayoutUnit base;
+        LayoutUnit transferred = LayoutUnit::indefinite();
         bool resolved = false;
-        if (!isAutoSize(basis) && !(basis.hasPercent() && mainSize.isIndefinite())) {
-            base = specifiedToBorderBox(item, maxUnit(LayoutUnit(), resolveLength(basis, mainSize)), row);
+        if (!isAutoSize(basis) && !(basis.hasPercent() && percentMain.isIndefinite())) {
+            base = specifiedToBorderBox(item, maxUnit(LayoutUnit(), resolveLength(basis, percentMain)), row);
             resolved = true;
         } else if (basis.isAuto()) {
-            resolved = row ? resolveBorderBoxWidth(item, mainSize, base) : resolveBorderBoxHeight(item, mainSize, base);
+            resolved = row ? resolveBorderBoxWidth(item, context, mainSize, base) : resolveBorderBoxHeight(item, percentMain, base);
         }
         if (!resolved) {
             if (row) {
                 const bool stretches = !wrap && !contentHeight.isIndefinite() && entry.align.position == Keyword::Stretch
                     && !entry.autoCrossStart && !entry.autoCrossEnd && item.computed().box().width.isAuto() && item.computed().box().height.isAuto();
-                if (!ratioUsedWidth(item, context, contentHeight, base)
-                    && !(stretches && ratioWidth(item, clampBorderBoxHeight(item, contentHeight - item.margin.vertical(), contentHeight), base)))
-                    base = intrinsicSizes(item, context).maximum;
+                if (stretches && replacedRatio(item) > 0)
+                    base = transferred = LayoutUnit::fromFloat((clampBorderBoxHeight(item, contentHeight - item.margin.vertical(), percentHeight) - borderPaddingHeight(item)).toFloat() * replacedRatio(item)) + borderPaddingWidth(item);
+                else if (!ratioUsedWidth(item, context, percentHeight, base)
+                    && !(stretches && ratioWidth(item, clampBorderBoxHeight(item, contentHeight - item.margin.vertical(), percentHeight), base)))
+                    base = basis.isAuto() && resolveUsedWidth(item, context, mainSize, base) ? base
+                        : fillsWidthByRatio(item) ? shrinkToFit(item, context, mainSize) : intrinsicSizes(item, context).maximum;
+                const float ratio = item.computed().box().width.isAuto() && item.computed().box().height.isAuto() ? replacedRatio(item) : 0;
+                if (transferred.isIndefinite() && ratio > 0 && !percentHeight.isIndefinite()) {
+                    const LayoutUnit natural = LayoutUnit::fromFloat((base - borderPaddingWidth(item)).toFloat() / ratio) + borderPaddingHeight(item);
+                    const LayoutUnit clamped = clampBorderBoxHeight(item, natural, percentHeight);
+                    if (clamped != natural)
+                        base = transferred = LayoutUnit::fromFloat((clamped - borderPaddingHeight(item)).toFloat() * ratio) + borderPaddingWidth(item);
+                }
             } else {
                 const LayoutUnit width = columnItemWidth(entry);
-                if (ratioHeight(item, width, contentHeight, base)) {
+                if (ratioHeight(item, width, percentHeight, base)) {
                     resolved = true;
                     const usize pending = context.outOfFlow.size();
-                    layoutWithSize(item, context, width, LayoutUnit::indefinite(), contentHeight);
+                    layoutWithSize(item, context, width, LayoutUnit::indefinite(), percentHeight);
                     context.outOfFlow.resize(pending);
                     base = item.height;
                 } else {
-                    base = naturalHeight(item, context, width, contentHeight);
+                    base = naturalHeight(item, context, width, percentHeight);
                 }
             }
         }
         entry.base = base;
-        entry.minimum = mainMinimum(item, context, row, mainSize);
-        if (!row && item.computed().box().minHeight.isAuto() && !item.has(kBoxClipsOverflow)) {
+        entry.minimum = mainMinimum(item, context, row, percentMain, transferred);
+        if (!row && item.computed().box().minHeight.isAuto() && !isScrollContainer(item)) {
             if (!resolved) {
                 entry.minimum = base;
             } else if (basis.isAuto()) {
                 entry.deferredMinimum = true;
             } else {
-                entry.minimum = naturalHeight(item, context, columnItemWidth(entry), contentHeight);
+                entry.minimum = naturalHeight(item, context, columnItemWidth(entry), percentHeight);
                 LayoutUnit specified;
-                if (resolveBorderBoxHeight(item, mainSize, specified))
+                if (resolveBorderBoxHeight(item, percentMain, specified))
                     entry.minimum = minUnit(entry.minimum, specified);
             }
         }
-        entry.maximum = mainMaximum(item, row, mainSize);
+        entry.maximum = mainMaximum(item, context, row, percentMain);
         entry.hypothetical = clampUnit(base, entry.minimum, maxUnit(entry.minimum, entry.maximum));
         items.push(entry);
     }
@@ -398,7 +571,7 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
         if (total > lineLimit) {
             for (FlexItem& item : items) {
                 if (item.deferredMinimum && item.shrink > 0)
-                    item.minimum = minUnit(item.base, naturalHeight(*item.box, context, columnItemWidth(item), contentHeight));
+                    item.minimum = minUnit(item.base, naturalHeight(*item.box, context, columnItemWidth(item), percentHeight));
             }
         }
     }
@@ -446,9 +619,14 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
                 if (resolveUsedWidth(child, context, contentWidth, width))
                     fixedCross = width;
                 else if (item.align.position == Keyword::Stretch && !item.autoCrossStart && !item.autoCrossEnd && !wrap)
-                    fixedCross = clampBorderBoxWidth(child, contentWidth - child.margin.horizontal(), contentWidth);
+                    fixedCross = clampBorderBoxWidth(child, context, contentWidth - child.margin.horizontal(), contentWidth);
             }
-            item.cross = crossSizeOf(child, context, row, item.target, contentWidth, contentHeight, fixedCross);
+            const bool stretchedRow = row && stretchesNaturalHeight(item);
+            item.measuredOnly = stretchedRow && recallNaturalHeight(child, context, item.target, percentHeight);
+            item.cross = item.measuredOnly ? child.height
+                : crossSizeOf(child, context, row, item.target, contentWidth, percentHeight, fixedCross);
+            if (stretchedRow && !item.measuredOnly)
+                rememberNaturalHeight(child, context, percentHeight);
             if (item.align.position == Keyword::Baseline && inlineMain && !item.autoCrossStart && !item.autoCrossEnd) {
                 const bool last = item.align.last;
                 LayoutUnit baseline = row ? (last ? lastLineBaseline(child) : firstLineBaseline(child))
@@ -478,7 +656,7 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
     const bool grows = definiteHeight && fixedHeight.isIndefinite() && ratioHeightGrows(box, containingHeight);
     if (grows && row && totalCross > contentHeight) {
         specifiedHeight = clampBorderBoxHeight(box, totalCross + borderPaddingHeight(box), containingHeight);
-        contentHeight = crossSize = maxUnit(LayoutUnit(), specifiedHeight - borderPaddingHeight(box));
+        percentHeight = contentHeight = crossSize = maxUnit(LayoutUnit(), specifiedHeight - borderPaddingHeight(box));
     }
     if (!wrap && lines.size() == 1 && !crossSize.isIndefinite())
         lines[0].cross = crossSize;
@@ -572,17 +750,7 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
         if (autoMargins && free > LayoutUnit()) {
             autoMargin = LayoutUnit::fromRaw(free.raw() / static_cast<i32>(autoMargins));
         } else {
-            Keyword position = justify.position;
-            if (position == Keyword::Normal || position == Keyword::Stretch)
-                position = Keyword::FlexStart;
-            else if (position == Keyword::Start)
-                position = reverse ? Keyword::FlexEnd : Keyword::FlexStart;
-            else if (position == Keyword::End)
-                position = reverse ? Keyword::FlexStart : Keyword::FlexEnd;
-            else if (position == Keyword::Left)
-                position = row && mainReverse ? Keyword::FlexEnd : Keyword::FlexStart;
-            else if (position == Keyword::Right)
-                position = !row ? Keyword::FlexStart : mainReverse ? Keyword::FlexStart : Keyword::FlexEnd;
+            const Keyword position = flex.mainPosition(justify.position);
             switch (position) {
             case Keyword::FlexEnd:
                 start = free;
@@ -636,16 +804,7 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
             LayoutUnit lineCross = line.cross;
             LayoutUnit crossFreeItem = lineCross - item.cross - item.crossMargins;
             LayoutUnit crossOffset;
-            Keyword position = item.align.position;
-            if (position == Keyword::Start || position == Keyword::End) {
-                const bool opposite = position == Keyword::End;
-                position = opposite != wrapReverse ? Keyword::FlexEnd : Keyword::FlexStart;
-            } else if (position == Keyword::SelfStart || position == Keyword::SelfEnd) {
-                const WritingAxes childAxes(child.computed());
-                const bool childReverse = row ? childAxes.yReverse() : childAxes.xReverse();
-                const bool opposite = position == Keyword::SelfEnd;
-                position = ((childReverse != crossReverse) != opposite) ? Keyword::FlexEnd : Keyword::FlexStart;
-            }
+            const Keyword position = flex.crossPosition(item.align.position, child);
             if (item.autoCrossStart || item.autoCrossEnd) {
                 if (crossFreeItem > LayoutUnit()) {
                     if (item.autoCrossStart && item.autoCrossEnd)
@@ -655,14 +814,16 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
                 }
             } else {
                 const Length& crossProperty = row ? child.computed().box().height : child.computed().box().width;
-                if (position == Keyword::Stretch && isAutoSize(crossProperty)) {
-                    LayoutUnit stretched = row ? clampBorderBoxHeight(child, lineCross - item.crossMargins, usedCross) : clampBorderBoxWidth(child, lineCross - item.crossMargins, contentWidth);
-                    if (stretched != item.cross) {
+                if (position == Keyword::Stretch && fillsAvailableSpace(crossProperty)) {
+                    LayoutUnit stretched = row ? clampBorderBoxHeight(child, lineCross - item.crossMargins, percentHeight) : clampBorderBoxWidth(child, context, lineCross - item.crossMargins, contentWidth);
+                    if (stretched != item.cross || (row && contentFollowsKnownHeight(child))) {
                         if (row)
-                            layoutWithSize(child, context, item.target, stretched, usedCross);
+                            layoutWithSize(child, context, item.target, stretched, percentHeight);
                         else
-                            layoutWithSize(child, context, stretched, item.target, contentHeight);
+                            layoutWithSize(child, context, stretched, item.target, percentHeight);
                         item.cross = stretched;
+                    } else if (item.measuredOnly) {
+                        layoutWithSize(child, context, item.target, LayoutUnit::indefinite(), percentHeight);
                     }
                 } else if (position == Keyword::FlexEnd || position == Keyword::End || position == Keyword::SelfEnd) {
                     crossOffset = crossFreeItem;
@@ -683,7 +844,7 @@ void layoutFlex(Box& box, LayoutContext& context, LayoutUnit containingHeight, L
                 crossPosition = usedCross - crossPosition - item.cross;
             child.x = contentLeft + (row ? mainPosition : crossPosition);
             child.y = contentTop + (row ? crossPosition : mainPosition);
-            applyRelativeOffset(child, contentWidth, contentHeight);
+            applyRelativeOffset(child, contentWidth, percentHeight);
         }
     }
     if (grows && !row) {

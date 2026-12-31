@@ -1,4 +1,5 @@
 #import "TGChannelStickersController.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGProgressSpinnerView.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGProgressWindow.h"
 
@@ -35,7 +36,7 @@
     TGCollectionMenuSection *_urlSection;
     TGCollectionMenuSection *_stickerPacksSection;
     
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     TGProgressWindow *_progressWindow;
 }
 @end

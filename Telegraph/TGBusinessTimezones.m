@@ -9,6 +9,7 @@ static NSString *const TGBusinessTimezonesStorageKey = @"businessTimezonesList";
 static const NSTimeInterval TGBusinessTimezonesFreshInterval = 24.0 * 60.0 * 60.0;
 
 static NSDictionary *TGBusinessTimezonesOffsets = nil;
+static NSDictionary *TGBusinessTimezonesNames = nil;
 static int32_t TGBusinessTimezonesHash = 0;
 static NSTimeInterval TGBusinessTimezonesDate = 0.0;
 static bool TGBusinessTimezonesRefreshing = false;
@@ -35,6 +36,55 @@ static bool TGBusinessTimezonesConfirmed = false;
 + (NSInteger)localUtcOffset
 {
     return [[NSTimeZone defaultTimeZone] secondsFromGMT];
+}
+
++ (NSArray *)sortedTimezoneIds
+{
+    NSArray *timezoneIds = nil;
+    @synchronized (self)
+    {
+        timezoneIds = [TGBusinessTimezonesOffsets allKeys];
+    }
+    if (timezoneIds.count == 0)
+        timezoneIds = [NSTimeZone knownTimeZoneNames];
+    NSMutableDictionary *offsets = [[NSMutableDictionary alloc] init];
+    NSMutableDictionary *titles = [[NSMutableDictionary alloc] init];
+    for (NSString *timezoneId in timezoneIds)
+    {
+        offsets[timezoneId] = @([self utcOffsetForTimezoneId:timezoneId]);
+        titles[timezoneId] = [self titleForTimezoneId:timezoneId];
+    }
+    return [timezoneIds sortedArrayUsingComparator:^NSComparisonResult(NSString *lhs, NSString *rhs)
+    {
+        NSComparisonResult result = [(NSNumber *)offsets[lhs] compare:offsets[rhs]];
+        return result != NSOrderedSame ? result : [(NSString *)titles[lhs] localizedCaseInsensitiveCompare:titles[rhs]];
+    }];
+}
+
++ (NSString *)titleForTimezoneId:(NSString *)timezoneId
+{
+    NSString *name = nil;
+    @synchronized (self)
+    {
+        if (timezoneId.length != 0)
+            name = TGBusinessTimezonesNames[timezoneId];
+    }
+    if (name.length != 0)
+        return name;
+    NSString *city = [[timezoneId componentsSeparatedByString:@"/"] lastObject];
+    return [city stringByReplacingOccurrencesOfString:@"_" withString:@" "] ?: @"";
+}
+
++ (NSString *)offsetTitleForTimezoneId:(NSString *)timezoneId
+{
+    NSInteger offsetMinutes = [self utcOffsetForTimezoneId:timezoneId] / 60;
+    if (offsetMinutes == 0)
+        return @"UTC";
+    NSInteger magnitude = ABS(offsetMinutes);
+    NSString *sign = offsetMinutes < 0 ? @"-" : @"+";
+    if (magnitude % 60 == 0)
+        return [[NSString alloc] initWithFormat:@"UTC%@%d", sign, (int)(magnitude / 60)];
+    return [[NSString alloc] initWithFormat:@"UTC%@%d:%02d", sign, (int)(magnitude / 60), (int)(magnitude % 60)];
 }
 
 + (NSInteger)utcOffsetForTimezoneId:(NSString *)timezoneId
@@ -103,11 +153,13 @@ static bool TGBusinessTimezonesConfirmed = false;
         if (TGBusinessTimezonesOffsets == nil && [stored[@"offsets"] isKindOfClass:[NSDictionary class]])
         {
             TGBusinessTimezonesOffsets = stored[@"offsets"];
+            if ([stored[@"names"] isKindOfClass:[NSDictionary class]])
+                TGBusinessTimezonesNames = stored[@"names"];
             TGBusinessTimezonesHash = [stored[@"hash"] intValue];
             TGBusinessTimezonesDate = [stored[@"date"] doubleValue];
             restored = true;
         }
-        hash = TGBusinessTimezonesOffsets == nil ? 0 : TGBusinessTimezonesHash;
+        hash = TGBusinessTimezonesOffsets == nil || TGBusinessTimezonesNames == nil ? 0 : TGBusinessTimezonesHash;
     }
     if (restored)
         [self updatesPipe].sink(@true);
@@ -117,6 +169,7 @@ static bool TGBusinessTimezonesConfirmed = false;
 + (void)applyResult:(id)result
 {
     NSDictionary *offsets = nil;
+    NSDictionary *names = nil;
     int32_t hash = 0;
     bool notModified = false;
     if ([result isKindOfClass:[TGTLDynamicObject class]])
@@ -125,15 +178,21 @@ static bool TGBusinessTimezonesConfirmed = false;
         if ([list isConstructor:@"help.timezonesList"])
         {
             NSMutableDictionary *parsedOffsets = [[NSMutableDictionary alloc] init];
+            NSMutableDictionary *parsedNames = [[NSMutableDictionary alloc] init];
             for (id item in [list arrayField:@"timezones"])
             {
                 if (![item isKindOfClass:[TGTLDynamicObject class]])
                     continue;
                 NSString *timezoneId = [(TGTLDynamicObject *)item stringField:@"id"];
-                if (timezoneId.length != 0)
-                    parsedOffsets[timezoneId] = @([(TGTLDynamicObject *)item int32Field:@"utc_offset"]);
+                if (timezoneId.length == 0)
+                    continue;
+                parsedOffsets[timezoneId] = @([(TGTLDynamicObject *)item int32Field:@"utc_offset"]);
+                NSString *name = [(TGTLDynamicObject *)item stringField:@"name"];
+                if (name.length != 0)
+                    parsedNames[timezoneId] = name;
             }
             offsets = parsedOffsets;
+            names = parsedNames;
             hash = [list int32Field:@"hash"];
         }
         else if ([list isConstructor:@"help.timezonesListNotModified"])
@@ -147,13 +206,14 @@ static bool TGBusinessTimezonesConfirmed = false;
         if (offsets != nil)
         {
             TGBusinessTimezonesOffsets = offsets;
+            TGBusinessTimezonesNames = names;
             TGBusinessTimezonesHash = hash;
         }
         if (offsets != nil || (notModified && TGBusinessTimezonesOffsets != nil))
         {
             TGBusinessTimezonesConfirmed = true;
             TGBusinessTimezonesDate = [[NSDate date] timeIntervalSince1970];
-            storedValue = [NSKeyedArchiver archivedDataWithRootObject:@{@"offsets": TGBusinessTimezonesOffsets, @"hash": @(TGBusinessTimezonesHash), @"date": @(TGBusinessTimezonesDate)}];
+            storedValue = [NSKeyedArchiver archivedDataWithRootObject:@{@"offsets": TGBusinessTimezonesOffsets, @"names": TGBusinessTimezonesNames ?: @{}, @"hash": @(TGBusinessTimezonesHash), @"date": @(TGBusinessTimezonesDate)}];
         }
     }
     if (storedValue == nil)

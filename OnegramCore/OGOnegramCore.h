@@ -61,6 +61,8 @@ extern NSString * const OGOnegramCoreDidChangeNotification;
 - (BOOL)torNewIdentity;
 - (OGWarpMetrics)connectionMetrics;
 - (OGWarpMetrics)warpMetrics;
++ (NSDictionary *)warpIdentities;
++ (BOOL)restoreWarpIdentities:(NSDictionary *)identities error:(NSError **)error;
 - (void)reconnect;
 - (void)webSocketConnectionOpened:(id)connection;
 - (void)webSocketConnectionClosed:(id)connection;

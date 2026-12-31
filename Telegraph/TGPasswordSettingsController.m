@@ -1,4 +1,5 @@
 #import "TGPasswordSettingsController.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGProgressSpinnerView.h"
 
 #import "TGPasswordInputItem.h"
 #import "TGCommentCollectionItem.h"
@@ -26,7 +27,7 @@
 
 @interface TGPasswordSettingsController ()
 {
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     
     TGTwoStepConfig *_twoStepConfig;
     NSString *_currentPassword;

@@ -51,6 +51,11 @@
             [shellView.delegate materialShell:shellView performAction:action.toNSString() payload:nativePayload != nil ? nativePayload : @{}];
         });
 
+        QObject::connect(_shell, &OGMaterialShell::movingChanged, _shell, [](bool moving)
+        {
+            OGMaterialEngine::instance()->setContentMoving(moving);
+        });
+
         _hostWindow = OGMaterialEngine::hostWindowForView(self);
         OGMaterialLog("window.wrapped");
         _quickView = new QQuickView(engine->qmlEngine(), _hostWindow);
@@ -133,6 +138,9 @@
 - (void)didMoveToWindow
 {
     [super didMoveToWindow];
+    _shell->setStateValue(QStringLiteral("active"), self.window != nil);
+    if (self.window == nil)
+        _shell->setMoving(false);
     OGMaterialEngine::setViewVisible(_quickView, self.window != nil);
 }
 

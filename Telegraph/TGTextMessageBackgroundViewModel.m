@@ -5,6 +5,23 @@
 #import "TGModernConversationViewContext.h"
 #import "TGPresentation.h"
 #import "TGMessagesBubbleView.h"
+#import "TGMaterialDesign.h"
+#import "TGPresentationPallete.h"
+
+#import "../OnegramRuntime/OGDeviceTier.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGImageUtils.h"
+
+static const CGFloat TGPersonalBubbleGradientLightShare = 0.16f;
+static const CGFloat TGPersonalBubbleGradientDarkShare = 0.12f;
+
+static UIColor *TGPersonalBubbleGradientColor(UIColor *color, CGFloat target, CGFloat share)
+{
+    uint32_t code = TGColorHexCode(color);
+    CGFloat red = ((code >> 16) & 0xff) / 255.0f;
+    CGFloat green = ((code >> 8) & 0xff) / 255.0f;
+    CGFloat blue = (code & 0xff) / 255.0f;
+    return [UIColor colorWithRed:red + (target - red) * share green:green + (target - green) * share blue:blue + (target - blue) * share alpha:1.0f];
+}
 
 static UIColor *TGPluginBubbleColor(id value)
 {
@@ -95,6 +112,11 @@ static NSCache *TGPluginBubbleCache(void)
 
 @implementation TGTextMessageBackgroundViewModel
 
++ (bool)usesTallCornersForHeight:(CGFloat)height
+{
+    return height >= 48.0f;
+}
+
 - (instancetype)initWithType:(TGTextMessageBackgroundType)type context:(TGModernViewContext *)context
 {
     self = [super initWithImage:nil];
@@ -111,14 +133,30 @@ static NSCache *TGPluginBubbleCache(void)
 {
     if (_type == TGTextMessageBackgroundOutgoing && [TGPresentation messagesStyle] && ![TGPresentation glossyMessagesStyle])
         return [TGMessagesBubbleView class];
+    if ([self usesPersonalGradient])
+        return [TGMessagesBubbleView class];
     return [super viewClass];
+}
+
+- (bool)usesPersonalGradient
+{
+    return _type == TGTextMessageBackgroundOutgoing && [TGMaterialDesign personalChatEnabled] && OGDeviceTierCurrent() != OGDeviceTierLow;
 }
 
 - (void)updateGradientState
 {
     UIView *boundView = [self boundView];
-    if ([boundView isKindOfClass:[TGMessagesBubbleView class]])
-        ((TGMessagesBubbleView *)boundView).displaysGradient = _pluginBubbleStyle == nil && !_outlined;
+    if (![boundView isKindOfClass:[TGMessagesBubbleView class]])
+        return;
+    TGMessagesBubbleView *bubbleView = (TGMessagesBubbleView *)boundView;
+    if ([self usesPersonalGradient])
+    {
+        UIColor *color = _context.presentation.pallete.chatOutgoingBubbleColor;
+        bubbleView.gradientColors = @[TGPersonalBubbleGradientColor(color, 1.0f, TGPersonalBubbleGradientLightShare), TGPersonalBubbleGradientColor(color, 0.0f, TGPersonalBubbleGradientDarkShare)];
+        bubbleView.displaysGradient = _pluginBubbleStyle == nil && !_highlighted;
+        return;
+    }
+    bubbleView.displaysGradient = _pluginBubbleStyle == nil && !_outlined;
 }
 
 - (void)unbindView:(TGModernViewStorage *)viewStorage
@@ -218,7 +256,7 @@ static NSCache *TGPluginBubbleCache(void)
     if (_mergedTop == mergedTop)
         return;
     _mergedTop = mergedTop;
-    if (![TGPresentation currentStyle])
+    if (![TGPresentation floatingStyle])
         return;
     _imageIsValid = false;
     if ([self boundView] != nil)
@@ -233,6 +271,8 @@ static NSCache *TGPluginBubbleCache(void)
 {
     if (!_drawsBubble)
         return nil;
+    if ([TGPresentation materialStyle] && _pluginBubbleStyle == nil)
+        return [_context.presentation.images materialBubbleImageOutgoing:_type == TGTextMessageBackgroundOutgoing mergedTop:_mergedTop tall:_tall highlighted:_highlighted];
     if ([TGPresentation currentStyle] && _pluginBubbleStyle == nil)
         return [_context.presentation.images chatBubbleImageOutgoing:_type == TGTextMessageBackgroundOutgoing tail:!_partialMode mergedTop:_mergedTop highlighted:_highlighted];
     if ([TGPresentation messagesStyle] && _outlined)
@@ -355,6 +395,7 @@ static NSCache *TGPluginBubbleCache(void)
         _imageIsValid = false;
         
         self.image = [self currentImage];
+        [self updateGradientState];
         ((UIImageView *)[self boundView]).image = self.image;
     }
 }
@@ -416,11 +457,11 @@ static NSCache *TGPluginBubbleCache(void)
             [self refreshImage];
     }
     
-    bool tall = frame.size.height >= 48.0f;
+    bool tall = [TGTextMessageBackgroundViewModel usesTallCornersForHeight:frame.size.height];
     if (_tall != tall)
     {
         _tall = tall;
-        if ([TGPresentation classicTelegramStyle])
+        if ([TGPresentation classicTelegramStyle] || [TGPresentation materialStyle])
             [self refreshImage];
     }
     
@@ -447,6 +488,7 @@ static NSCache *TGPluginBubbleCache(void)
             self.image = newImage;
             _imageIsValid = true;
             
+            [self updateGradientState];
             ((UIImageView *)[self boundView]).image = self.image;
             
             if (previousImage != nil && iosMajorVersion() >= 7)

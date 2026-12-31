@@ -3,7 +3,6 @@
 
 @interface TGLocationSignals : NSObject
 
-+ (SSignal *)geocodeAddress:(NSString *)address;
 + (SSignal *)geocodeAddressDictionary:(NSDictionary *)dictionary;
 
 + (SSignal *)reverseGeocodeCoordinate:(CLLocationCoordinate2D)coordinate;

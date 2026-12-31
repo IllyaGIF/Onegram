@@ -180,6 +180,31 @@
 		FA60082AF5685D1361C739B4 /* VoiceCancelReminder.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 66031F6F465AD258D26D10F1 /* VoiceCancelReminder.tgs */; };
 		132B3D58F34F960B7091CC75 /* VoiceCancelReminderToMute.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 5DB6BAFFA6C4AE8C07D2C457 /* VoiceCancelReminderToMute.tgs */; };
 		8966837FABD07484E2E5CCDA /* VoiceCancelReminderToRaiseHand.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 533DC7267AFF90504ABE0967 /* VoiceCancelReminderToRaiseHand.tgs */; };
+		9FBF4DC914E4630813E10ABF /* Basketball_Bouncing.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 90C69FA0AB7262706198DE81 /* Basketball_Bouncing.tgs */; };
+		28BE3D25ACC180C94FAA3237 /* Bowling_Aiming.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 78E981B420DE1513E41EF6AC /* Bowling_Aiming.tgs */; };
+		2919895048653082BD37C3B8 /* Darts_Aiming.tgs in Resources */ = {isa = PBXBuildFile; fileRef = CC805E4AC5C7CDAE9F0D9D14 /* Darts_Aiming.tgs */; };
+		7A8918FE22CCEF05F802D829 /* Dice_Rolling.tgs in Resources */ = {isa = PBXBuildFile; fileRef = E53A7AB2B03EC60A7D3CDFD8 /* Dice_Rolling.tgs */; };
+		A5A02BA5364F0DDBB5A03C79 /* Football_Bouncing.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 08A5CE4C6FC16EC93AF09AA1 /* Football_Bouncing.tgs */; };
+		7A148931E09F03A8686B127E /* Slot_Back_Win.tgs in Resources */ = {isa = PBXBuildFile; fileRef = B2AAACB7498D8A1F5B9B09E1 /* Slot_Back_Win.tgs */; };
+		56C6A449735A79EAB70986EC /* Slot_Front_Pull.tgs in Resources */ = {isa = PBXBuildFile; fileRef = E86B4F709527B4AED3A4CE40 /* Slot_Front_Pull.tgs */; };
+		DA715D84DF0686D13A831E5C /* Slot_L_7.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 0ED8556E74D1D472C3C82DF4 /* Slot_L_7.tgs */; };
+		13A9E10872C2FDFE6F9C1B99 /* Slot_L_7_Win.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 979E295A33CE2C198A262DB3 /* Slot_L_7_Win.tgs */; };
+		486E8E5542557C9272ADD4E1 /* Slot_L_Bar.tgs in Resources */ = {isa = PBXBuildFile; fileRef = BAF0A5AED5A760D246D37857 /* Slot_L_Bar.tgs */; };
+		CCB36183786A2BE3957591D6 /* Slot_L_Berries.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 18260D7EBC54548A28972152 /* Slot_L_Berries.tgs */; };
+		F124616EAAFB552AE3517E20 /* Slot_L_Lemon.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 4B5C4D9053F49D8EF736A449 /* Slot_L_Lemon.tgs */; };
+		4766FB8F80D7315FA4D71B28 /* Slot_L_Spinning.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 1425B812683DA12D20ECFF40 /* Slot_L_Spinning.tgs */; };
+		37127407845BF73BDE2EB503 /* Slot_M_7.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 8DA30CCA7E65F6AB5944D91F /* Slot_M_7.tgs */; };
+		47AF477904A9554314EB6051 /* Slot_M_7_Win.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 6C54330D11B6278DC11DAE9D /* Slot_M_7_Win.tgs */; };
+		94166C1AB2EB1A776759FE93 /* Slot_M_Bar.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 7AEE7B7A916CEE59CDDF27E1 /* Slot_M_Bar.tgs */; };
+		FC7ADF44AD5773D30B6BDCE0 /* Slot_M_Berries.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 973C29F4030F58786B8D164A /* Slot_M_Berries.tgs */; };
+		22BAECCF2AFCA9481548108E /* Slot_M_Lemon.tgs in Resources */ = {isa = PBXBuildFile; fileRef = F7E1E683FD1C7994E2F2B4AD /* Slot_M_Lemon.tgs */; };
+		F3D3F20E68136B46A576B631 /* Slot_M_Spinning.tgs in Resources */ = {isa = PBXBuildFile; fileRef = B8F47718FFF9E32EF9BE25B2 /* Slot_M_Spinning.tgs */; };
+		441624C3CA687BD8F218B798 /* Slot_R_7.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 8FBA6049A36CE20E86472E74 /* Slot_R_7.tgs */; };
+		75C7DD2CB506CE9F08F8A1BA /* Slot_R_7_Win.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 80764FF4AD872D120527A6A8 /* Slot_R_7_Win.tgs */; };
+		E40BCC08E507BB14F41D0DDE /* Slot_R_Bar.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 56348CC805D48C7C0A29518F /* Slot_R_Bar.tgs */; };
+		CABFF6FCFB68C2BB25F0D92C /* Slot_R_Berries.tgs in Resources */ = {isa = PBXBuildFile; fileRef = FCC71E9F9A6CC53981214588 /* Slot_R_Berries.tgs */; };
+		67ED1095E260B90A684B2481 /* Slot_R_Lemon.tgs in Resources */ = {isa = PBXBuildFile; fileRef = B34549FBF2D2350695E2DF02 /* Slot_R_Lemon.tgs */; };
+		C67AB90120E9B1F0EA4B52C3 /* Slot_R_Spinning.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 9ACF0D6756887D11DF1D3D13 /* Slot_R_Spinning.tgs */; };
 		89458A28906071817FE4ED86 /* VoiceHand_1.tgs in Resources */ = {isa = PBXBuildFile; fileRef = FF9D2E1F48406B59BFC5E0E2 /* VoiceHand_1.tgs */; };
 		29139D9CDC19558FCABCD849 /* VoiceHand_2.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 9A8E00B559E1C1111FC83E53 /* VoiceHand_2.tgs */; };
 		226750CFE367E0A63A070D14 /* VoiceHand_3.tgs in Resources */ = {isa = PBXBuildFile; fileRef = 9DB5BE4D36F2972379CF091C /* VoiceHand_3.tgs */; };
@@ -1076,6 +1101,8 @@
 		402667E8A73D88193AB9EDD2 /* TGCloudThemeEditorController.m in Sources */ = {isa = PBXBuildFile; fileRef = 24F1E8099DD16FCF6FC319C6 /* TGCloudThemeEditorController.m */; };
 		7F1AE503AD80D25BEAE20C6F /* TGCloudThemePreviewPageView.m in Sources */ = {isa = PBXBuildFile; fileRef = CD602F78B7957DD2CF1785DE /* TGCloudThemePreviewPageView.m */; };
 		B4D254EEF28E6BD79D4A33ED /* TGInterfacePreviewController.m in Sources */ = {isa = PBXBuildFile; fileRef = F57AC5B177111651D8A6AA98 /* TGInterfacePreviewController.m */; };
+		5E7A1C3D90B24F6883D1A0E1 /* TGExteriaSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E7A1C3D90B24F6883D1A0E2 /* TGExteriaSettings.m */; };
+		5E7A1C3D90B24F6883D1A0E4 /* TGExteriaTransferController.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E7A1C3D90B24F6883D1A0E5 /* TGExteriaTransferController.m */; };
 		C000CF25FFDBCE8741551FB5 /* TGThemeSampleConversationCompanion.m in Sources */ = {isa = PBXBuildFile; fileRef = 931F26D1F95611859406FA55 /* TGThemeSampleConversationCompanion.m */; };
 		2547B2D10CF2245B6DECDFED /* TGCloudTheme.m in Sources */ = {isa = PBXBuildFile; fileRef = 39BB01812FA5FF1C9F227B28 /* TGCloudTheme.m */; };
 		0B59B1946CA5813614956E01 /* TGOnegramColorsController.m in Sources */ = {isa = PBXBuildFile; fileRef = E646B1F1EA8C4605890DACB1 /* TGOnegramColorsController.m */; };
@@ -1159,9 +1186,14 @@
 		3DC24569C62B7614DCA0F230 /* TGLottieRender.c in Sources */ = {isa = PBXBuildFile; fileRef = F0F265A5D751B52A7A5B870F /* TGLottieRender.c */; };
 		A8DEEDF957FFA98A62CCB4CC /* TGLottieModel.c in Sources */ = {isa = PBXBuildFile; fileRef = 7A94E7503BE7E9B961C0AC1F /* TGLottieModel.c */; };
 		EAF830F3C91C4EFE32F18C7F /* TGLottieSupport.c in Sources */ = {isa = PBXBuildFile; fileRef = 61368A02A2C6DF8BDB5B48F4 /* TGLottieSupport.c */; };
+		09DA6E9E6FFEDD68A648FE1A /* TGMaterialDesign.m in Sources */ = {isa = PBXBuildFile; fileRef = D3D2766F98F09F67CBBC37AB /* TGMaterialDesign.m */; };
+		EEEADB3FD833A1D0AB27178C /* TGMaterialMainTabBar.m in Sources */ = {isa = PBXBuildFile; fileRef = EE147014CED42380CCA0AAE0 /* TGMaterialMainTabBar.m */; };
 		674844E0621BB4EC1EF3D1C7 /* TGFlatControls.m in Sources */ = {isa = PBXBuildFile; fileRef = 3D3B2D8FF742972BA05FCD6E /* TGFlatControls.m */; };
 		E4E1E74E9518E1A637D587DA /* TGOnegramPeerIdentity.m in Sources */ = {isa = PBXBuildFile; fileRef = 974D42C044AD37675B0F4A16 /* TGOnegramPeerIdentity.m */; };
 		AE660DE344A4D9A10B78FE47 /* TGOnegramAvatarPreviewCollectionItem.m in Sources */ = {isa = PBXBuildFile; fileRef = 40506630FB6E226C6FE6AF44 /* TGOnegramAvatarPreviewCollectionItem.m */; };
+		AE660DE344A4D9A10B78FE51 /* TGOnegramSettingsTileIcons.m in Sources */ = {isa = PBXBuildFile; fileRef = 40506630FB6E226C6FE6AF51 /* TGOnegramSettingsTileIcons.m */; };
+		5E0A11C27D3B49F08C61E2A3 /* TGEmojiText.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E0A11C27D3B49F08C61E2A1 /* TGEmojiText.m */; };
+		AE660DE344A4D9A10B78FE50 /* TGOnegramInterfacePreviewItems.m in Sources */ = {isa = PBXBuildFile; fileRef = 40506630FB6E226C6FE6AF50 /* TGOnegramInterfacePreviewItems.m */; };
 		3F927AD86EFA7F40FFAF19F0 /* TGCurrentNavigationBarDecorator.m in Sources */ = {isa = PBXBuildFile; fileRef = 2C9EBFC0B962241D71BB346D /* TGCurrentNavigationBarDecorator.m */; };
 		6BDD51CD462770FFA1B3B4B0 /* TGCurrentMainTabBar.m in Sources */ = {isa = PBXBuildFile; fileRef = A66C6D933819CE248A2EEB80 /* TGCurrentMainTabBar.m */; };
 		8B40F150B58648F38C96690C /* TGCurrentStyle.m in Sources */ = {isa = PBXBuildFile; fileRef = 3A8766452FBE6D80103ED103 /* TGCurrentStyle.m */; };
@@ -1191,6 +1223,37 @@
 		F3FB8332E50A57EAAD1E9911 /* TGPaidMessagesSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = E21C9743ACBA339DA371027B /* TGPaidMessagesSignals.m */; };
 		65860A27CA65F8A0816BD4FF /* TGPaidMessagesConfirmation.m in Sources */ = {isa = PBXBuildFile; fileRef = 8E4E45EB50E5F763856E0456 /* TGPaidMessagesConfirmation.m */; };
 		CD3CD54DC81782ABB0A8543B /* TGPaidMessagesSettingsController.m in Sources */ = {isa = PBXBuildFile; fileRef = 34E15073C1BA05758188CF5E /* TGPaidMessagesSettingsController.m */; };
+		3756F854AD8136D5E0EF3C10 /* TGConnectedBot.m in Sources */ = {isa = PBXBuildFile; fileRef = B7B2EE7C90E848B6BC03828C /* TGConnectedBot.m */; };
+		1A03A92D0075F2D07D857068 /* TGConnectedBotItem.m in Sources */ = {isa = PBXBuildFile; fileRef = 7C7DB2D10A3951D5ED50F968 /* TGConnectedBotItem.m */; };
+		BF656C7DBDB5633A11514099 /* TGConnectedBotController.m in Sources */ = {isa = PBXBuildFile; fileRef = 1863D8ACF0353509DE4DCFF0 /* TGConnectedBotController.m */; };
+		BD7A87CE983ECD9AB236945A /* TGAlertCheckboxView.m in Sources */ = {isa = PBXBuildFile; fileRef = 1FA9D1B3BDA0B8457DE0F9E7 /* TGAlertCheckboxView.m */; };
+		86A03EB6C9C0E259FDDB952C /* TGMiniAppBiometry.m in Sources */ = {isa = PBXBuildFile; fileRef = 6EF521A2C9B2C078276547E6 /* TGMiniAppBiometry.m */; };
+		9314AE7E68CF6D85A990D7A1 /* TGBotListSettingsController.m in Sources */ = {isa = PBXBuildFile; fileRef = 530B4BAE8305D25790739F97 /* TGBotListSettingsController.m */; };
+		B0F606D5C237F07B1528CAE5 /* TGBotSettingsController.m in Sources */ = {isa = PBXBuildFile; fileRef = 99F8B30F611A3160DA3337D8 /* TGBotSettingsController.m */; };
+		16A76AA57A6BE3D11729F7BB /* TGZipExtractor.m in Sources */ = {isa = PBXBuildFile; fileRef = 30F02E76A1393B80BC141C24 /* TGZipExtractor.m */; };
+		211CDBEFDC6938B9D0FBA385 /* TGAgeVerification.m in Sources */ = {isa = PBXBuildFile; fileRef = 04C88B6CC8C4F55D52BF8BDE /* TGAgeVerification.m */; };
+		F21581359098A04707542F14 /* TGAgeModel.m in Sources */ = {isa = PBXBuildFile; fileRef = 2797224B8F88D06D8DA170CA /* TGAgeModel.m */; };
+		27189DEBAEDFDF6F75263151 /* TGFaceScanFrameView.m in Sources */ = {isa = PBXBuildFile; fileRef = 02FE9DF162CBF47E64F38B16 /* TGFaceScanFrameView.m */; };
+		07AF1D4D7A33D9971229571E /* TGFaceAgeAnalyzer.m in Sources */ = {isa = PBXBuildFile; fileRef = 610AF4DBC1E1156F6068AE2C /* TGFaceAgeAnalyzer.m */; };
+		A92B8F810E36F698D0A9EF73 /* TGFaceScanController.m in Sources */ = {isa = PBXBuildFile; fileRef = 95F0BDAF58A1612F9672D386 /* TGFaceScanController.m */; };
+		98A3463541E0440966B02082 /* TGPremiumOption.m in Sources */ = {isa = PBXBuildFile; fileRef = 457FC41D0C2D2EA8F45AE9AF /* TGPremiumOption.m */; };
+		1318831E789F2E0E90BC4747 /* TGPremiumController.m in Sources */ = {isa = PBXBuildFile; fileRef = E4CA2BB52AA82C1F7B62D968 /* TGPremiumController.m */; };
+		2E6608D33890B1CB47399626 /* TGProfileVideoPicker.m in Sources */ = {isa = PBXBuildFile; fileRef = 3509BE389AD8FA1F7F41AFDB /* TGProfileVideoPicker.m */; };
+		BF37F1432E4415CD89ED5B82 /* TGProfileVideoCropController.m in Sources */ = {isa = PBXBuildFile; fileRef = 6DEF387E8C188C80DEB67F59 /* TGProfileVideoCropController.m */; };
+		3C0E8DBD79167C045D5516E0 /* TGPrivacyRule.m in Sources */ = {isa = PBXBuildFile; fileRef = 32EE10CDA6774A41BE30A775 /* TGPrivacyRule.m */; };
+		626368BFE1E73ACE75FD64BC /* TGPrivacySignals.mm in Sources */ = {isa = PBXBuildFile; fileRef = ECA33C84FAF6E5BF82EE3708 /* TGPrivacySignals.mm */; };
+		B7EE74E5C65302DD848DDA3E /* TGPrivacyInterface.m in Sources */ = {isa = PBXBuildFile; fileRef = B13A58151B232C4230666036 /* TGPrivacyInterface.m */; };
+		9E67001E1FD8A611A3CFA56B /* TGPrivacyPeersPickerController.m in Sources */ = {isa = PBXBuildFile; fileRef = 9E35AE131066563999C5C158 /* TGPrivacyPeersPickerController.m */; };
+		8699F42EF7D60CCB7B029FCB /* TGPrivacyExceptionsController.m in Sources */ = {isa = PBXBuildFile; fileRef = B9687DEB53C078247ABEFAFE /* TGPrivacyExceptionsController.m */; };
+		8E27E40A4D60D97CD542A9D9 /* TGPrivacyRuleController.m in Sources */ = {isa = PBXBuildFile; fileRef = C1F078F3BBBA80D0396C98ED /* TGPrivacyRuleController.m */; };
+		E1EB697484C4FB03A431BB50 /* TGBirthdayPicker.m in Sources */ = {isa = PBXBuildFile; fileRef = C5ED5F3ED9D86C5FD0A584E0 /* TGBirthdayPicker.m */; };
+		E710BFEE93341AA13D7A0CAC /* TGMessagesPrivacyController.m in Sources */ = {isa = PBXBuildFile; fileRef = 7D7432F239CC2736C9360B49 /* TGMessagesPrivacyController.m */; };
+		95F0B9E8038B17CBDC23C504 /* TGPaidMessagesFreeLinkMenu.m in Sources */ = {isa = PBXBuildFile; fileRef = E9EBAE222DB8AEC45E8CA78F /* TGPaidMessagesFreeLinkMenu.m */; };
+		5FF0900A5E9552B3EE7AB22D /* TGGlobalAutoDeleteController.m in Sources */ = {isa = PBXBuildFile; fileRef = D5624E11ADBD054623F6F1F4 /* TGGlobalAutoDeleteController.m */; };
+		9EF53836E4AC4A136C5EBE09 /* TGLoginEmailController.m in Sources */ = {isa = PBXBuildFile; fileRef = C58BC3EE9BCCB5B7A773B976 /* TGLoginEmailController.m */; };
+		CDBBAAA6F968FBB5AC336CC1 /* TGSessionReviews.m in Sources */ = {isa = PBXBuildFile; fileRef = FF0D03A9FAD8D0AF4D1587A0 /* TGSessionReviews.m */; };
+		C517EBCA1B2C96B1943F0225 /* TGSessionReviewTitlePanel.m in Sources */ = {isa = PBXBuildFile; fileRef = AF30B5394931C5B9AE6909F0 /* TGSessionReviewTitlePanel.m */; };
+		C28ED8B681620B66A83ADDAC /* TGSessionDetailsController.m in Sources */ = {isa = PBXBuildFile; fileRef = 6C8CAA38EDDDAFB0770FF3F9 /* TGSessionDetailsController.m */; };
 		DA7B97F59FA02C9E5A3A99B2 /* TGMiniAppTitlePanel.m in Sources */ = {isa = PBXBuildFile; fileRef = D4BD85BD435ADBC880C56154 /* TGMiniAppTitlePanel.m */; };
 		541801A9D2F355D2D415C88F /* TGMiniAppLaunch.m in Sources */ = {isa = PBXBuildFile; fileRef = 9C021EFEC21523BCEF5A1985 /* TGMiniAppLaunch.m */; };
 		73C3B8816ABC67E4B854571C /* TGMiniAppCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = D88D729004C40A26E7E15758 /* TGMiniAppCoordinator.m */; };
@@ -1205,6 +1268,93 @@
 		A1B2C3D4E5F6A1B2C3D4E5F6 /* TGCustomEmojiThumbnail.mm in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F6A1B2C3D4E5F6A1 /* TGCustomEmojiThumbnail.mm */; };
 		D4E5F6A1B2C3D4E5F6A1B2C3 /* TGEmojiStatusView.m in Sources */ = {isa = PBXBuildFile; fileRef = E5F6A1B2C3D4E5F6A1B2C3D4 /* TGEmojiStatusView.m */; };
 		603DA67BAC0F157FA17575E4 /* TGCustomEmojiKeyboardView.m in Sources */ = {isa = PBXBuildFile; fileRef = A575DF3330B486162A4AC5C9 /* TGCustomEmojiKeyboardView.m */; };
+		12A1453E174B44AB5818A8DA /* TGRingtoneStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 524BCB1AD415C3676445811D /* TGRingtoneStore.m */; };
+		43A01AC533190BF9CF29C708 /* TGCloudToneCollectionItem.m in Sources */ = {isa = PBXBuildFile; fileRef = ECBDD85450336FC5416F6CF9 /* TGCloudToneCollectionItem.m */; };
+		62FA1D4C241751000EF486E6 /* TGExtendedNotificationSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = A3EBC2D36F14E1303CFB4E20 /* TGExtendedNotificationSignals.m */; };
+		04560C3EB47C639645F156E2 /* TGStoryNotificationsController.m in Sources */ = {isa = PBXBuildFile; fileRef = 085FD11349AC797927E0216A /* TGStoryNotificationsController.m */; };
+		38323E6FEB4BF7FC5D71ACE5 /* TGReactionAnimations.m in Sources */ = {isa = PBXBuildFile; fileRef = 3FE638AC5E4A8A0E7D1690F7 /* TGReactionAnimations.m */; };
+		58B5127579AB980AF5A3C1CA /* TGReactionCatalog.m in Sources */ = {isa = PBXBuildFile; fileRef = 47B5EE333494F5E62A406B05 /* TGReactionCatalog.m */; };
+		A8DED412823C5BD67D66433D /* TGReactionFlightView.m in Sources */ = {isa = PBXBuildFile; fileRef = D59686F4A91E91029A186F93 /* TGReactionFlightView.m */; };
+		41DB51E9CB073D7D983246A3 /* TGReactionItemView.m in Sources */ = {isa = PBXBuildFile; fileRef = DC5813B005B95A7D734E241A /* TGReactionItemView.m */; };
+		EE450F28C7F9290BE6D74378 /* TGReactionPickerView.m in Sources */ = {isa = PBXBuildFile; fileRef = E2F8BAF3D64A1AFE2FDC402A /* TGReactionPickerView.m */; };
+		197334AE5F2B287DF31AA9A1 /* TGReactionNotificationsController.m in Sources */ = {isa = PBXBuildFile; fileRef = AD98539618F3FE5B9480734A /* TGReactionNotificationsController.m */; };
+		CEBE780F13A4A0B27508F941 /* TGIconBadge.m in Sources */ = {isa = PBXBuildFile; fileRef = 83EFB1B5074017BDC324155B /* TGIconBadge.m */; };
+		0388B8F3ED6E00B868752C2F /* TGUnreadReactionsTracker.m in Sources */ = {isa = PBXBuildFile; fileRef = 6537CE2647549033F7243320 /* TGUnreadReactionsTracker.m */; };
+		670F3C6E45C093020B41E12F /* TGChatCalendarController.m in Sources */ = {isa = PBXBuildFile; fileRef = B293E56DD1251BC73BF8BB89 /* TGChatCalendarController.m */; };
+		2D5229F8205EB10CC7DEB9E7 /* TGFormattedDate.m in Sources */ = {isa = PBXBuildFile; fileRef = 2874C352358E329BF8870316 /* TGFormattedDate.m */; };
+		57177E1D2BEF8E6E2F9A453F /* TGFormattedDateMenu.m in Sources */ = {isa = PBXBuildFile; fileRef = DBF64EF1755F2D954D80A94C /* TGFormattedDateMenu.m */; };
+		7BDAAC07336C93A811451325 /* TGCopyProtection.m in Sources */ = {isa = PBXBuildFile; fileRef = E412B2BEDAF318C6C87C332B /* TGCopyProtection.m */; };
+		CAC2A62F2505BE6DD0F9789B /* TGCopyProtectionRequestViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = C3DED30C2573E64805079F5A /* TGCopyProtectionRequestViewModel.m */; };
+		B6966273772C22B9E670AFA8 /* TGProfileSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = 430793FEF985589C9BEC66FC /* TGProfileSignals.m */; };
+		BFC15BBA5B27E65DFE56892D /* TGBusinessDayDraft.m in Sources */ = {isa = PBXBuildFile; fileRef = 717DAFDC745C43CE612B3B56 /* TGBusinessDayDraft.m */; };
+		20D28C8860A92150356A7E0E /* TGBusinessHoursController.m in Sources */ = {isa = PBXBuildFile; fileRef = C3B524A677B6256AB6F28FF4 /* TGBusinessHoursController.m */; };
+		9E8408D05FE791541C747EDD /* TGBusinessDayController.m in Sources */ = {isa = PBXBuildFile; fileRef = BA16325C25B942DCB2F16301 /* TGBusinessDayController.m */; };
+		E2B51CCE70351EF9E8DD1E5F /* TGBusinessTimezoneController.m in Sources */ = {isa = PBXBuildFile; fileRef = 8A4D7D9871FC3B661847257B /* TGBusinessTimezoneController.m */; };
+		6CE62067726EE0E933528682 /* TGContactPhotoMenu.m in Sources */ = {isa = PBXBuildFile; fileRef = 3426109BCC45A7207D13D31F /* TGContactPhotoMenu.m */; };
+		309FA6D8CB0B88913B0B8F1C /* TGSuggestedPhoto.m in Sources */ = {isa = PBXBuildFile; fileRef = 34E5DA277DB446351C114EEC /* TGSuggestedPhoto.m */; };
+		9F53E6FBF59AE147C20EF29E /* TGSuggestedPhotoViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = AAAE9CC29F699F0AC6880DB7 /* TGSuggestedPhotoViewModel.m */; };
+		06B9B24474FD975A80FDD6FF /* TGStoryAudience.m in Sources */ = {isa = PBXBuildFile; fileRef = 98F4D9C8569814C2F9F2FF00 /* TGStoryAudience.m */; };
+		9AD75D51555878B4018A1C0C /* TGStoryMediaAttachment.m in Sources */ = {isa = PBXBuildFile; fileRef = DFC8F77E33B2E97E860D6C72 /* TGStoryMediaAttachment.m */; };
+		608030BB81A4265DB7F028F6 /* TGStoryMessages.m in Sources */ = {isa = PBXBuildFile; fileRef = 8E4C71DA3ADACB78F55421DF /* TGStoryMessages.m */; };
+		FB887E35D810AE5EF7F3E205 /* TGStoryMentionViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = 1C5D555D720394B020512E52 /* TGStoryMentionViewModel.m */; };
+		34378826CD07F2A1E30E0382 /* TGNextUnreadChat.m in Sources */ = {isa = PBXBuildFile; fileRef = DBF753AA63C0B91423D9C55B /* TGNextUnreadChat.m */; };
+		CA36EFFDB7DD3D8F307D1CC8 /* TGChatOverscrollControl.m in Sources */ = {isa = PBXBuildFile; fileRef = F0E8AF79B1B7A8A8D79E3892 /* TGChatOverscrollControl.m */; };
+		AB65BE31F2A0E6CC5463AECF /* TGSelectBetweenButton.m in Sources */ = {isa = PBXBuildFile; fileRef = E1E8B20E29240D9C141BA008 /* TGSelectBetweenButton.m */; };
+		4CE04ABB54281CA801B0365F /* TGReminderMenu.m in Sources */ = {isa = PBXBuildFile; fileRef = EABBF0CD54AEC4BB348E1B47 /* TGReminderMenu.m */; };
+		10CA9D189864B5515F6C6A14 /* TGRichMessageInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 9A693ECFCDB8E1811762093E /* TGRichMessageInput.m */; };
+		6C820F1540F6C55267F34380 /* TGPreparedRichMessage.m in Sources */ = {isa = PBXBuildFile; fileRef = CAFBC1634488FDF2A6CCAC90 /* TGPreparedRichMessage.m */; };
+		79D596FA6D4BB4E318725276 /* TGArticleDocument.m in Sources */ = {isa = PBXBuildFile; fileRef = EA4B33CA301F80B5BFB0EE46 /* TGArticleDocument.m */; };
+		6472B4FF81F151B3ABE65144 /* TGArticleBlockView.m in Sources */ = {isa = PBXBuildFile; fileRef = 0E302386B3C1C1A098331AF6 /* TGArticleBlockView.m */; };
+		8673421DA3B1A1869DA48BB5 /* TGArticleToolbarView.m in Sources */ = {isa = PBXBuildFile; fileRef = 847D01B288688A4C129C0010 /* TGArticleToolbarView.m */; };
+		A807C9EA9253BABDEA0D81D7 /* TGArticleEditorController.m in Sources */ = {isa = PBXBuildFile; fileRef = 8415BAC13919F5C377E196CF /* TGArticleEditorController.m */; };
+		632E0156D3C2505029A4DE5C /* TGWallpaperEffects.m in Sources */ = {isa = PBXBuildFile; fileRef = 054A31B7719F74FD1C9950B9 /* TGWallpaperEffects.m */; };
+		6184C186A44168F3C95F5F8A /* TGOwnGradientWallpaper.m in Sources */ = {isa = PBXBuildFile; fileRef = 9FC780CC533D3FE928A6E56B /* TGOwnGradientWallpaper.m */; };
+		0D3A76E221483D54F515AA06 /* TGWallpaperColorsCollectionItem.m in Sources */ = {isa = PBXBuildFile; fileRef = B83A42DE20DB4FC465DC6308 /* TGWallpaperColorsCollectionItem.m */; };
+		70F694153E3F4526C8E4E6F8 /* TGGradientWallpaperController.m in Sources */ = {isa = PBXBuildFile; fileRef = E7B22B2CEC00B834ABE7ECE0 /* TGGradientWallpaperController.m */; };
+		0DE6F939AE13DDAC9E2EE37F /* TGOpenStreetMapTileStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 5AB5FC4B60160036711BFF14 /* TGOpenStreetMapTileStore.m */; };
+		B16F68E1628F6D134B636065 /* TGSecretChatMaps.m in Sources */ = {isa = PBXBuildFile; fileRef = 128E47DA32F1AAF1C1CF0A8C /* TGSecretChatMaps.m */; };
+		22428F5AE49DFBBB4BB7B7F7 /* TGUndoBarView.m in Sources */ = {isa = PBXBuildFile; fileRef = D53F81C57772D7DEA79D76A3 /* TGUndoBarView.m */; };
+		6EBBE83E449940606EECEEC2 /* TGMessageRangeDeletion.m in Sources */ = {isa = PBXBuildFile; fileRef = C88F107D23E0F44071A1CC23 /* TGMessageRangeDeletion.m */; };
+		E6BF3846E87F1B57B18C0564 /* TGScreenshotProtection.m in Sources */ = {isa = PBXBuildFile; fileRef = F4011E43AAFE9FFDAA74370B /* TGScreenshotProtection.m */; };
+		0498B8922120B47C0FFF7407 /* TGSpoilerThumbnail.m in Sources */ = {isa = PBXBuildFile; fileRef = E2C45A6D7E703270D9F9C267 /* TGSpoilerThumbnail.m */; };
+		CE984A34DFE04F5047B8B2B9 /* TGPendingContactNotes.m in Sources */ = {isa = PBXBuildFile; fileRef = E975C1EE6F9DB9DF5FC66F51 /* TGPendingContactNotes.m */; };
+		FD21CA215422A992FC4D18C5 /* TGFormattedCaption.m in Sources */ = {isa = PBXBuildFile; fileRef = 61D9410BCD0D05E1495BCBE4 /* TGFormattedCaption.m */; };
+		441821B50050A7A7F2EC043D /* TGFormattedInputItem.m in Sources */ = {isa = PBXBuildFile; fileRef = 1D2DA55BE4F9FB7C69DAA499 /* TGFormattedInputItem.m */; };
+		E6C3C4CC5BCBAC4670C4C6C1 /* TGFormattedInputItemView.m in Sources */ = {isa = PBXBuildFile; fileRef = E53A147DAF06447223A13FA3 /* TGFormattedInputItemView.m */; };
+		8D61C8EC0C7AD13D76C73D9A /* TGTextFormatMenu.m in Sources */ = {isa = PBXBuildFile; fileRef = 2701458902777459A44E86B3 /* TGTextFormatMenu.m */; };
+		16D760EF4BD07B1ED2AAB494 /* TGStoryCaptionView.m in Sources */ = {isa = PBXBuildFile; fileRef = 90B9DFD57C92B2049CDB299B /* TGStoryCaptionView.m */; };
+		C5CC0441C1B3E4D2F9CD99B6 /* TGStoryCaptionEditController.m in Sources */ = {isa = PBXBuildFile; fileRef = 2482AC6F25FF863C1DF1F93E /* TGStoryCaptionEditController.m */; };
+		93AF3B3B7AC65D47F74718DD /* TGRingtoneChatFilesController.m in Sources */ = {isa = PBXBuildFile; fileRef = 8723F163940007FD519966B7 /* TGRingtoneChatFilesController.m */; };
+		FC9F2D84D6690E3B50EF3D15 /* TGMessageRangeLoader.m in Sources */ = {isa = PBXBuildFile; fileRef = FC49239D7BB443A0BF1E907E /* TGMessageRangeLoader.m */; };
+		DAA82F34D638187993C5B175 /* TGArticleTable.m in Sources */ = {isa = PBXBuildFile; fileRef = AA594412805D4C0D8AFFD2A6 /* TGArticleTable.m */; };
+		199FE2D86D0E63358EF7EEE5 /* TGArticleMedia.m in Sources */ = {isa = PBXBuildFile; fileRef = F62CF9559E5E9EA96B8016DA /* TGArticleMedia.m */; };
+		CFF398AFA529AE4D149F404C /* TGArticleMediaView.m in Sources */ = {isa = PBXBuildFile; fileRef = 0A84F0A5710706ABBAEBC76A /* TGArticleMediaView.m */; };
+		C95A84E1EC343A0B45DF0437 /* TGArticleTableView.m in Sources */ = {isa = PBXBuildFile; fileRef = 6B8F85B75AB6B40CDBA9071B /* TGArticleTableView.m */; };
+		E030D6BBC092A8E80876C528 /* TGArticleFormulaImage.m in Sources */ = {isa = PBXBuildFile; fileRef = 1A56C59DFA712DC4D96E97D8 /* TGArticleFormulaImage.m */; };
+		E38EE0A3A16C18C593221900 /* TGArticleFormulaController.m in Sources */ = {isa = PBXBuildFile; fileRef = 8A4147CAB7F5F364CAF45F41 /* TGArticleFormulaController.m */; };
+		810C211EDF2CB102B4D81AA7 /* TGArticleMediaPicker.m in Sources */ = {isa = PBXBuildFile; fileRef = 26729D8257BF2379E3D2AAB3 /* TGArticleMediaPicker.m */; };
+		AB429178394FB2B90FC473B8 /* TGPinnedMessagesManager.m in Sources */ = {isa = PBXBuildFile; fileRef = AEF01C04929E053977A01870 /* TGPinnedMessagesManager.m */; };
+		B8A0C84D942BDFB763E3FEEC /* TGUnreadOnlyPanelView.m in Sources */ = {isa = PBXBuildFile; fileRef = 53EF8CAEB0972256508D07B6 /* TGUnreadOnlyPanelView.m */; };
+		BC2065109188D15677ABEF80 /* TGForwardOptions.m in Sources */ = {isa = PBXBuildFile; fileRef = 081893AE2962C05F61171EF1 /* TGForwardOptions.m */; };
+		C1682B24E51155D4C42FF47E /* TGMessagesPreviewView.m in Sources */ = {isa = PBXBuildFile; fileRef = 1F548E8320B8522BEF70CEFF /* TGMessagesPreviewView.m */; };
+		523E393B86A694201FE6D5D6 /* TGMessagesPreviewItemView.m in Sources */ = {isa = PBXBuildFile; fileRef = 1C6734B302B201E8583925F9 /* TGMessagesPreviewItemView.m */; };
+		8AA7DF5903E419E7EF2B87B8 /* TGInputPanelOptionsHint.m in Sources */ = {isa = PBXBuildFile; fileRef = B03275BB9FB12A06E5213939 /* TGInputPanelOptionsHint.m */; };
+		65A171F3B3ED1E9CF3A78556 /* TGChatTargetPicker.m in Sources */ = {isa = PBXBuildFile; fileRef = 03214179E68E29770575962C /* TGChatTargetPicker.m */; };
+		0CD0AC85400ECE303FBDB6C8 /* TGStructuredMediaAttachment.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E2AB173A7D160F3DEE72708 /* TGStructuredMediaAttachment.m */; };
+		93FA8DB781AB07754AE48491 /* TGDiceMediaAttachment.m in Sources */ = {isa = PBXBuildFile; fileRef = 7D1C6AE8B7DE515F2D4DC98C /* TGDiceMediaAttachment.m */; };
+		AB8C1595A013C0784DB0372D /* TGTodoMediaAttachment.m in Sources */ = {isa = PBXBuildFile; fileRef = 9AB3CA19B5CC305823749858 /* TGTodoMediaAttachment.m */; };
+		1F4034ABBF6876013ED3085E /* TGGiveawayMediaAttachment.m in Sources */ = {isa = PBXBuildFile; fileRef = BD31C210E12A39805EA2D189 /* TGGiveawayMediaAttachment.m */; };
+		7ED98066F7752A1F5B2C87A5 /* TGDiceStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 580F98604742BC689599AFD3 /* TGDiceStore.m */; };
+		7A2E4E6D870B27115D429179 /* TGDiceAnimationView.m in Sources */ = {isa = PBXBuildFile; fileRef = B42E740D4D7EB5EA279F0609 /* TGDiceAnimationView.m */; };
+		C145BB2E3CC727C0C926395E /* TGDiceMessageViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = 47C9B5F045DA9B18EE8B8C9B /* TGDiceMessageViewModel.m */; };
+		5010E3BACF6EC3D475A15C2B /* TGDiceConfettiView.m in Sources */ = {isa = PBXBuildFile; fileRef = D101B7592C73E05141894687 /* TGDiceConfettiView.m */; };
+		DDBBE77484EC127EC800234A /* TGPreparedStructuredMediaMessage.m in Sources */ = {isa = PBXBuildFile; fileRef = 107EDECB38BBD1F602724D78 /* TGPreparedStructuredMediaMessage.m */; };
+		8B2B43EBF6A1BC16C76E2185 /* TGRichMessageEntityText.m in Sources */ = {isa = PBXBuildFile; fileRef = 77965457CF0F29534E9EE156 /* TGRichMessageEntityText.m */; };
+		1870DDB5E741E6631F8B26F2 /* TGStructuredBubbleViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = F558A7662964978056A1BB96 /* TGStructuredBubbleViewModel.m */; };
+		27213E1FAE34F0E6AF8567C5 /* TGTodoMessageViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = CB8D0E556D4C32EC6B661365 /* TGTodoMessageViewModel.m */; };
+		65451FDDA37BF397A85D9D58 /* TGStarsAmount.m in Sources */ = {isa = PBXBuildFile; fileRef = 859ED9BB1A680B40C1089DD4 /* TGStarsAmount.m */; };
+		3C7C6FCFFA44EC9D40BC172D /* TGStructuredServiceMessage.m in Sources */ = {isa = PBXBuildFile; fileRef = C52C991C59FF3397247E3F3C /* TGStructuredServiceMessage.m */; };
+		225856028F2F1BDD5683DE6B /* TGTodoSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = A90595C16A574560E7DBC079 /* TGTodoSignals.m */; };
 		C995E7BD5C861DEE2B5F0C39 /* TGStickerCreationSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = F799ABC3AB5A8832ECBAB5F7 /* TGStickerCreationSignals.m */; };
 		0AC068970BA09F66097F2774 /* TGStickerCreationController.m in Sources */ = {isa = PBXBuildFile; fileRef = 11ADA98E48D8D268E4F2820C /* TGStickerCreationController.m */; };
 		01378AEE401E1768336507BE /* TGStickerPackCreationController.m in Sources */ = {isa = PBXBuildFile; fileRef = 209ED4B5FFC459A7A76080B0 /* TGStickerPackCreationController.m */; };
@@ -1240,6 +1390,7 @@
 		30B4324C7337597C1F9AF60A /* TGOnegramCoreSheet.m in Sources */ = {isa = PBXBuildFile; fileRef = 0F4BB6EF31CF74C4F8563C05 /* TGOnegramCoreSheet.m */; };
 		980C83C85AC7642E81D5FF0F /* TGOnegramTorControllers.m in Sources */ = {isa = PBXBuildFile; fileRef = 7F0B12883BF29D03C0AD04D4 /* TGOnegramTorControllers.m */; };
 		AA31D8FFE3828B6D71DF078F /* TGOnegramCorePowerButton.m in Sources */ = {isa = PBXBuildFile; fileRef = 56CAF0C5D18028E7C9888412 /* TGOnegramCorePowerButton.m */; };
+		4EB6B1B10FE3D9014D990FB3 /* TGOnegramCoreTransfer.m in Sources */ = {isa = PBXBuildFile; fileRef = 048AB56B330BF4DF783F81AA /* TGOnegramCoreTransfer.m */; };
 		F49904F9C18C8F7D79F3879F /* TGOnegramCoreHealthMonitor.m in Sources */ = {isa = PBXBuildFile; fileRef = A4B66B3167325DD874024987 /* TGOnegramCoreHealthMonitor.m */; };
 		F49FE5CDACB5E374E7A0BF8A /* TGCrashReportCenter.m in Sources */ = {isa = PBXBuildFile; fileRef = 10C5303768A8BE54651060A9 /* TGCrashReportCenter.m */; };
 		396C693BCA90908D14A8F740 /* TGOnegramCardOverlay.m in Sources */ = {isa = PBXBuildFile; fileRef = 7BF5FD96AEB6DA71FE3FB74B /* TGOnegramCardOverlay.m */; };
@@ -3543,6 +3694,7 @@
 		01EFD78959AC4861B4AFFE15 /* TGMessageReactionAvatarsView.h in Headers */ = {isa = PBXBuildFile; fileRef = B70E4F865BE54A9FA9D6BA86 /* TGMessageReactionAvatarsView.h */; };
 		2CA6B87E1F7645A8A2061E37 /* TGMessageReactionGlyphView.h in Headers */ = {isa = PBXBuildFile; fileRef = 437794C039464649A2A39F13 /* TGMessageReactionGlyphView.h */; };
 		B2E0079006C44541B6825FAF /* TGMessageReactionListSignals.h in Headers */ = {isa = PBXBuildFile; fileRef = 05D61C9E70CB4A20AED7C576 /* TGMessageReactionListSignals.h */; };
+		4BEB3A466314E7D06ECE8DE7 /* TGMessageReactions.h in Headers */ = {isa = PBXBuildFile; fileRef = B02281600BF9C84C890D19C7 /* TGMessageReactions.h */; };
 		73A4B90B63974224B190FFFB /* TGScheduledMessageEditController.h in Headers */ = {isa = PBXBuildFile; fileRef = E53CEE1C19C146A9BB2CC6A3 /* TGScheduledMessageEditController.h */; };
 		4E405AB8B9B945E3B5CF61FB /* TGBusinessIntroEmptyListView.h in Headers */ = {isa = PBXBuildFile; fileRef = F01B325E0129419EB407AB5C /* TGBusinessIntroEmptyListView.h */; };
 		B5AD1BE8E46621AD5DE30A3C /* TGBotVerification.h in Headers */ = {isa = PBXBuildFile; fileRef = 9E4D25AD05735BD4F6B49E90 /* TGBotVerification.h */; };
@@ -3634,6 +3786,17 @@
 		EC67646B10E679374DD5A2F9 = {isa = PBXBuildFile; fileRef = 4474DE50AA653A2D3AC67E4D; };
 		DFD2DC7D12C4C047CFCFD112 = {isa = PBXBuildFile; fileRef = 659608694EAE9B158FAB9453; };
 		3B067A919D4985CB794D7CFE /* TGOnegramLyrics.m in Sources */ = {isa = PBXBuildFile; fileRef = 7C19A83180470BBC7019CDD7 /* TGOnegramLyrics.m */; };
+		839BAE36CBBEE2FC37B41C4B /* TGPlayerStyleEditorView.m in Sources */ = {isa = PBXBuildFile; fileRef = C95427B2E4D5855F30C77AC5 /* TGPlayerStyleEditorView.m */; };
+		C589380AC1F3A1710076F760 /* TGPlayerStyleEditorPresenter.m in Sources */ = {isa = PBXBuildFile; fileRef = 942EB743734910CE463A9916 /* TGPlayerStyleEditorPresenter.m */; };
+		4BF6588904FCAD0E8C624DE9 /* TGClassicPlayerStyle.m in Sources */ = {isa = PBXBuildFile; fileRef = 61DBCD1B72BC23F7637978D1 /* TGClassicPlayerStyle.m */; };
+		963FBFE91170C4A3371D20DD /* TGBrandedPlayerStyle.m in Sources */ = {isa = PBXBuildFile; fileRef = B9A61DA3CFBC4A432E499C5E /* TGBrandedPlayerStyle.m */; };
+		BE3CA50BFE126859D0F3371F /* TGClassicPlayerStyleEditorView.m in Sources */ = {isa = PBXBuildFile; fileRef = 6A61D988C15610199712F609 /* TGClassicPlayerStyleEditorView.m */; };
+		5043FF7C75F4550292CA77C6 /* TGBrandedPlayerStyleEditorView.m in Sources */ = {isa = PBXBuildFile; fileRef = DF632BA98C36F48F6BD85696 /* TGBrandedPlayerStyleEditorView.m */; };
+		EA6D5E193C4CEBB341917A78 /* TGPlayerWaveView.m in Sources */ = {isa = PBXBuildFile; fileRef = 6F7E802D2D549C8BD44DB1A8 /* TGPlayerWaveView.m */; };
+		903D26B87FDEE89389B96AED /* TGClassicMiniPlayerPreviewView.m in Sources */ = {isa = PBXBuildFile; fileRef = 5DF6EA1D0BE6C9821F616ADE /* TGClassicMiniPlayerPreviewView.m */; };
+		DCD5643C6E9A9C6B93566C0A /* TGMaterialPlayerStyleControls.m in Sources */ = {isa = PBXBuildFile; fileRef = 1BAC2604E67AECC12912B339 /* TGMaterialPlayerStyleControls.m */; };
+		073D4841DA5CBCAA4CBEB55A /* TGMaterialPlayerIconButton.m in Sources */ = {isa = PBXBuildFile; fileRef = 79E4BC8AF594E2C6293C30E1 /* TGMaterialPlayerIconButton.m */; };
+		23A0D70D3659184E2FB042EC /* TGMaterialPlayerGlyphs.m in Sources */ = {isa = PBXBuildFile; fileRef = 291B22714EA52EE1D4EF59B4 /* TGMaterialPlayerGlyphs.m */; };
 		B4A551F6EB6EE1CFF60C1919 /* TGOnegramPowerSaving.m in Sources */ = {isa = PBXBuildFile; fileRef = 7499BBCB045CB4670D62946E /* TGOnegramPowerSaving.m */; };
 		43E6588AA2655BF74014810D /* TGOnegramMessageFilters.m in Sources */ = {isa = PBXBuildFile; fileRef = 492B16873ED1D007A8873BDE /* TGOnegramMessageFilters.m */; };
 		91BB80BC66E6CC0107805984 /* TGOnegramNotificationRules.m in Sources */ = {isa = PBXBuildFile; fileRef = 6BB2980C4D63AEC5C66651A5 /* TGOnegramNotificationRules.m */; };
@@ -3684,6 +3847,7 @@
 		97ECF5922E53479AB9DD9A0A /* TGMessageReactionAvatarsView.m in Sources */ = {isa = PBXBuildFile; fileRef = 685541D078604F77956A006D /* TGMessageReactionAvatarsView.m */; };
 		948B2A4E640A4E55B1CE3D4D /* TGMessageReactionGlyphView.m in Sources */ = {isa = PBXBuildFile; fileRef = 6E7E9A7C0D9A4749B0CF1D01 /* TGMessageReactionGlyphView.m */; };
 		5D37C510129E4313B9330F96 /* TGMessageReactionListSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = C4F2A03CF74F40B686B94328 /* TGMessageReactionListSignals.m */; };
+		53600F3784DCFE24717E826B /* TGMessageReactions.mm in Sources */ = {isa = PBXBuildFile; fileRef = 856BCDF7BF11681B65BE5E0D /* TGMessageReactions.mm */; };
 		03DC2068B05E49EF81A7AC65 /* TGScheduledMessageEditController.m in Sources */ = {isa = PBXBuildFile; fileRef = D30ACFA464BF4C18B4F3F27D /* TGScheduledMessageEditController.m */; };
 		ACBFC696A8484EF1840AD4FB /* TGBusinessIntroEmptyListView.m in Sources */ = {isa = PBXBuildFile; fileRef = 70007A8A363C4EBA9A5ECC1D /* TGBusinessIntroEmptyListView.m */; };
 		65A8DF624ED1567159940461 /* TGBotVerification.m in Sources */ = {isa = PBXBuildFile; fileRef = 95A56BF5F6655D24F75341E1 /* TGBotVerification.m */; };
@@ -5602,6 +5766,43 @@
 		D0FFBDDF1BAB0E7300F532C9 /* TGChannelMembersController.h in Headers */ = {isa = PBXBuildFile; fileRef = D0FFBDDD1BAB0E7300F532C9 /* TGChannelMembersController.h */; };
 		D0FFBDE01BAB0E7300F532C9 /* TGChannelMembersController.m in Sources */ = {isa = PBXBuildFile; fileRef = D0FFBDDE1BAB0E7300F532C9 /* TGChannelMembersController.m */; };
 		F4A100011000000000000001 /* TGIOS4WeakRuntime.m in Sources */ = {isa = PBXBuildFile; fileRef = F4A100021000000000000002 /* TGIOS4WeakRuntime.m */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
+		39DDEBA2661198C9478721DB /* TGPostSearchSignals.h in Headers */ = {isa = PBXBuildFile; fileRef = AE4B8AEB583008EF34937342 /* TGPostSearchSignals.h */; };
+		3C54CC3512002843E6C07763 /* TGPostSearchSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = E2D2DD8C00D15A6A7E562B44 /* TGPostSearchSignals.m */; };
+		B46BAAB30E940CCF8CB29AFC /* TGPostSearchController.h in Headers */ = {isa = PBXBuildFile; fileRef = ED121575E370EC05FDAEC448 /* TGPostSearchController.h */; };
+		C184A972BCE25FB1B02EF772 /* TGPostSearchController.m in Sources */ = {isa = PBXBuildFile; fileRef = C9629E3D5C294F4D4B800E18 /* TGPostSearchController.m */; };
+		028B5EE0F9145AA01290CCEE /* TGPostSearchPlaceholderView.h in Headers */ = {isa = PBXBuildFile; fileRef = 72C61C2FE566B7DE7B05B6E4 /* TGPostSearchPlaceholderView.h */; };
+		09D2C3D9EE19DD6D810D96C5 /* TGPostSearchPlaceholderView.m in Sources */ = {isa = PBXBuildFile; fileRef = D9745CC4DD83F66FC56806C4 /* TGPostSearchPlaceholderView.m */; };
+		B4DBD204CAB696A80AEE7C4C /* TGNoticeToast.h in Headers */ = {isa = PBXBuildFile; fileRef = 603051F4B1E1D5A44CF8CEEF /* TGNoticeToast.h */; };
+		1C9828147C22D2AEBD61AE56 /* TGNoticeToast.m in Sources */ = {isa = PBXBuildFile; fileRef = D5FBA09089D94F5C5CB34156 /* TGNoticeToast.m */; };
+		976C4617D5318648D153F495 /* TGStarsSpending.h in Headers */ = {isa = PBXBuildFile; fileRef = A1FFDFDE057418F871E01DE7 /* TGStarsSpending.h */; };
+		A7FE4172BCF606EAA5BBDA65 /* TGStarsSpending.m in Sources */ = {isa = PBXBuildFile; fileRef = 5C23BFCC047820DEBECF4661 /* TGStarsSpending.m */; };
+		0BE45298DCF2EC629C32A784 /* TGServerMenuController.h in Headers */ = {isa = PBXBuildFile; fileRef = F4933AE3A68445C15124C846 /* TGServerMenuController.h */; };
+		9FD3BF00B3E0A3A5DF0D355F /* TGServerMenuController.m in Sources */ = {isa = PBXBuildFile; fileRef = D4F64BEBACF0465E9D4D52DE /* TGServerMenuController.m */; };
+		EDD2CCCB0021087D8FE98D1C /* TGSettingsSearchIndex.h in Headers */ = {isa = PBXBuildFile; fileRef = C928BCE6C3378A4DFF70D650 /* TGSettingsSearchIndex.h */; };
+		55E23E63775D0B602D94C390 /* TGSettingsSearchIndex.m in Sources */ = {isa = PBXBuildFile; fileRef = AD77B0D27FD1F807FF89D628 /* TGSettingsSearchIndex.m */; };
+		E8564ECFEEDEEB86764F2899 /* TGSettingsSearchController.h in Headers */ = {isa = PBXBuildFile; fileRef = 56F09A2AF89C0833BB704B26 /* TGSettingsSearchController.h */; };
+		414E4BE9385D2C88B51363DE /* TGSettingsSearchController.m in Sources */ = {isa = PBXBuildFile; fileRef = 29B8B9D7956A20BE2060433E /* TGSettingsSearchController.m */; };
+		E5A8BEADC3EA1D17E24D3C9C /* TGSettingsSearchEntryView.h in Headers */ = {isa = PBXBuildFile; fileRef = A498AD649C430993637316CC /* TGSettingsSearchEntryView.h */; };
+		3A2FB92111D36CA229B8B7EF /* TGSettingsSearchEntryView.m in Sources */ = {isa = PBXBuildFile; fileRef = 3C0F361729B252D15D9DB33F /* TGSettingsSearchEntryView.m */; };
+		76AC346CCFBA705843000990 /* TGStickerSetSignals.h in Headers */ = {isa = PBXBuildFile; fileRef = 217E766F97ADD7AA384BD85B /* TGStickerSetSignals.h */; };
+		BDC7AB839835959860110104 /* TGStickerSetSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = F219E22D8DCEBF55780D533A /* TGStickerSetSignals.m */; };
+		685C00DAD46585BA688F17D4 /* TGStickerChoiceController.h in Headers */ = {isa = PBXBuildFile; fileRef = CC0B0599968C4D42F5D4DDB6 /* TGStickerChoiceController.h */; };
+		C7420C6F8B762D32D59EC832 /* TGStickerChoiceController.m in Sources */ = {isa = PBXBuildFile; fileRef = 849EADD9A5A8CBBACC40D0DB /* TGStickerChoiceController.m */; };
+		093030678C49E9434DC110BD /* TGStickerSetEditController.h in Headers */ = {isa = PBXBuildFile; fileRef = 53B54BD84E15B26F07E60E17 /* TGStickerSetEditController.h */; };
+		6661DDC19435AAC98C8550B7 /* TGStickerSetEditController.m in Sources */ = {isa = PBXBuildFile; fileRef = C3A19BB4EF71FE26AADCCC56 /* TGStickerSetEditController.m */; };
+		EE369522B2309750271A1431 /* TGEmojiGroupsSignals.h in Headers */ = {isa = PBXBuildFile; fileRef = 1D4005671B7CEE0A735217F1 /* TGEmojiGroupsSignals.h */; };
+		A72AEC4D34F534C9BA6683E8 /* TGEmojiGroupsSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = 3A43A54C526C78A4EFC2F90A /* TGEmojiGroupsSignals.m */; };
+		09EE9FDFB5C5AAF9152D4D36 /* TGEmojiGroupsView.h in Headers */ = {isa = PBXBuildFile; fileRef = 56C559EF20239180D75721DE /* TGEmojiGroupsView.h */; };
+		936069F40EA3AC81B3F859A5 /* TGEmojiGroupsView.m in Sources */ = {isa = PBXBuildFile; fileRef = 732747A7C9E18A8422556943 /* TGEmojiGroupsView.m */; };
+		7C45252D73983FD69F47CA30 /* TGEmojiSearchField.h in Headers */ = {isa = PBXBuildFile; fileRef = 609CF753B2C842EE201D708B /* TGEmojiSearchField.h */; };
+		8172261E5D6DDC0FCF42B8DB /* TGEmojiSearchField.m in Sources */ = {isa = PBXBuildFile; fileRef = FDDF808D2F304A5A5E680F0D /* TGEmojiSearchField.m */; };
+		5EDB99F2CE288A3D36F294A3 /* TGEmojiStatusParsing.h in Headers */ = {isa = PBXBuildFile; fileRef = 2C1D6C9E5CF2849E7D5656FF /* TGEmojiStatusParsing.h */; };
+		B0D510D50139B04BE6D1ED3B /* TLUpdate$updateUserEmojiStatus.h in Headers */ = {isa = PBXBuildFile; fileRef = AB72DD61E176419C8C31EAE4 /* TLUpdate$updateUserEmojiStatus.h */; };
+		ECE037AA1A86D69F96AC093F /* TLUpdate$updateUserEmojiStatus.mm in Sources */ = {isa = PBXBuildFile; fileRef = 9455BF96E2BB34BA46E5EDAB /* TLUpdate$updateUserEmojiStatus.mm */; };
+		51657E3CB52CBB6ED4BF357E /* TGEmojiStatusSignals.h in Headers */ = {isa = PBXBuildFile; fileRef = 26F63D77B580A3D41E4BAF17 /* TGEmojiStatusSignals.h */; };
+		8A32432760A76FEC0F334FEB /* TGEmojiStatusSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = D30305F4D8DDD0529AE0BD3B /* TGEmojiStatusSignals.m */; };
+		41C0F3C9D491D1C2A6A572BC /* TGEmojiStatusController.h in Headers */ = {isa = PBXBuildFile; fileRef = C824EF82BF944DE8EA6294AB /* TGEmojiStatusController.h */; };
+		836A5BB83E80F6206C4CD573 /* TGEmojiStatusController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3506FE80094E200C076010DB /* TGEmojiStatusController.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -5905,6 +6106,31 @@
 		66031F6F465AD258D26D10F1 /* VoiceCancelReminder.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = VoiceCancelReminder.tgs; path = Resources/VoiceCancelReminder.tgs; sourceTree = "<group>"; };
 		5DB6BAFFA6C4AE8C07D2C457 /* VoiceCancelReminderToMute.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = VoiceCancelReminderToMute.tgs; path = Resources/VoiceCancelReminderToMute.tgs; sourceTree = "<group>"; };
 		533DC7267AFF90504ABE0967 /* VoiceCancelReminderToRaiseHand.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = VoiceCancelReminderToRaiseHand.tgs; path = Resources/VoiceCancelReminderToRaiseHand.tgs; sourceTree = "<group>"; };
+		90C69FA0AB7262706198DE81 /* Basketball_Bouncing.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Basketball_Bouncing.tgs; path = Resources/Basketball_Bouncing.tgs; sourceTree = "<group>"; };
+		78E981B420DE1513E41EF6AC /* Bowling_Aiming.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Bowling_Aiming.tgs; path = Resources/Bowling_Aiming.tgs; sourceTree = "<group>"; };
+		CC805E4AC5C7CDAE9F0D9D14 /* Darts_Aiming.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Darts_Aiming.tgs; path = Resources/Darts_Aiming.tgs; sourceTree = "<group>"; };
+		E53A7AB2B03EC60A7D3CDFD8 /* Dice_Rolling.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Dice_Rolling.tgs; path = Resources/Dice_Rolling.tgs; sourceTree = "<group>"; };
+		08A5CE4C6FC16EC93AF09AA1 /* Football_Bouncing.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Football_Bouncing.tgs; path = Resources/Football_Bouncing.tgs; sourceTree = "<group>"; };
+		B2AAACB7498D8A1F5B9B09E1 /* Slot_Back_Win.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_Back_Win.tgs; path = Resources/Slot_Back_Win.tgs; sourceTree = "<group>"; };
+		E86B4F709527B4AED3A4CE40 /* Slot_Front_Pull.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_Front_Pull.tgs; path = Resources/Slot_Front_Pull.tgs; sourceTree = "<group>"; };
+		0ED8556E74D1D472C3C82DF4 /* Slot_L_7.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_L_7.tgs; path = Resources/Slot_L_7.tgs; sourceTree = "<group>"; };
+		979E295A33CE2C198A262DB3 /* Slot_L_7_Win.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_L_7_Win.tgs; path = Resources/Slot_L_7_Win.tgs; sourceTree = "<group>"; };
+		BAF0A5AED5A760D246D37857 /* Slot_L_Bar.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_L_Bar.tgs; path = Resources/Slot_L_Bar.tgs; sourceTree = "<group>"; };
+		18260D7EBC54548A28972152 /* Slot_L_Berries.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_L_Berries.tgs; path = Resources/Slot_L_Berries.tgs; sourceTree = "<group>"; };
+		4B5C4D9053F49D8EF736A449 /* Slot_L_Lemon.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_L_Lemon.tgs; path = Resources/Slot_L_Lemon.tgs; sourceTree = "<group>"; };
+		1425B812683DA12D20ECFF40 /* Slot_L_Spinning.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_L_Spinning.tgs; path = Resources/Slot_L_Spinning.tgs; sourceTree = "<group>"; };
+		8DA30CCA7E65F6AB5944D91F /* Slot_M_7.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_M_7.tgs; path = Resources/Slot_M_7.tgs; sourceTree = "<group>"; };
+		6C54330D11B6278DC11DAE9D /* Slot_M_7_Win.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_M_7_Win.tgs; path = Resources/Slot_M_7_Win.tgs; sourceTree = "<group>"; };
+		7AEE7B7A916CEE59CDDF27E1 /* Slot_M_Bar.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_M_Bar.tgs; path = Resources/Slot_M_Bar.tgs; sourceTree = "<group>"; };
+		973C29F4030F58786B8D164A /* Slot_M_Berries.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_M_Berries.tgs; path = Resources/Slot_M_Berries.tgs; sourceTree = "<group>"; };
+		F7E1E683FD1C7994E2F2B4AD /* Slot_M_Lemon.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_M_Lemon.tgs; path = Resources/Slot_M_Lemon.tgs; sourceTree = "<group>"; };
+		B8F47718FFF9E32EF9BE25B2 /* Slot_M_Spinning.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_M_Spinning.tgs; path = Resources/Slot_M_Spinning.tgs; sourceTree = "<group>"; };
+		8FBA6049A36CE20E86472E74 /* Slot_R_7.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_R_7.tgs; path = Resources/Slot_R_7.tgs; sourceTree = "<group>"; };
+		80764FF4AD872D120527A6A8 /* Slot_R_7_Win.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_R_7_Win.tgs; path = Resources/Slot_R_7_Win.tgs; sourceTree = "<group>"; };
+		56348CC805D48C7C0A29518F /* Slot_R_Bar.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_R_Bar.tgs; path = Resources/Slot_R_Bar.tgs; sourceTree = "<group>"; };
+		FCC71E9F9A6CC53981214588 /* Slot_R_Berries.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_R_Berries.tgs; path = Resources/Slot_R_Berries.tgs; sourceTree = "<group>"; };
+		B34549FBF2D2350695E2DF02 /* Slot_R_Lemon.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_R_Lemon.tgs; path = Resources/Slot_R_Lemon.tgs; sourceTree = "<group>"; };
+		9ACF0D6756887D11DF1D3D13 /* Slot_R_Spinning.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = Slot_R_Spinning.tgs; path = Resources/Slot_R_Spinning.tgs; sourceTree = "<group>"; };
 		FF9D2E1F48406B59BFC5E0E2 /* VoiceHand_1.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = VoiceHand_1.tgs; path = Resources/VoiceHand_1.tgs; sourceTree = "<group>"; };
 		9A8E00B559E1C1111FC83E53 /* VoiceHand_2.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = VoiceHand_2.tgs; path = Resources/VoiceHand_2.tgs; sourceTree = "<group>"; };
 		9DB5BE4D36F2972379CF091C /* VoiceHand_3.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; name = VoiceHand_3.tgs; path = Resources/VoiceHand_3.tgs; sourceTree = "<group>"; };
@@ -7139,6 +7365,10 @@
 		6EB9C714829F83B7075D41DF /* TGCloudThemePreviewPageView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCloudThemePreviewPageView.h; sourceTree = "<group>"; };
 		F57AC5B177111651D8A6AA98 /* TGInterfacePreviewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGInterfacePreviewController.m; sourceTree = "<group>"; };
 		EE5900F577A9D6EC41726BD4 /* TGInterfacePreviewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGInterfacePreviewController.h; sourceTree = "<group>"; };
+		5E7A1C3D90B24F6883D1A0E2 /* TGExteriaSettings.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGExteriaSettings.m; sourceTree = "<group>"; };
+		5E7A1C3D90B24F6883D1A0E3 /* TGExteriaSettings.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGExteriaSettings.h; sourceTree = "<group>"; };
+		5E7A1C3D90B24F6883D1A0E5 /* TGExteriaTransferController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGExteriaTransferController.m; sourceTree = "<group>"; };
+		5E7A1C3D90B24F6883D1A0E6 /* TGExteriaTransferController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGExteriaTransferController.h; sourceTree = "<group>"; };
 		931F26D1F95611859406FA55 /* TGThemeSampleConversationCompanion.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGThemeSampleConversationCompanion.m; sourceTree = "<group>"; };
 		42737D91288F404107235A2B /* TGThemeSampleConversationCompanion.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGThemeSampleConversationCompanion.h; sourceTree = "<group>"; };
 		39BB01812FA5FF1C9F227B28 /* TGCloudTheme.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCloudTheme.m; sourceTree = "<group>"; };
@@ -7305,12 +7535,22 @@
 		61368A02A2C6DF8BDB5B48F4 /* TGLottieSupport.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = TGLottieSupport.c; sourceTree = "<group>"; };
 		B4B69330D5444F55C75B463A /* TGLottieInternal.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGLottieInternal.h; sourceTree = "<group>"; };
 		10EDD763E1C841C0873E9A2C /* TGLottieCore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGLottieCore.h; sourceTree = "<group>"; };
+		B09DB3451D0D4F5194CA1518 /* TGMaterialDesign.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMaterialDesign.h; sourceTree = "<group>"; };
+		D3D2766F98F09F67CBBC37AB /* TGMaterialDesign.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMaterialDesign.m; sourceTree = "<group>"; };
+		FEFDD750D9F9C3FA4983E37C /* TGMaterialMainTabBar.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMaterialMainTabBar.h; sourceTree = "<group>"; };
+		EE147014CED42380CCA0AAE0 /* TGMaterialMainTabBar.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMaterialMainTabBar.m; sourceTree = "<group>"; };
 		1BCBDB5EBF4D2734185F8F40 /* TGFlatControls.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFlatControls.h; sourceTree = "<group>"; };
 		3D3B2D8FF742972BA05FCD6E /* TGFlatControls.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFlatControls.m; sourceTree = "<group>"; };
 		974D42C044AD37675B0F4A16 /* TGOnegramPeerIdentity.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramPeerIdentity.m; sourceTree = "<group>"; };
 		FDD12A466EC81DF72237E81C /* TGOnegramPeerIdentity.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramPeerIdentity.h; sourceTree = "<group>"; };
 		40506630FB6E226C6FE6AF44 /* TGOnegramAvatarPreviewCollectionItem.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramAvatarPreviewCollectionItem.m; sourceTree = "<group>"; };
+		40506630FB6E226C6FE6AF51 /* TGOnegramSettingsTileIcons.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramSettingsTileIcons.m; sourceTree = "<group>"; };
+		5E0A11C27D3B49F08C61E2A1 /* TGEmojiText.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiText.m; sourceTree = "<group>"; };
+		40506630FB6E226C6FE6AF50 /* TGOnegramInterfacePreviewItems.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramInterfacePreviewItems.m; sourceTree = "<group>"; };
 		CFEE0518C8D138C27A794FF3 /* TGOnegramAvatarPreviewCollectionItem.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramAvatarPreviewCollectionItem.h; sourceTree = "<group>"; };
+		CFEE0518C8D138C27A794F51 /* TGOnegramSettingsTileIcons.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramSettingsTileIcons.h; sourceTree = "<group>"; };
+		5E0A11C27D3B49F08C61E2A2 /* TGEmojiText.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiText.h; sourceTree = "<group>"; };
+		CFEE0518C8D138C27A794F50 /* TGOnegramInterfacePreviewItems.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramInterfacePreviewItems.h; sourceTree = "<group>"; };
 		2C9EBFC0B962241D71BB346D /* TGCurrentNavigationBarDecorator.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCurrentNavigationBarDecorator.m; sourceTree = "<group>"; };
 		47347BED69857ED6047E2877 /* TGCurrentNavigationBarDecorator.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCurrentNavigationBarDecorator.h; sourceTree = "<group>"; };
 		0B3E1A1258CC55101E7DA143 /* TGCurrentMainTabBar.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCurrentMainTabBar.h; sourceTree = "<group>"; };
@@ -7415,7 +7655,69 @@
 		8E4E45EB50E5F763856E0456 /* TGPaidMessagesConfirmation.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaidMessagesConfirmation.m; sourceTree = "<group>"; };
 		ADB14915F54263FB59830099 /* TGPaidMessagesConfirmation.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaidMessagesConfirmation.h; sourceTree = "<group>"; };
 		34E15073C1BA05758188CF5E /* TGPaidMessagesSettingsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaidMessagesSettingsController.m; sourceTree = "<group>"; };
+		B7B2EE7C90E848B6BC03828C /* TGConnectedBot.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGConnectedBot.m; sourceTree = "<group>"; };
+		7C7DB2D10A3951D5ED50F968 /* TGConnectedBotItem.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGConnectedBotItem.m; sourceTree = "<group>"; };
+		1863D8ACF0353509DE4DCFF0 /* TGConnectedBotController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGConnectedBotController.m; sourceTree = "<group>"; };
+		1FA9D1B3BDA0B8457DE0F9E7 /* TGAlertCheckboxView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGAlertCheckboxView.m; sourceTree = "<group>"; };
+		6EF521A2C9B2C078276547E6 /* TGMiniAppBiometry.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMiniAppBiometry.m; sourceTree = "<group>"; };
+		530B4BAE8305D25790739F97 /* TGBotListSettingsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBotListSettingsController.m; sourceTree = "<group>"; };
+		99F8B30F611A3160DA3337D8 /* TGBotSettingsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBotSettingsController.m; sourceTree = "<group>"; };
+		30F02E76A1393B80BC141C24 /* TGZipExtractor.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGZipExtractor.m; sourceTree = "<group>"; };
+		04C88B6CC8C4F55D52BF8BDE /* TGAgeVerification.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGAgeVerification.m; sourceTree = "<group>"; };
+		2797224B8F88D06D8DA170CA /* TGAgeModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGAgeModel.m; sourceTree = "<group>"; };
+		02FE9DF162CBF47E64F38B16 /* TGFaceScanFrameView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFaceScanFrameView.m; sourceTree = "<group>"; };
+		610AF4DBC1E1156F6068AE2C /* TGFaceAgeAnalyzer.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFaceAgeAnalyzer.m; sourceTree = "<group>"; };
+		95F0BDAF58A1612F9672D386 /* TGFaceScanController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFaceScanController.m; sourceTree = "<group>"; };
+		457FC41D0C2D2EA8F45AE9AF /* TGPremiumOption.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPremiumOption.m; sourceTree = "<group>"; };
+		E4CA2BB52AA82C1F7B62D968 /* TGPremiumController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPremiumController.m; sourceTree = "<group>"; };
+		3509BE389AD8FA1F7F41AFDB /* TGProfileVideoPicker.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGProfileVideoPicker.m; sourceTree = "<group>"; };
+		6DEF387E8C188C80DEB67F59 /* TGProfileVideoCropController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGProfileVideoCropController.m; sourceTree = "<group>"; };
 		705E8DC3A4BD4B711A5754FF /* TGPaidMessagesSettingsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaidMessagesSettingsController.h; sourceTree = "<group>"; };
+		2659EA779DCD84C81B7A75F6 /* TGConnectedBot.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGConnectedBot.h; sourceTree = "<group>"; };
+		27D856988FD02D69070925B6 /* TGConnectedBotItem.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGConnectedBotItem.h; sourceTree = "<group>"; };
+		0DF296D7F456B22A71F14ABA /* TGConnectedBotController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGConnectedBotController.h; sourceTree = "<group>"; };
+		4B562146381958D30BA33266 /* TGAlertCheckboxView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGAlertCheckboxView.h; sourceTree = "<group>"; };
+		261C664CCFDA72C8F1AD4D1E /* TGMiniAppBiometry.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMiniAppBiometry.h; sourceTree = "<group>"; };
+		8DB7759F505C2752F3204069 /* TGBotListSettingsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBotListSettingsController.h; sourceTree = "<group>"; };
+		1B9DEE71CFA7739B0A5B3D0D /* TGBotSettingsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBotSettingsController.h; sourceTree = "<group>"; };
+		3E0D14C9EF849F85D7577D6D /* TGZipExtractor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGZipExtractor.h; sourceTree = "<group>"; };
+		F71D29CD89D46D3CEBF5F296 /* TGAgeVerification.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGAgeVerification.h; sourceTree = "<group>"; };
+		71EC7969F3BFC008DDFBC319 /* TGAgeModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGAgeModel.h; sourceTree = "<group>"; };
+		2A0798C57C6613272BAB1817 /* TGFaceScanFrameView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFaceScanFrameView.h; sourceTree = "<group>"; };
+		AFC47D0BF14A8D26424D5FEE /* TGFaceAgeAnalyzer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFaceAgeAnalyzer.h; sourceTree = "<group>"; };
+		DB2D07ECF96FF4B9F0FD677E /* TGFaceScanController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFaceScanController.h; sourceTree = "<group>"; };
+		CC77C0C1F4B24037D1033824 /* TGPremiumOption.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPremiumOption.h; sourceTree = "<group>"; };
+		2B38735D36FB8D48509AEFFB /* TGPremiumController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPremiumController.h; sourceTree = "<group>"; };
+		F821060BE7E086960B9FB183 /* TGProfileVideoPicker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGProfileVideoPicker.h; sourceTree = "<group>"; };
+		8734CF0A56E9FE6F6226B424 /* TGProfileVideoCropController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGProfileVideoCropController.h; sourceTree = "<group>"; };
+		32EE10CDA6774A41BE30A775 /* TGPrivacyRule.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPrivacyRule.m; sourceTree = "<group>"; };
+		32CAB93CC8A33EFFB4966A85 /* TGPrivacyRule.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPrivacyRule.h; sourceTree = "<group>"; };
+		ECA33C84FAF6E5BF82EE3708 /* TGPrivacySignals.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = TGPrivacySignals.mm; sourceTree = "<group>"; };
+		B3ABAC9FC22A53FDED64A1F5 /* TGPrivacySignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPrivacySignals.h; sourceTree = "<group>"; };
+		B13A58151B232C4230666036 /* TGPrivacyInterface.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPrivacyInterface.m; sourceTree = "<group>"; };
+		9A61BCD192435AFC9B59CF77 /* TGPrivacyInterface.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPrivacyInterface.h; sourceTree = "<group>"; };
+		9E35AE131066563999C5C158 /* TGPrivacyPeersPickerController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPrivacyPeersPickerController.m; sourceTree = "<group>"; };
+		7DE5B626AC8D2E094CECB47B /* TGPrivacyPeersPickerController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPrivacyPeersPickerController.h; sourceTree = "<group>"; };
+		B9687DEB53C078247ABEFAFE /* TGPrivacyExceptionsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPrivacyExceptionsController.m; sourceTree = "<group>"; };
+		3727DC5BCF3AC1D1E9E95961 /* TGPrivacyExceptionsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPrivacyExceptionsController.h; sourceTree = "<group>"; };
+		C1F078F3BBBA80D0396C98ED /* TGPrivacyRuleController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPrivacyRuleController.m; sourceTree = "<group>"; };
+		7942225DA6236522916A03A5 /* TGPrivacyRuleController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPrivacyRuleController.h; sourceTree = "<group>"; };
+		C5ED5F3ED9D86C5FD0A584E0 /* TGBirthdayPicker.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBirthdayPicker.m; sourceTree = "<group>"; };
+		E0D84AD675BCF40323DDEC15 /* TGBirthdayPicker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBirthdayPicker.h; sourceTree = "<group>"; };
+		7D7432F239CC2736C9360B49 /* TGMessagesPrivacyController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessagesPrivacyController.m; sourceTree = "<group>"; };
+		1993470A37C3B3E80BF38F45 /* TGMessagesPrivacyController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessagesPrivacyController.h; sourceTree = "<group>"; };
+		E9EBAE222DB8AEC45E8CA78F /* TGPaidMessagesFreeLinkMenu.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaidMessagesFreeLinkMenu.m; sourceTree = "<group>"; };
+		2559016942F05F3E1DE7BD04 /* TGPaidMessagesFreeLinkMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaidMessagesFreeLinkMenu.h; sourceTree = "<group>"; };
+		D5624E11ADBD054623F6F1F4 /* TGGlobalAutoDeleteController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGGlobalAutoDeleteController.m; sourceTree = "<group>"; };
+		FE66A0363C6F209420DA5918 /* TGGlobalAutoDeleteController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGGlobalAutoDeleteController.h; sourceTree = "<group>"; };
+		C58BC3EE9BCCB5B7A773B976 /* TGLoginEmailController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGLoginEmailController.m; sourceTree = "<group>"; };
+		4BBFFA14028B24A851586FB6 /* TGLoginEmailController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGLoginEmailController.h; sourceTree = "<group>"; };
+		FF0D03A9FAD8D0AF4D1587A0 /* TGSessionReviews.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSessionReviews.m; sourceTree = "<group>"; };
+		A5B8A199AE6DB4FDE367D0EC /* TGSessionReviews.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSessionReviews.h; sourceTree = "<group>"; };
+		AF30B5394931C5B9AE6909F0 /* TGSessionReviewTitlePanel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSessionReviewTitlePanel.m; sourceTree = "<group>"; };
+		910F2E7BB3DDE58CB661EB71 /* TGSessionReviewTitlePanel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSessionReviewTitlePanel.h; sourceTree = "<group>"; };
+		6C8CAA38EDDDAFB0770FF3F9 /* TGSessionDetailsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSessionDetailsController.m; sourceTree = "<group>"; };
+		583D186626EC32C4A4FA4906 /* TGSessionDetailsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSessionDetailsController.h; sourceTree = "<group>"; };
 		D4BD85BD435ADBC880C56154 /* TGMiniAppTitlePanel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMiniAppTitlePanel.m; sourceTree = "<group>"; };
 		2AF992C9662944795D1E591A /* TGMiniAppTitlePanel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMiniAppTitlePanel.h; sourceTree = "<group>"; };
 		9C021EFEC21523BCEF5A1985 /* TGMiniAppLaunch.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMiniAppLaunch.m; sourceTree = "<group>"; };
@@ -7442,6 +7744,93 @@
 		E5F6A1B2C3D4E5F6A1B2C3D4 /* TGEmojiStatusView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiStatusView.m; sourceTree = "<group>"; };
 		F6A1B2C3D4E5F6A1B2C3D4E5 /* TGEmojiStatusView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiStatusView.h; sourceTree = "<group>"; };
 		A575DF3330B486162A4AC5C9 /* TGCustomEmojiKeyboardView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCustomEmojiKeyboardView.m; sourceTree = "<group>"; };
+		524BCB1AD415C3676445811D /* TGRingtoneStore.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGRingtoneStore.m; sourceTree = "<group>"; };
+		ECBDD85450336FC5416F6CF9 /* TGCloudToneCollectionItem.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCloudToneCollectionItem.m; sourceTree = "<group>"; };
+		A3EBC2D36F14E1303CFB4E20 /* TGExtendedNotificationSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGExtendedNotificationSignals.m; sourceTree = "<group>"; };
+		085FD11349AC797927E0216A /* TGStoryNotificationsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryNotificationsController.m; sourceTree = "<group>"; };
+		3FE638AC5E4A8A0E7D1690F7 /* TGReactionAnimations.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReactionAnimations.m; sourceTree = "<group>"; };
+		47B5EE333494F5E62A406B05 /* TGReactionCatalog.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReactionCatalog.m; sourceTree = "<group>"; };
+		D59686F4A91E91029A186F93 /* TGReactionFlightView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReactionFlightView.m; sourceTree = "<group>"; };
+		DC5813B005B95A7D734E241A /* TGReactionItemView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReactionItemView.m; sourceTree = "<group>"; };
+		E2F8BAF3D64A1AFE2FDC402A /* TGReactionPickerView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReactionPickerView.m; sourceTree = "<group>"; };
+		AD98539618F3FE5B9480734A /* TGReactionNotificationsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReactionNotificationsController.m; sourceTree = "<group>"; };
+		83EFB1B5074017BDC324155B /* TGIconBadge.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGIconBadge.m; sourceTree = "<group>"; };
+		6537CE2647549033F7243320 /* TGUnreadReactionsTracker.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGUnreadReactionsTracker.m; sourceTree = "<group>"; };
+		B293E56DD1251BC73BF8BB89 /* TGChatCalendarController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGChatCalendarController.m; sourceTree = "<group>"; };
+		2874C352358E329BF8870316 /* TGFormattedDate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFormattedDate.m; sourceTree = "<group>"; };
+		DBF64EF1755F2D954D80A94C /* TGFormattedDateMenu.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFormattedDateMenu.m; sourceTree = "<group>"; };
+		E412B2BEDAF318C6C87C332B /* TGCopyProtection.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCopyProtection.m; sourceTree = "<group>"; };
+		C3DED30C2573E64805079F5A /* TGCopyProtectionRequestViewModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCopyProtectionRequestViewModel.m; sourceTree = "<group>"; };
+		430793FEF985589C9BEC66FC /* TGProfileSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGProfileSignals.m; sourceTree = "<group>"; };
+		717DAFDC745C43CE612B3B56 /* TGBusinessDayDraft.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBusinessDayDraft.m; sourceTree = "<group>"; };
+		C3B524A677B6256AB6F28FF4 /* TGBusinessHoursController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBusinessHoursController.m; sourceTree = "<group>"; };
+		BA16325C25B942DCB2F16301 /* TGBusinessDayController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBusinessDayController.m; sourceTree = "<group>"; };
+		8A4D7D9871FC3B661847257B /* TGBusinessTimezoneController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBusinessTimezoneController.m; sourceTree = "<group>"; };
+		3426109BCC45A7207D13D31F /* TGContactPhotoMenu.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGContactPhotoMenu.m; sourceTree = "<group>"; };
+		34E5DA277DB446351C114EEC /* TGSuggestedPhoto.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSuggestedPhoto.m; sourceTree = "<group>"; };
+		AAAE9CC29F699F0AC6880DB7 /* TGSuggestedPhotoViewModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSuggestedPhotoViewModel.m; sourceTree = "<group>"; };
+		98F4D9C8569814C2F9F2FF00 /* TGStoryAudience.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryAudience.m; sourceTree = "<group>"; };
+		DFC8F77E33B2E97E860D6C72 /* TGStoryMediaAttachment.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryMediaAttachment.m; sourceTree = "<group>"; };
+		8E4C71DA3ADACB78F55421DF /* TGStoryMessages.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryMessages.m; sourceTree = "<group>"; };
+		1C5D555D720394B020512E52 /* TGStoryMentionViewModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryMentionViewModel.m; sourceTree = "<group>"; };
+		DBF753AA63C0B91423D9C55B /* TGNextUnreadChat.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGNextUnreadChat.m; sourceTree = "<group>"; };
+		F0E8AF79B1B7A8A8D79E3892 /* TGChatOverscrollControl.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGChatOverscrollControl.m; sourceTree = "<group>"; };
+		E1E8B20E29240D9C141BA008 /* TGSelectBetweenButton.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSelectBetweenButton.m; sourceTree = "<group>"; };
+		EABBF0CD54AEC4BB348E1B47 /* TGReminderMenu.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGReminderMenu.m; sourceTree = "<group>"; };
+		9A693ECFCDB8E1811762093E /* TGRichMessageInput.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGRichMessageInput.m; sourceTree = "<group>"; };
+		CAFBC1634488FDF2A6CCAC90 /* TGPreparedRichMessage.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPreparedRichMessage.m; sourceTree = "<group>"; };
+		EA4B33CA301F80B5BFB0EE46 /* TGArticleDocument.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleDocument.m; sourceTree = "<group>"; };
+		0E302386B3C1C1A098331AF6 /* TGArticleBlockView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleBlockView.m; sourceTree = "<group>"; };
+		847D01B288688A4C129C0010 /* TGArticleToolbarView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleToolbarView.m; sourceTree = "<group>"; };
+		8415BAC13919F5C377E196CF /* TGArticleEditorController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleEditorController.m; sourceTree = "<group>"; };
+		054A31B7719F74FD1C9950B9 /* TGWallpaperEffects.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGWallpaperEffects.m; sourceTree = "<group>"; };
+		9FC780CC533D3FE928A6E56B /* TGOwnGradientWallpaper.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOwnGradientWallpaper.m; sourceTree = "<group>"; };
+		B83A42DE20DB4FC465DC6308 /* TGWallpaperColorsCollectionItem.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGWallpaperColorsCollectionItem.m; sourceTree = "<group>"; };
+		E7B22B2CEC00B834ABE7ECE0 /* TGGradientWallpaperController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGGradientWallpaperController.m; sourceTree = "<group>"; };
+		5AB5FC4B60160036711BFF14 /* TGOpenStreetMapTileStore.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOpenStreetMapTileStore.m; sourceTree = "<group>"; };
+		128E47DA32F1AAF1C1CF0A8C /* TGSecretChatMaps.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSecretChatMaps.m; sourceTree = "<group>"; };
+		D53F81C57772D7DEA79D76A3 /* TGUndoBarView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGUndoBarView.m; sourceTree = "<group>"; };
+		C88F107D23E0F44071A1CC23 /* TGMessageRangeDeletion.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessageRangeDeletion.m; sourceTree = "<group>"; };
+		F4011E43AAFE9FFDAA74370B /* TGScreenshotProtection.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGScreenshotProtection.m; sourceTree = "<group>"; };
+		E2C45A6D7E703270D9F9C267 /* TGSpoilerThumbnail.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSpoilerThumbnail.m; sourceTree = "<group>"; };
+		E975C1EE6F9DB9DF5FC66F51 /* TGPendingContactNotes.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPendingContactNotes.m; sourceTree = "<group>"; };
+		61D9410BCD0D05E1495BCBE4 /* TGFormattedCaption.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFormattedCaption.m; sourceTree = "<group>"; };
+		1D2DA55BE4F9FB7C69DAA499 /* TGFormattedInputItem.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFormattedInputItem.m; sourceTree = "<group>"; };
+		E53A147DAF06447223A13FA3 /* TGFormattedInputItemView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGFormattedInputItemView.m; sourceTree = "<group>"; };
+		2701458902777459A44E86B3 /* TGTextFormatMenu.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGTextFormatMenu.m; sourceTree = "<group>"; };
+		90B9DFD57C92B2049CDB299B /* TGStoryCaptionView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryCaptionView.m; sourceTree = "<group>"; };
+		2482AC6F25FF863C1DF1F93E /* TGStoryCaptionEditController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStoryCaptionEditController.m; sourceTree = "<group>"; };
+		8723F163940007FD519966B7 /* TGRingtoneChatFilesController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGRingtoneChatFilesController.m; sourceTree = "<group>"; };
+		FC49239D7BB443A0BF1E907E /* TGMessageRangeLoader.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessageRangeLoader.m; sourceTree = "<group>"; };
+		AA594412805D4C0D8AFFD2A6 /* TGArticleTable.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleTable.m; sourceTree = "<group>"; };
+		F62CF9559E5E9EA96B8016DA /* TGArticleMedia.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleMedia.m; sourceTree = "<group>"; };
+		0A84F0A5710706ABBAEBC76A /* TGArticleMediaView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleMediaView.m; sourceTree = "<group>"; };
+		6B8F85B75AB6B40CDBA9071B /* TGArticleTableView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleTableView.m; sourceTree = "<group>"; };
+		1A56C59DFA712DC4D96E97D8 /* TGArticleFormulaImage.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleFormulaImage.m; sourceTree = "<group>"; };
+		8A4147CAB7F5F364CAF45F41 /* TGArticleFormulaController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleFormulaController.m; sourceTree = "<group>"; };
+		26729D8257BF2379E3D2AAB3 /* TGArticleMediaPicker.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGArticleMediaPicker.m; sourceTree = "<group>"; };
+		AEF01C04929E053977A01870 /* TGPinnedMessagesManager.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPinnedMessagesManager.m; sourceTree = "<group>"; };
+		53EF8CAEB0972256508D07B6 /* TGUnreadOnlyPanelView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGUnreadOnlyPanelView.m; sourceTree = "<group>"; };
+		081893AE2962C05F61171EF1 /* TGForwardOptions.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGForwardOptions.m; sourceTree = "<group>"; };
+		1F548E8320B8522BEF70CEFF /* TGMessagesPreviewView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessagesPreviewView.m; sourceTree = "<group>"; };
+		1C6734B302B201E8583925F9 /* TGMessagesPreviewItemView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessagesPreviewItemView.m; sourceTree = "<group>"; };
+		B03275BB9FB12A06E5213939 /* TGInputPanelOptionsHint.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGInputPanelOptionsHint.m; sourceTree = "<group>"; };
+		03214179E68E29770575962C /* TGChatTargetPicker.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGChatTargetPicker.m; sourceTree = "<group>"; };
+		4E2AB173A7D160F3DEE72708 /* TGStructuredMediaAttachment.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStructuredMediaAttachment.m; sourceTree = "<group>"; };
+		7D1C6AE8B7DE515F2D4DC98C /* TGDiceMediaAttachment.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGDiceMediaAttachment.m; sourceTree = "<group>"; };
+		9AB3CA19B5CC305823749858 /* TGTodoMediaAttachment.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGTodoMediaAttachment.m; sourceTree = "<group>"; };
+		BD31C210E12A39805EA2D189 /* TGGiveawayMediaAttachment.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGGiveawayMediaAttachment.m; sourceTree = "<group>"; };
+		580F98604742BC689599AFD3 /* TGDiceStore.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGDiceStore.m; sourceTree = "<group>"; };
+		B42E740D4D7EB5EA279F0609 /* TGDiceAnimationView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGDiceAnimationView.m; sourceTree = "<group>"; };
+		47C9B5F045DA9B18EE8B8C9B /* TGDiceMessageViewModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGDiceMessageViewModel.m; sourceTree = "<group>"; };
+		D101B7592C73E05141894687 /* TGDiceConfettiView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGDiceConfettiView.m; sourceTree = "<group>"; };
+		107EDECB38BBD1F602724D78 /* TGPreparedStructuredMediaMessage.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPreparedStructuredMediaMessage.m; sourceTree = "<group>"; };
+		77965457CF0F29534E9EE156 /* TGRichMessageEntityText.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGRichMessageEntityText.m; sourceTree = "<group>"; };
+		F558A7662964978056A1BB96 /* TGStructuredBubbleViewModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStructuredBubbleViewModel.m; sourceTree = "<group>"; };
+		CB8D0E556D4C32EC6B661365 /* TGTodoMessageViewModel.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGTodoMessageViewModel.m; sourceTree = "<group>"; };
+		859ED9BB1A680B40C1089DD4 /* TGStarsAmount.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStarsAmount.m; sourceTree = "<group>"; };
+		C52C991C59FF3397247E3F3C /* TGStructuredServiceMessage.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStructuredServiceMessage.m; sourceTree = "<group>"; };
+		A90595C16A574560E7DBC079 /* TGTodoSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGTodoSignals.m; sourceTree = "<group>"; };
 		F799ABC3AB5A8832ECBAB5F7 /* TGStickerCreationSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStickerCreationSignals.m; sourceTree = "<group>"; };
 		11ADA98E48D8D268E4F2820C /* TGStickerCreationController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStickerCreationController.m; sourceTree = "<group>"; };
 		209ED4B5FFC459A7A76080B0 /* TGStickerPackCreationController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStickerPackCreationController.m; sourceTree = "<group>"; };
@@ -7450,6 +7839,94 @@
 		461F21CC5163FE68D23E9C6C /* TGCustomEmojiTextAttributes.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCustomEmojiTextAttributes.h; sourceTree = "<group>"; };
 		7A1E46584CAF6B1A4E4959D3 /* TGCustomEmojiSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCustomEmojiSignals.h; sourceTree = "<group>"; };
 		0C112B181363ABFD9082F055 /* TGCustomEmojiKeyboardView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCustomEmojiKeyboardView.h; sourceTree = "<group>"; };
+		80D83B8A9EF4E65DA9777E3A /* TGRingtoneStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGRingtoneStore.h; sourceTree = "<group>"; };
+		C7FB761BD667688E0B9DFCEA /* TGCloudToneCollectionItem.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCloudToneCollectionItem.h; sourceTree = "<group>"; };
+		944B6A4AD65D0DBB85F33238 /* TGExtendedNotificationSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGExtendedNotificationSignals.h; sourceTree = "<group>"; };
+		3613833A83C7E0961954FA73 /* TGStoryNotificationsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryNotificationsController.h; sourceTree = "<group>"; };
+		A4EDB05530F67E444590C984 /* TGReactionAnimations.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReactionAnimations.h; sourceTree = "<group>"; };
+		813B118A96FC6783C12D4CA1 /* TGReactionCatalog.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReactionCatalog.h; sourceTree = "<group>"; };
+		0F9905FC6CC02F748F6EB40B /* TGReactionFlightView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReactionFlightView.h; sourceTree = "<group>"; };
+		635F9BDBD01FF6C8B359A4D8 /* TGReactionItemView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReactionItemView.h; sourceTree = "<group>"; };
+		95AA2EA9EE8E5A7E940A4D56 /* TGReactionPickerView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReactionPickerView.h; sourceTree = "<group>"; };
+		8C8F691AFA633681740351C6 /* TGReactionNotificationsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReactionNotificationsController.h; sourceTree = "<group>"; };
+		1E5C5798B142F498528F75EC /* TGIconBadge.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGIconBadge.h; sourceTree = "<group>"; };
+		7E0A0DD4A5479AA65642D041 /* TGUnreadReactionsTracker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGUnreadReactionsTracker.h; sourceTree = "<group>"; };
+		4F3EEDB42ECCD4B8AA43D051 /* TGChatCalendarController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGChatCalendarController.h; sourceTree = "<group>"; };
+		0BCCC5900A3FDAF17D2A7D53 /* TGFormattedDate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFormattedDate.h; sourceTree = "<group>"; };
+		7AA0AC33484BF625A2F76CB4 /* TGFormattedDateMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFormattedDateMenu.h; sourceTree = "<group>"; };
+		C1E4308942E28EBA2F7326AD /* TGCopyProtection.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCopyProtection.h; sourceTree = "<group>"; };
+		866AB16B8FBE55B1F9CFF2CB /* TGCopyProtectionRequestViewModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGCopyProtectionRequestViewModel.h; sourceTree = "<group>"; };
+		2C4A842ED3431370A55724A6 /* TGProfileSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGProfileSignals.h; sourceTree = "<group>"; };
+		B0EED97194AF0EE1CD4DB744 /* TGBusinessDayDraft.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBusinessDayDraft.h; sourceTree = "<group>"; };
+		896A340E78DFFB8AF3759D99 /* TGBusinessHoursController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBusinessHoursController.h; sourceTree = "<group>"; };
+		2CF80284A3B30AA01A7CA29C /* TGBusinessDayController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBusinessDayController.h; sourceTree = "<group>"; };
+		3E7EB6EBFF5CDA2C59C66264 /* TGBusinessTimezoneController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBusinessTimezoneController.h; sourceTree = "<group>"; };
+		86FC241395D461009A85D0C6 /* TGContactPhotoMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGContactPhotoMenu.h; sourceTree = "<group>"; };
+		44B057B4F87FA35D7AA0C485 /* TGSuggestedPhoto.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSuggestedPhoto.h; sourceTree = "<group>"; };
+		0EAAC5F62F42DA20EA3CBC87 /* TGSuggestedPhotoViewModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSuggestedPhotoViewModel.h; sourceTree = "<group>"; };
+		76132CE9ECBAE417F4032B39 /* TGStoryAudience.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryAudience.h; sourceTree = "<group>"; };
+		E71E95346BA3F665ABC2EFE7 /* TGStoryMediaAttachment.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryMediaAttachment.h; sourceTree = "<group>"; };
+		1AC2AAF202A60965FA9B4ED1 /* TGStoryMessages.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryMessages.h; sourceTree = "<group>"; };
+		E300403A87049622E627D1FA /* TGStoryMentionViewModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryMentionViewModel.h; sourceTree = "<group>"; };
+		B60CA1C43AF3190195FF16A7 /* TGNextUnreadChat.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGNextUnreadChat.h; sourceTree = "<group>"; };
+		C9D3FABE1DD3602CA1F35319 /* TGChatOverscrollControl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGChatOverscrollControl.h; sourceTree = "<group>"; };
+		0E49D80B90F67E4068EEF82F /* TGSelectBetweenButton.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSelectBetweenButton.h; sourceTree = "<group>"; };
+		35CB8646D3CB8B08CE372FC1 /* TGReminderMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGReminderMenu.h; sourceTree = "<group>"; };
+		7A5712AFC9C132F91D9FD4BE /* TGRichMessageInput.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGRichMessageInput.h; sourceTree = "<group>"; };
+		42B29927CD33FAEBF6FE3FCD /* TGPreparedRichMessage.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPreparedRichMessage.h; sourceTree = "<group>"; };
+		D1BAF4267A73EF1E680CC366 /* TGArticleDocument.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleDocument.h; sourceTree = "<group>"; };
+		F5F8B08BE6542EF34FACDC69 /* TGArticleBlockView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleBlockView.h; sourceTree = "<group>"; };
+		1C31646C12C7BC1181CFB9E6 /* TGArticleToolbarView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleToolbarView.h; sourceTree = "<group>"; };
+		3CB925E4C8140530E30900EF /* TGArticleEditorController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleEditorController.h; sourceTree = "<group>"; };
+		1DFBE42280108E3F2E181D62 /* TGOnegramColorItems.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramColorItems.h; sourceTree = "<group>"; };
+		00BCA6B0CF8D3BB31F20B1E6 /* TGWallpaperEffects.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGWallpaperEffects.h; sourceTree = "<group>"; };
+		A034A54F487470F15322751C /* TGOwnGradientWallpaper.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOwnGradientWallpaper.h; sourceTree = "<group>"; };
+		F6B4B722411B3B6339B25DE7 /* TGWallpaperColorsCollectionItem.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGWallpaperColorsCollectionItem.h; sourceTree = "<group>"; };
+		A667776DF852EDECC5DA277A /* TGGradientWallpaperController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGGradientWallpaperController.h; sourceTree = "<group>"; };
+		5DC93B9B1AD9E284F035397D /* TGOpenStreetMapTileStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOpenStreetMapTileStore.h; sourceTree = "<group>"; };
+		6A0A3508AC43E10D5C6F2ECA /* TGSecretChatMaps.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSecretChatMaps.h; sourceTree = "<group>"; };
+		4891F0E3FD1FA10C10797594 /* TGUndoBarView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGUndoBarView.h; sourceTree = "<group>"; };
+		996A61291A7FA929D07EA7A5 /* TGMessageRangeDeletion.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessageRangeDeletion.h; sourceTree = "<group>"; };
+		1279A03910F29E1B252B3282 /* TGScreenshotProtection.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGScreenshotProtection.h; sourceTree = "<group>"; };
+		0B5E4A5F500E73F720F12141 /* TGSpoilerThumbnail.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSpoilerThumbnail.h; sourceTree = "<group>"; };
+		1982EEBDF541277BB1FB1A63 /* TGPendingContactNotes.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPendingContactNotes.h; sourceTree = "<group>"; };
+		3E0514697913FA1CA102ECE2 /* TGFormattedCaption.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFormattedCaption.h; sourceTree = "<group>"; };
+		05D3A598F2DCB4BCFA31C1D2 /* TGFormattedInputItem.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFormattedInputItem.h; sourceTree = "<group>"; };
+		66CB33270ED2E15B333D332A /* TGFormattedInputItemView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGFormattedInputItemView.h; sourceTree = "<group>"; };
+		31DEABF4D4D8028832A51C06 /* TGTextFormatMenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGTextFormatMenu.h; sourceTree = "<group>"; };
+		C48B69C8E5A29FFA86B5D152 /* TGStoryCaptionView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryCaptionView.h; sourceTree = "<group>"; };
+		EB7660324D5ECEB8A6B092C9 /* TGStoryCaptionEditController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStoryCaptionEditController.h; sourceTree = "<group>"; };
+		F03AB5FABBFD341DA58B0BA9 /* TGRingtoneChatFilesController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGRingtoneChatFilesController.h; sourceTree = "<group>"; };
+		5829A6104961382D7852454D /* TGMessageRangeLoader.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessageRangeLoader.h; sourceTree = "<group>"; };
+		EF96FFD2B340632221975AAD /* TGArticleTable.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleTable.h; sourceTree = "<group>"; };
+		6A2F59AD9DAC7C4549D646C1 /* TGArticleMedia.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleMedia.h; sourceTree = "<group>"; };
+		AB4FC96DA4FF4C1F2D841322 /* TGArticleMediaView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleMediaView.h; sourceTree = "<group>"; };
+		EE9FA0E27317B0B07726F592 /* TGArticleTableView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleTableView.h; sourceTree = "<group>"; };
+		D9F12B399764EF0DC03DEDB1 /* TGArticleFormulaImage.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleFormulaImage.h; sourceTree = "<group>"; };
+		CDA9390B2757A2C4A12C2BF8 /* TGArticleFormulaController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleFormulaController.h; sourceTree = "<group>"; };
+		5283692EAA437799C8E06051 /* TGArticleMediaPicker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGArticleMediaPicker.h; sourceTree = "<group>"; };
+		F688BFDE78078466CC7104B3 /* TGPinnedMessagesManager.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPinnedMessagesManager.h; sourceTree = "<group>"; };
+		0DC7BFB15C72EACADB211E17 /* TGUnreadOnlyPanelView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGUnreadOnlyPanelView.h; sourceTree = "<group>"; };
+		8445FF7449F1FFCFE897DB9C /* TGForwardOptions.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGForwardOptions.h; sourceTree = "<group>"; };
+		838E3802BF80FCEFB1367BF5 /* TGMessagesPreviewView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessagesPreviewView.h; sourceTree = "<group>"; };
+		7A57CB730CD4495AB0D8A199 /* TGMessagesPreviewItemView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessagesPreviewItemView.h; sourceTree = "<group>"; };
+		8A462ACC329BAECD9A9D77E1 /* TGInputPanelOptionsHint.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGInputPanelOptionsHint.h; sourceTree = "<group>"; };
+		8B0CA96CD570D265BAB18B9A /* TGChatTargetPicker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGChatTargetPicker.h; sourceTree = "<group>"; };
+		4AD4D1A563967DF98D9F4446 /* TGStructuredMediaAttachment.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStructuredMediaAttachment.h; sourceTree = "<group>"; };
+		109808D26BDF40D8FC0ABAB9 /* TGDiceMediaAttachment.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGDiceMediaAttachment.h; sourceTree = "<group>"; };
+		65C533C725E49141CA193CF6 /* TGTodoMediaAttachment.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGTodoMediaAttachment.h; sourceTree = "<group>"; };
+		449BF6C7A73A003465E67470 /* TGGiveawayMediaAttachment.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGGiveawayMediaAttachment.h; sourceTree = "<group>"; };
+		5ED6531BD9EA4354CA264399 /* TGDiceStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGDiceStore.h; sourceTree = "<group>"; };
+		8392F5DDD985E822A7417F01 /* TGDiceAnimationView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGDiceAnimationView.h; sourceTree = "<group>"; };
+		5ADAD819457DD394A7CEC2CE /* TGDiceMessageViewModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGDiceMessageViewModel.h; sourceTree = "<group>"; };
+		C93C77C0D9BA22AC722C144B /* TGDiceConfettiView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGDiceConfettiView.h; sourceTree = "<group>"; };
+		E1E02BDE151DFFB621EB0C7B /* TGPreparedStructuredMediaMessage.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPreparedStructuredMediaMessage.h; sourceTree = "<group>"; };
+		3163C6729F0DA85A9320A805 /* TGRichMessageEntityText.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGRichMessageEntityText.h; sourceTree = "<group>"; };
+		A53247F5C650D4F2228CCB9A /* TGStructuredBubbleViewModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStructuredBubbleViewModel.h; sourceTree = "<group>"; };
+		FDC16985BE012308393A27D0 /* TGTodoMessageViewModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGTodoMessageViewModel.h; sourceTree = "<group>"; };
+		1707090D431939EF85045E2A /* TGStarsAmount.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStarsAmount.h; sourceTree = "<group>"; };
+		E3DBA6C0783B349C448C1B5E /* TGStructuredServiceMessage.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStructuredServiceMessage.h; sourceTree = "<group>"; };
+		0DDFB4848348DC826627A9A9 /* TGTodoSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGTodoSignals.h; sourceTree = "<group>"; };
 		EE38484578BE405E2AFE9C12 /* TGStickerCreationSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStickerCreationSignals.h; sourceTree = "<group>"; };
 		C1055A1C07D5D40E9B8160AC /* TGStickerCreationController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStickerCreationController.h; sourceTree = "<group>"; };
 		8B5734CA861D822C886DB596 /* TGStickerPackCreationController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStickerPackCreationController.h; sourceTree = "<group>"; };
@@ -7514,7 +7991,9 @@
 		7F0B12883BF29D03C0AD04D4 /* TGOnegramTorControllers.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramTorControllers.m; sourceTree = "<group>"; };
 		C3D22DB6C6BC6EF034E4DFAB /* TGOnegramTorControllers.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramTorControllers.h; sourceTree = "<group>"; };
 		56CAF0C5D18028E7C9888412 /* TGOnegramCorePowerButton.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramCorePowerButton.m; sourceTree = "<group>"; };
+		048AB56B330BF4DF783F81AA /* TGOnegramCoreTransfer.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramCoreTransfer.m; sourceTree = "<group>"; };
 		0C3B42B24ED3C69B31B1DBC4 /* TGOnegramCorePowerButton.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramCorePowerButton.h; sourceTree = "<group>"; };
+		5E1B79F3547793BB2A27CA6B /* TGOnegramCoreTransfer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramCoreTransfer.h; sourceTree = "<group>"; };
 		A4B66B3167325DD874024987 /* TGOnegramCoreHealthMonitor.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramCoreHealthMonitor.m; sourceTree = "<group>"; };
 		E2B130B6EBDC78774F0354C2 /* TGOnegramCoreHealthMonitor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOnegramCoreHealthMonitor.h; sourceTree = "<group>"; };
 		10C5303768A8BE54651060A9 /* TGCrashReportCenter.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGCrashReportCenter.m; sourceTree = "<group>"; };
@@ -10407,6 +10886,7 @@
 		B70E4F865BE54A9FA9D6BA86 /* TGMessageReactionAvatarsView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessageReactionAvatarsView.h; sourceTree = "<group>"; };
 		437794C039464649A2A39F13 /* TGMessageReactionGlyphView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessageReactionGlyphView.h; sourceTree = "<group>"; };
 		05D61C9E70CB4A20AED7C576 /* TGMessageReactionListSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessageReactionListSignals.h; sourceTree = "<group>"; };
+		B02281600BF9C84C890D19C7 /* TGMessageReactions.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGMessageReactions.h; sourceTree = "<group>"; };
 		E53CEE1C19C146A9BB2CC6A3 /* TGScheduledMessageEditController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGScheduledMessageEditController.h; sourceTree = "<group>"; };
 		F01B325E0129419EB407AB5C /* TGBusinessIntroEmptyListView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBusinessIntroEmptyListView.h; sourceTree = "<group>"; };
 		9E4D25AD05735BD4F6B49E90 /* TGBotVerification.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGBotVerification.h; sourceTree = "<group>"; };
@@ -10498,6 +10978,17 @@
 		4474DE50AA653A2D3AC67E4D = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = OGRuTracker.m; sourceTree = "<group>"; };
 		659608694EAE9B158FAB9453 = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = OGTorrentAlbum.m; sourceTree = "<group>"; };
 		7C19A83180470BBC7019CDD7 /* TGOnegramLyrics.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramLyrics.m; sourceTree = "<group>"; };
+		C95427B2E4D5855F30C77AC5 /* TGPlayerStyleEditorView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPlayerStyleEditorView.m; sourceTree = "<group>"; };
+		942EB743734910CE463A9916 /* TGPlayerStyleEditorPresenter.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPlayerStyleEditorPresenter.m; sourceTree = "<group>"; };
+		61DBCD1B72BC23F7637978D1 /* TGClassicPlayerStyle.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGClassicPlayerStyle.m; sourceTree = "<group>"; };
+		B9A61DA3CFBC4A432E499C5E /* TGBrandedPlayerStyle.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBrandedPlayerStyle.m; sourceTree = "<group>"; };
+		6A61D988C15610199712F609 /* TGClassicPlayerStyleEditorView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGClassicPlayerStyleEditorView.m; sourceTree = "<group>"; };
+		DF632BA98C36F48F6BD85696 /* TGBrandedPlayerStyleEditorView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBrandedPlayerStyleEditorView.m; sourceTree = "<group>"; };
+		6F7E802D2D549C8BD44DB1A8 /* TGPlayerWaveView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPlayerWaveView.m; sourceTree = "<group>"; };
+		5DF6EA1D0BE6C9821F616ADE /* TGClassicMiniPlayerPreviewView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGClassicMiniPlayerPreviewView.m; sourceTree = "<group>"; };
+		1BAC2604E67AECC12912B339 /* TGMaterialPlayerStyleControls.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMaterialPlayerStyleControls.m; sourceTree = "<group>"; };
+		79E4BC8AF594E2C6293C30E1 /* TGMaterialPlayerIconButton.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMaterialPlayerIconButton.m; sourceTree = "<group>"; };
+		291B22714EA52EE1D4EF59B4 /* TGMaterialPlayerGlyphs.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMaterialPlayerGlyphs.m; sourceTree = "<group>"; };
 		7499BBCB045CB4670D62946E /* TGOnegramPowerSaving.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramPowerSaving.m; sourceTree = "<group>"; };
 		492B16873ED1D007A8873BDE /* TGOnegramMessageFilters.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramMessageFilters.m; sourceTree = "<group>"; };
 		6BB2980C4D63AEC5C66651A5 /* TGOnegramNotificationRules.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOnegramNotificationRules.m; sourceTree = "<group>"; };
@@ -10582,6 +11073,7 @@
 		685541D078604F77956A006D /* TGMessageReactionAvatarsView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessageReactionAvatarsView.m; sourceTree = "<group>"; };
 		6E7E9A7C0D9A4749B0CF1D01 /* TGMessageReactionGlyphView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessageReactionGlyphView.m; sourceTree = "<group>"; };
 		C4F2A03CF74F40B686B94328 /* TGMessageReactionListSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGMessageReactionListSignals.m; sourceTree = "<group>"; };
+		856BCDF7BF11681B65BE5E0D /* TGMessageReactions.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = TGMessageReactions.mm; sourceTree = "<group>"; };
 		D30ACFA464BF4C18B4F3F27D /* TGScheduledMessageEditController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGScheduledMessageEditController.m; sourceTree = "<group>"; };
 		70007A8A363C4EBA9A5ECC1D /* TGBusinessIntroEmptyListView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBusinessIntroEmptyListView.m; sourceTree = "<group>"; };
 		95A56BF5F6655D24F75341E1 /* TGBotVerification.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGBotVerification.m; sourceTree = "<group>"; };
@@ -13177,6 +13669,43 @@
 		D0FFBDDD1BAB0E7300F532C9 /* TGChannelMembersController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGChannelMembersController.h; sourceTree = "<group>"; };
 		D0FFBDDE1BAB0E7300F532C9 /* TGChannelMembersController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGChannelMembersController.m; sourceTree = "<group>"; };
 		F4A100021000000000000002 /* TGIOS4WeakRuntime.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGIOS4WeakRuntime.m; sourceTree = "<group>"; };
+		AE4B8AEB583008EF34937342 /* TGPostSearchSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPostSearchSignals.h; sourceTree = "<group>"; };
+		E2D2DD8C00D15A6A7E562B44 /* TGPostSearchSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPostSearchSignals.m; sourceTree = "<group>"; };
+		ED121575E370EC05FDAEC448 /* TGPostSearchController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPostSearchController.h; sourceTree = "<group>"; };
+		C9629E3D5C294F4D4B800E18 /* TGPostSearchController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPostSearchController.m; sourceTree = "<group>"; };
+		72C61C2FE566B7DE7B05B6E4 /* TGPostSearchPlaceholderView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPostSearchPlaceholderView.h; sourceTree = "<group>"; };
+		D9745CC4DD83F66FC56806C4 /* TGPostSearchPlaceholderView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPostSearchPlaceholderView.m; sourceTree = "<group>"; };
+		603051F4B1E1D5A44CF8CEEF /* TGNoticeToast.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGNoticeToast.h; sourceTree = "<group>"; };
+		D5FBA09089D94F5C5CB34156 /* TGNoticeToast.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGNoticeToast.m; sourceTree = "<group>"; };
+		A1FFDFDE057418F871E01DE7 /* TGStarsSpending.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStarsSpending.h; sourceTree = "<group>"; };
+		5C23BFCC047820DEBECF4661 /* TGStarsSpending.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStarsSpending.m; sourceTree = "<group>"; };
+		F4933AE3A68445C15124C846 /* TGServerMenuController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGServerMenuController.h; sourceTree = "<group>"; };
+		D4F64BEBACF0465E9D4D52DE /* TGServerMenuController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGServerMenuController.m; sourceTree = "<group>"; };
+		C928BCE6C3378A4DFF70D650 /* TGSettingsSearchIndex.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSettingsSearchIndex.h; sourceTree = "<group>"; };
+		AD77B0D27FD1F807FF89D628 /* TGSettingsSearchIndex.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSettingsSearchIndex.m; sourceTree = "<group>"; };
+		56F09A2AF89C0833BB704B26 /* TGSettingsSearchController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSettingsSearchController.h; sourceTree = "<group>"; };
+		29B8B9D7956A20BE2060433E /* TGSettingsSearchController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSettingsSearchController.m; sourceTree = "<group>"; };
+		A498AD649C430993637316CC /* TGSettingsSearchEntryView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGSettingsSearchEntryView.h; sourceTree = "<group>"; };
+		3C0F361729B252D15D9DB33F /* TGSettingsSearchEntryView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGSettingsSearchEntryView.m; sourceTree = "<group>"; };
+		217E766F97ADD7AA384BD85B /* TGStickerSetSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStickerSetSignals.h; sourceTree = "<group>"; };
+		F219E22D8DCEBF55780D533A /* TGStickerSetSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStickerSetSignals.m; sourceTree = "<group>"; };
+		CC0B0599968C4D42F5D4DDB6 /* TGStickerChoiceController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStickerChoiceController.h; sourceTree = "<group>"; };
+		849EADD9A5A8CBBACC40D0DB /* TGStickerChoiceController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStickerChoiceController.m; sourceTree = "<group>"; };
+		53B54BD84E15B26F07E60E17 /* TGStickerSetEditController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGStickerSetEditController.h; sourceTree = "<group>"; };
+		C3A19BB4EF71FE26AADCCC56 /* TGStickerSetEditController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGStickerSetEditController.m; sourceTree = "<group>"; };
+		1D4005671B7CEE0A735217F1 /* TGEmojiGroupsSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiGroupsSignals.h; sourceTree = "<group>"; };
+		3A43A54C526C78A4EFC2F90A /* TGEmojiGroupsSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiGroupsSignals.m; sourceTree = "<group>"; };
+		56C559EF20239180D75721DE /* TGEmojiGroupsView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiGroupsView.h; sourceTree = "<group>"; };
+		732747A7C9E18A8422556943 /* TGEmojiGroupsView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiGroupsView.m; sourceTree = "<group>"; };
+		609CF753B2C842EE201D708B /* TGEmojiSearchField.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiSearchField.h; sourceTree = "<group>"; };
+		FDDF808D2F304A5A5E680F0D /* TGEmojiSearchField.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiSearchField.m; sourceTree = "<group>"; };
+		2C1D6C9E5CF2849E7D5656FF /* TGEmojiStatusParsing.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiStatusParsing.h; sourceTree = "<group>"; };
+		AB72DD61E176419C8C31EAE4 /* TLUpdate$updateUserEmojiStatus.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TLUpdate$updateUserEmojiStatus.h; sourceTree = "<group>"; };
+		9455BF96E2BB34BA46E5EDAB /* TLUpdate$updateUserEmojiStatus.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = TLUpdate$updateUserEmojiStatus.mm; sourceTree = "<group>"; };
+		26F63D77B580A3D41E4BAF17 /* TGEmojiStatusSignals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiStatusSignals.h; sourceTree = "<group>"; };
+		D30305F4D8DDD0529AE0BD3B /* TGEmojiStatusSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiStatusSignals.m; sourceTree = "<group>"; };
+		C824EF82BF944DE8EA6294AB /* TGEmojiStatusController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGEmojiStatusController.h; sourceTree = "<group>"; };
+		3506FE80094E200C076010DB /* TGEmojiStatusController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGEmojiStatusController.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -14425,6 +14954,10 @@
 				6EB9C714829F83B7075D41DF /* TGCloudThemePreviewPageView.h */,
 				F57AC5B177111651D8A6AA98 /* TGInterfacePreviewController.m */,
 				EE5900F577A9D6EC41726BD4 /* TGInterfacePreviewController.h */,
+				5E7A1C3D90B24F6883D1A0E2 /* TGExteriaSettings.m */,
+				5E7A1C3D90B24F6883D1A0E3 /* TGExteriaSettings.h */,
+				5E7A1C3D90B24F6883D1A0E5 /* TGExteriaTransferController.m */,
+				5E7A1C3D90B24F6883D1A0E6 /* TGExteriaTransferController.h */,
 				931F26D1F95611859406FA55 /* TGThemeSampleConversationCompanion.m */,
 				42737D91288F404107235A2B /* TGThemeSampleConversationCompanion.h */,
 				39BB01812FA5FF1C9F227B28 /* TGCloudTheme.m */,
@@ -14591,12 +15124,22 @@
 				61368A02A2C6DF8BDB5B48F4 /* TGLottieSupport.c */,
 				B4B69330D5444F55C75B463A /* TGLottieInternal.h */,
 				10EDD763E1C841C0873E9A2C /* TGLottieCore.h */,
+				B09DB3451D0D4F5194CA1518 /* TGMaterialDesign.h */,
+				D3D2766F98F09F67CBBC37AB /* TGMaterialDesign.m */,
+				FEFDD750D9F9C3FA4983E37C /* TGMaterialMainTabBar.h */,
+				EE147014CED42380CCA0AAE0 /* TGMaterialMainTabBar.m */,
 				1BCBDB5EBF4D2734185F8F40 /* TGFlatControls.h */,
 				3D3B2D8FF742972BA05FCD6E /* TGFlatControls.m */,
 				974D42C044AD37675B0F4A16 /* TGOnegramPeerIdentity.m */,
 				FDD12A466EC81DF72237E81C /* TGOnegramPeerIdentity.h */,
 				40506630FB6E226C6FE6AF44 /* TGOnegramAvatarPreviewCollectionItem.m */,
+				40506630FB6E226C6FE6AF51 /* TGOnegramSettingsTileIcons.m */,
+				5E0A11C27D3B49F08C61E2A1 /* TGEmojiText.m */,
+				40506630FB6E226C6FE6AF50 /* TGOnegramInterfacePreviewItems.m */,
 				CFEE0518C8D138C27A794FF3 /* TGOnegramAvatarPreviewCollectionItem.h */,
+				CFEE0518C8D138C27A794F51 /* TGOnegramSettingsTileIcons.h */,
+				5E0A11C27D3B49F08C61E2A2 /* TGEmojiText.h */,
+				CFEE0518C8D138C27A794F50 /* TGOnegramInterfacePreviewItems.h */,
 				2C9EBFC0B962241D71BB346D /* TGCurrentNavigationBarDecorator.m */,
 				47347BED69857ED6047E2877 /* TGCurrentNavigationBarDecorator.h */,
 				A66C6D933819CE248A2EEB80 /* TGCurrentMainTabBar.m */,
@@ -14701,7 +15244,69 @@
 				8E4E45EB50E5F763856E0456 /* TGPaidMessagesConfirmation.m */,
 				ADB14915F54263FB59830099 /* TGPaidMessagesConfirmation.h */,
 				34E15073C1BA05758188CF5E /* TGPaidMessagesSettingsController.m */,
+				B7B2EE7C90E848B6BC03828C /* TGConnectedBot.m */,
+				7C7DB2D10A3951D5ED50F968 /* TGConnectedBotItem.m */,
+				1863D8ACF0353509DE4DCFF0 /* TGConnectedBotController.m */,
+				1FA9D1B3BDA0B8457DE0F9E7 /* TGAlertCheckboxView.m */,
+				6EF521A2C9B2C078276547E6 /* TGMiniAppBiometry.m */,
+				530B4BAE8305D25790739F97 /* TGBotListSettingsController.m */,
+				99F8B30F611A3160DA3337D8 /* TGBotSettingsController.m */,
+				30F02E76A1393B80BC141C24 /* TGZipExtractor.m */,
+				04C88B6CC8C4F55D52BF8BDE /* TGAgeVerification.m */,
+				2797224B8F88D06D8DA170CA /* TGAgeModel.m */,
+				02FE9DF162CBF47E64F38B16 /* TGFaceScanFrameView.m */,
+				610AF4DBC1E1156F6068AE2C /* TGFaceAgeAnalyzer.m */,
+				95F0BDAF58A1612F9672D386 /* TGFaceScanController.m */,
+				457FC41D0C2D2EA8F45AE9AF /* TGPremiumOption.m */,
+				E4CA2BB52AA82C1F7B62D968 /* TGPremiumController.m */,
+				3509BE389AD8FA1F7F41AFDB /* TGProfileVideoPicker.m */,
+				6DEF387E8C188C80DEB67F59 /* TGProfileVideoCropController.m */,
 				705E8DC3A4BD4B711A5754FF /* TGPaidMessagesSettingsController.h */,
+				2659EA779DCD84C81B7A75F6 /* TGConnectedBot.h */,
+				27D856988FD02D69070925B6 /* TGConnectedBotItem.h */,
+				0DF296D7F456B22A71F14ABA /* TGConnectedBotController.h */,
+				4B562146381958D30BA33266 /* TGAlertCheckboxView.h */,
+				261C664CCFDA72C8F1AD4D1E /* TGMiniAppBiometry.h */,
+				8DB7759F505C2752F3204069 /* TGBotListSettingsController.h */,
+				1B9DEE71CFA7739B0A5B3D0D /* TGBotSettingsController.h */,
+				3E0D14C9EF849F85D7577D6D /* TGZipExtractor.h */,
+				F71D29CD89D46D3CEBF5F296 /* TGAgeVerification.h */,
+				71EC7969F3BFC008DDFBC319 /* TGAgeModel.h */,
+				2A0798C57C6613272BAB1817 /* TGFaceScanFrameView.h */,
+				AFC47D0BF14A8D26424D5FEE /* TGFaceAgeAnalyzer.h */,
+				DB2D07ECF96FF4B9F0FD677E /* TGFaceScanController.h */,
+				CC77C0C1F4B24037D1033824 /* TGPremiumOption.h */,
+				2B38735D36FB8D48509AEFFB /* TGPremiumController.h */,
+				F821060BE7E086960B9FB183 /* TGProfileVideoPicker.h */,
+				8734CF0A56E9FE6F6226B424 /* TGProfileVideoCropController.h */,
+				32EE10CDA6774A41BE30A775 /* TGPrivacyRule.m */,
+				32CAB93CC8A33EFFB4966A85 /* TGPrivacyRule.h */,
+				ECA33C84FAF6E5BF82EE3708 /* TGPrivacySignals.mm */,
+				B3ABAC9FC22A53FDED64A1F5 /* TGPrivacySignals.h */,
+				B13A58151B232C4230666036 /* TGPrivacyInterface.m */,
+				9A61BCD192435AFC9B59CF77 /* TGPrivacyInterface.h */,
+				9E35AE131066563999C5C158 /* TGPrivacyPeersPickerController.m */,
+				7DE5B626AC8D2E094CECB47B /* TGPrivacyPeersPickerController.h */,
+				B9687DEB53C078247ABEFAFE /* TGPrivacyExceptionsController.m */,
+				3727DC5BCF3AC1D1E9E95961 /* TGPrivacyExceptionsController.h */,
+				C1F078F3BBBA80D0396C98ED /* TGPrivacyRuleController.m */,
+				7942225DA6236522916A03A5 /* TGPrivacyRuleController.h */,
+				C5ED5F3ED9D86C5FD0A584E0 /* TGBirthdayPicker.m */,
+				E0D84AD675BCF40323DDEC15 /* TGBirthdayPicker.h */,
+				7D7432F239CC2736C9360B49 /* TGMessagesPrivacyController.m */,
+				1993470A37C3B3E80BF38F45 /* TGMessagesPrivacyController.h */,
+				E9EBAE222DB8AEC45E8CA78F /* TGPaidMessagesFreeLinkMenu.m */,
+				2559016942F05F3E1DE7BD04 /* TGPaidMessagesFreeLinkMenu.h */,
+				D5624E11ADBD054623F6F1F4 /* TGGlobalAutoDeleteController.m */,
+				FE66A0363C6F209420DA5918 /* TGGlobalAutoDeleteController.h */,
+				C58BC3EE9BCCB5B7A773B976 /* TGLoginEmailController.m */,
+				4BBFFA14028B24A851586FB6 /* TGLoginEmailController.h */,
+				FF0D03A9FAD8D0AF4D1587A0 /* TGSessionReviews.m */,
+				A5B8A199AE6DB4FDE367D0EC /* TGSessionReviews.h */,
+				AF30B5394931C5B9AE6909F0 /* TGSessionReviewTitlePanel.m */,
+				910F2E7BB3DDE58CB661EB71 /* TGSessionReviewTitlePanel.h */,
+				6C8CAA38EDDDAFB0770FF3F9 /* TGSessionDetailsController.m */,
+				583D186626EC32C4A4FA4906 /* TGSessionDetailsController.h */,
 				D4BD85BD435ADBC880C56154 /* TGMiniAppTitlePanel.m */,
 				2AF992C9662944795D1E591A /* TGMiniAppTitlePanel.h */,
 				9C021EFEC21523BCEF5A1985 /* TGMiniAppLaunch.m */,
@@ -14728,6 +15333,93 @@
 				E5F6A1B2C3D4E5F6A1B2C3D4 /* TGEmojiStatusView.m */,
 				F6A1B2C3D4E5F6A1B2C3D4E5 /* TGEmojiStatusView.h */,
 				A575DF3330B486162A4AC5C9 /* TGCustomEmojiKeyboardView.m */,
+				524BCB1AD415C3676445811D /* TGRingtoneStore.m */,
+				ECBDD85450336FC5416F6CF9 /* TGCloudToneCollectionItem.m */,
+				A3EBC2D36F14E1303CFB4E20 /* TGExtendedNotificationSignals.m */,
+				085FD11349AC797927E0216A /* TGStoryNotificationsController.m */,
+				3FE638AC5E4A8A0E7D1690F7 /* TGReactionAnimations.m */,
+				47B5EE333494F5E62A406B05 /* TGReactionCatalog.m */,
+				D59686F4A91E91029A186F93 /* TGReactionFlightView.m */,
+				DC5813B005B95A7D734E241A /* TGReactionItemView.m */,
+				E2F8BAF3D64A1AFE2FDC402A /* TGReactionPickerView.m */,
+				AD98539618F3FE5B9480734A /* TGReactionNotificationsController.m */,
+				83EFB1B5074017BDC324155B /* TGIconBadge.m */,
+				6537CE2647549033F7243320 /* TGUnreadReactionsTracker.m */,
+				B293E56DD1251BC73BF8BB89 /* TGChatCalendarController.m */,
+				2874C352358E329BF8870316 /* TGFormattedDate.m */,
+				DBF64EF1755F2D954D80A94C /* TGFormattedDateMenu.m */,
+				E412B2BEDAF318C6C87C332B /* TGCopyProtection.m */,
+				C3DED30C2573E64805079F5A /* TGCopyProtectionRequestViewModel.m */,
+				430793FEF985589C9BEC66FC /* TGProfileSignals.m */,
+				717DAFDC745C43CE612B3B56 /* TGBusinessDayDraft.m */,
+				C3B524A677B6256AB6F28FF4 /* TGBusinessHoursController.m */,
+				BA16325C25B942DCB2F16301 /* TGBusinessDayController.m */,
+				8A4D7D9871FC3B661847257B /* TGBusinessTimezoneController.m */,
+				3426109BCC45A7207D13D31F /* TGContactPhotoMenu.m */,
+				34E5DA277DB446351C114EEC /* TGSuggestedPhoto.m */,
+				AAAE9CC29F699F0AC6880DB7 /* TGSuggestedPhotoViewModel.m */,
+				98F4D9C8569814C2F9F2FF00 /* TGStoryAudience.m */,
+				DFC8F77E33B2E97E860D6C72 /* TGStoryMediaAttachment.m */,
+				8E4C71DA3ADACB78F55421DF /* TGStoryMessages.m */,
+				1C5D555D720394B020512E52 /* TGStoryMentionViewModel.m */,
+				DBF753AA63C0B91423D9C55B /* TGNextUnreadChat.m */,
+				F0E8AF79B1B7A8A8D79E3892 /* TGChatOverscrollControl.m */,
+				E1E8B20E29240D9C141BA008 /* TGSelectBetweenButton.m */,
+				EABBF0CD54AEC4BB348E1B47 /* TGReminderMenu.m */,
+				9A693ECFCDB8E1811762093E /* TGRichMessageInput.m */,
+				CAFBC1634488FDF2A6CCAC90 /* TGPreparedRichMessage.m */,
+				EA4B33CA301F80B5BFB0EE46 /* TGArticleDocument.m */,
+				0E302386B3C1C1A098331AF6 /* TGArticleBlockView.m */,
+				847D01B288688A4C129C0010 /* TGArticleToolbarView.m */,
+				8415BAC13919F5C377E196CF /* TGArticleEditorController.m */,
+				054A31B7719F74FD1C9950B9 /* TGWallpaperEffects.m */,
+				9FC780CC533D3FE928A6E56B /* TGOwnGradientWallpaper.m */,
+				B83A42DE20DB4FC465DC6308 /* TGWallpaperColorsCollectionItem.m */,
+				E7B22B2CEC00B834ABE7ECE0 /* TGGradientWallpaperController.m */,
+				5AB5FC4B60160036711BFF14 /* TGOpenStreetMapTileStore.m */,
+				128E47DA32F1AAF1C1CF0A8C /* TGSecretChatMaps.m */,
+				D53F81C57772D7DEA79D76A3 /* TGUndoBarView.m */,
+				C88F107D23E0F44071A1CC23 /* TGMessageRangeDeletion.m */,
+				F4011E43AAFE9FFDAA74370B /* TGScreenshotProtection.m */,
+				E2C45A6D7E703270D9F9C267 /* TGSpoilerThumbnail.m */,
+				E975C1EE6F9DB9DF5FC66F51 /* TGPendingContactNotes.m */,
+				61D9410BCD0D05E1495BCBE4 /* TGFormattedCaption.m */,
+				1D2DA55BE4F9FB7C69DAA499 /* TGFormattedInputItem.m */,
+				E53A147DAF06447223A13FA3 /* TGFormattedInputItemView.m */,
+				2701458902777459A44E86B3 /* TGTextFormatMenu.m */,
+				90B9DFD57C92B2049CDB299B /* TGStoryCaptionView.m */,
+				2482AC6F25FF863C1DF1F93E /* TGStoryCaptionEditController.m */,
+				8723F163940007FD519966B7 /* TGRingtoneChatFilesController.m */,
+				FC49239D7BB443A0BF1E907E /* TGMessageRangeLoader.m */,
+				AA594412805D4C0D8AFFD2A6 /* TGArticleTable.m */,
+				F62CF9559E5E9EA96B8016DA /* TGArticleMedia.m */,
+				0A84F0A5710706ABBAEBC76A /* TGArticleMediaView.m */,
+				6B8F85B75AB6B40CDBA9071B /* TGArticleTableView.m */,
+				1A56C59DFA712DC4D96E97D8 /* TGArticleFormulaImage.m */,
+				8A4147CAB7F5F364CAF45F41 /* TGArticleFormulaController.m */,
+				26729D8257BF2379E3D2AAB3 /* TGArticleMediaPicker.m */,
+				AEF01C04929E053977A01870 /* TGPinnedMessagesManager.m */,
+				53EF8CAEB0972256508D07B6 /* TGUnreadOnlyPanelView.m */,
+				081893AE2962C05F61171EF1 /* TGForwardOptions.m */,
+				1F548E8320B8522BEF70CEFF /* TGMessagesPreviewView.m */,
+				1C6734B302B201E8583925F9 /* TGMessagesPreviewItemView.m */,
+				B03275BB9FB12A06E5213939 /* TGInputPanelOptionsHint.m */,
+				03214179E68E29770575962C /* TGChatTargetPicker.m */,
+				4E2AB173A7D160F3DEE72708 /* TGStructuredMediaAttachment.m */,
+				7D1C6AE8B7DE515F2D4DC98C /* TGDiceMediaAttachment.m */,
+				9AB3CA19B5CC305823749858 /* TGTodoMediaAttachment.m */,
+				BD31C210E12A39805EA2D189 /* TGGiveawayMediaAttachment.m */,
+				580F98604742BC689599AFD3 /* TGDiceStore.m */,
+				B42E740D4D7EB5EA279F0609 /* TGDiceAnimationView.m */,
+				47C9B5F045DA9B18EE8B8C9B /* TGDiceMessageViewModel.m */,
+				D101B7592C73E05141894687 /* TGDiceConfettiView.m */,
+				107EDECB38BBD1F602724D78 /* TGPreparedStructuredMediaMessage.m */,
+				77965457CF0F29534E9EE156 /* TGRichMessageEntityText.m */,
+				F558A7662964978056A1BB96 /* TGStructuredBubbleViewModel.m */,
+				CB8D0E556D4C32EC6B661365 /* TGTodoMessageViewModel.m */,
+				859ED9BB1A680B40C1089DD4 /* TGStarsAmount.m */,
+				C52C991C59FF3397247E3F3C /* TGStructuredServiceMessage.m */,
+				A90595C16A574560E7DBC079 /* TGTodoSignals.m */,
 				F799ABC3AB5A8832ECBAB5F7 /* TGStickerCreationSignals.m */,
 				11ADA98E48D8D268E4F2820C /* TGStickerCreationController.m */,
 				209ED4B5FFC459A7A76080B0 /* TGStickerPackCreationController.m */,
@@ -14736,6 +15428,94 @@
 				461F21CC5163FE68D23E9C6C /* TGCustomEmojiTextAttributes.h */,
 				7A1E46584CAF6B1A4E4959D3 /* TGCustomEmojiSignals.h */,
 				0C112B181363ABFD9082F055 /* TGCustomEmojiKeyboardView.h */,
+				80D83B8A9EF4E65DA9777E3A /* TGRingtoneStore.h */,
+				C7FB761BD667688E0B9DFCEA /* TGCloudToneCollectionItem.h */,
+				944B6A4AD65D0DBB85F33238 /* TGExtendedNotificationSignals.h */,
+				3613833A83C7E0961954FA73 /* TGStoryNotificationsController.h */,
+				A4EDB05530F67E444590C984 /* TGReactionAnimations.h */,
+				813B118A96FC6783C12D4CA1 /* TGReactionCatalog.h */,
+				0F9905FC6CC02F748F6EB40B /* TGReactionFlightView.h */,
+				635F9BDBD01FF6C8B359A4D8 /* TGReactionItemView.h */,
+				95AA2EA9EE8E5A7E940A4D56 /* TGReactionPickerView.h */,
+				8C8F691AFA633681740351C6 /* TGReactionNotificationsController.h */,
+				1E5C5798B142F498528F75EC /* TGIconBadge.h */,
+				7E0A0DD4A5479AA65642D041 /* TGUnreadReactionsTracker.h */,
+				4F3EEDB42ECCD4B8AA43D051 /* TGChatCalendarController.h */,
+				0BCCC5900A3FDAF17D2A7D53 /* TGFormattedDate.h */,
+				7AA0AC33484BF625A2F76CB4 /* TGFormattedDateMenu.h */,
+				C1E4308942E28EBA2F7326AD /* TGCopyProtection.h */,
+				866AB16B8FBE55B1F9CFF2CB /* TGCopyProtectionRequestViewModel.h */,
+				2C4A842ED3431370A55724A6 /* TGProfileSignals.h */,
+				B0EED97194AF0EE1CD4DB744 /* TGBusinessDayDraft.h */,
+				896A340E78DFFB8AF3759D99 /* TGBusinessHoursController.h */,
+				2CF80284A3B30AA01A7CA29C /* TGBusinessDayController.h */,
+				3E7EB6EBFF5CDA2C59C66264 /* TGBusinessTimezoneController.h */,
+				86FC241395D461009A85D0C6 /* TGContactPhotoMenu.h */,
+				44B057B4F87FA35D7AA0C485 /* TGSuggestedPhoto.h */,
+				0EAAC5F62F42DA20EA3CBC87 /* TGSuggestedPhotoViewModel.h */,
+				76132CE9ECBAE417F4032B39 /* TGStoryAudience.h */,
+				E71E95346BA3F665ABC2EFE7 /* TGStoryMediaAttachment.h */,
+				1AC2AAF202A60965FA9B4ED1 /* TGStoryMessages.h */,
+				E300403A87049622E627D1FA /* TGStoryMentionViewModel.h */,
+				B60CA1C43AF3190195FF16A7 /* TGNextUnreadChat.h */,
+				C9D3FABE1DD3602CA1F35319 /* TGChatOverscrollControl.h */,
+				0E49D80B90F67E4068EEF82F /* TGSelectBetweenButton.h */,
+				35CB8646D3CB8B08CE372FC1 /* TGReminderMenu.h */,
+				7A5712AFC9C132F91D9FD4BE /* TGRichMessageInput.h */,
+				42B29927CD33FAEBF6FE3FCD /* TGPreparedRichMessage.h */,
+				D1BAF4267A73EF1E680CC366 /* TGArticleDocument.h */,
+				F5F8B08BE6542EF34FACDC69 /* TGArticleBlockView.h */,
+				1C31646C12C7BC1181CFB9E6 /* TGArticleToolbarView.h */,
+				3CB925E4C8140530E30900EF /* TGArticleEditorController.h */,
+				1DFBE42280108E3F2E181D62 /* TGOnegramColorItems.h */,
+				00BCA6B0CF8D3BB31F20B1E6 /* TGWallpaperEffects.h */,
+				A034A54F487470F15322751C /* TGOwnGradientWallpaper.h */,
+				F6B4B722411B3B6339B25DE7 /* TGWallpaperColorsCollectionItem.h */,
+				A667776DF852EDECC5DA277A /* TGGradientWallpaperController.h */,
+				5DC93B9B1AD9E284F035397D /* TGOpenStreetMapTileStore.h */,
+				6A0A3508AC43E10D5C6F2ECA /* TGSecretChatMaps.h */,
+				4891F0E3FD1FA10C10797594 /* TGUndoBarView.h */,
+				996A61291A7FA929D07EA7A5 /* TGMessageRangeDeletion.h */,
+				1279A03910F29E1B252B3282 /* TGScreenshotProtection.h */,
+				0B5E4A5F500E73F720F12141 /* TGSpoilerThumbnail.h */,
+				1982EEBDF541277BB1FB1A63 /* TGPendingContactNotes.h */,
+				3E0514697913FA1CA102ECE2 /* TGFormattedCaption.h */,
+				05D3A598F2DCB4BCFA31C1D2 /* TGFormattedInputItem.h */,
+				66CB33270ED2E15B333D332A /* TGFormattedInputItemView.h */,
+				31DEABF4D4D8028832A51C06 /* TGTextFormatMenu.h */,
+				C48B69C8E5A29FFA86B5D152 /* TGStoryCaptionView.h */,
+				EB7660324D5ECEB8A6B092C9 /* TGStoryCaptionEditController.h */,
+				F03AB5FABBFD341DA58B0BA9 /* TGRingtoneChatFilesController.h */,
+				5829A6104961382D7852454D /* TGMessageRangeLoader.h */,
+				EF96FFD2B340632221975AAD /* TGArticleTable.h */,
+				6A2F59AD9DAC7C4549D646C1 /* TGArticleMedia.h */,
+				AB4FC96DA4FF4C1F2D841322 /* TGArticleMediaView.h */,
+				EE9FA0E27317B0B07726F592 /* TGArticleTableView.h */,
+				D9F12B399764EF0DC03DEDB1 /* TGArticleFormulaImage.h */,
+				CDA9390B2757A2C4A12C2BF8 /* TGArticleFormulaController.h */,
+				5283692EAA437799C8E06051 /* TGArticleMediaPicker.h */,
+				F688BFDE78078466CC7104B3 /* TGPinnedMessagesManager.h */,
+				0DC7BFB15C72EACADB211E17 /* TGUnreadOnlyPanelView.h */,
+				8445FF7449F1FFCFE897DB9C /* TGForwardOptions.h */,
+				838E3802BF80FCEFB1367BF5 /* TGMessagesPreviewView.h */,
+				7A57CB730CD4495AB0D8A199 /* TGMessagesPreviewItemView.h */,
+				8A462ACC329BAECD9A9D77E1 /* TGInputPanelOptionsHint.h */,
+				8B0CA96CD570D265BAB18B9A /* TGChatTargetPicker.h */,
+				4AD4D1A563967DF98D9F4446 /* TGStructuredMediaAttachment.h */,
+				109808D26BDF40D8FC0ABAB9 /* TGDiceMediaAttachment.h */,
+				65C533C725E49141CA193CF6 /* TGTodoMediaAttachment.h */,
+				449BF6C7A73A003465E67470 /* TGGiveawayMediaAttachment.h */,
+				5ED6531BD9EA4354CA264399 /* TGDiceStore.h */,
+				8392F5DDD985E822A7417F01 /* TGDiceAnimationView.h */,
+				5ADAD819457DD394A7CEC2CE /* TGDiceMessageViewModel.h */,
+				C93C77C0D9BA22AC722C144B /* TGDiceConfettiView.h */,
+				E1E02BDE151DFFB621EB0C7B /* TGPreparedStructuredMediaMessage.h */,
+				3163C6729F0DA85A9320A805 /* TGRichMessageEntityText.h */,
+				A53247F5C650D4F2228CCB9A /* TGStructuredBubbleViewModel.h */,
+				FDC16985BE012308393A27D0 /* TGTodoMessageViewModel.h */,
+				1707090D431939EF85045E2A /* TGStarsAmount.h */,
+				E3DBA6C0783B349C448C1B5E /* TGStructuredServiceMessage.h */,
+				0DDFB4848348DC826627A9A9 /* TGTodoSignals.h */,
 				EE38484578BE405E2AFE9C12 /* TGStickerCreationSignals.h */,
 				C1055A1C07D5D40E9B8160AC /* TGStickerCreationController.h */,
 				8B5734CA861D822C886DB596 /* TGStickerPackCreationController.h */,
@@ -14800,7 +15580,9 @@
 				7F0B12883BF29D03C0AD04D4 /* TGOnegramTorControllers.m */,
 				C3D22DB6C6BC6EF034E4DFAB /* TGOnegramTorControllers.h */,
 				56CAF0C5D18028E7C9888412 /* TGOnegramCorePowerButton.m */,
+				048AB56B330BF4DF783F81AA /* TGOnegramCoreTransfer.m */,
 				0C3B42B24ED3C69B31B1DBC4 /* TGOnegramCorePowerButton.h */,
+				5E1B79F3547793BB2A27CA6B /* TGOnegramCoreTransfer.h */,
 				A4B66B3167325DD874024987 /* TGOnegramCoreHealthMonitor.m */,
 				E2B130B6EBDC78774F0354C2 /* TGOnegramCoreHealthMonitor.h */,
 				10C5303768A8BE54651060A9 /* TGCrashReportCenter.m */,
@@ -21028,6 +21810,7 @@
 				B70E4F865BE54A9FA9D6BA86 /* TGMessageReactionAvatarsView.h */,
 				437794C039464649A2A39F13 /* TGMessageReactionGlyphView.h */,
 				05D61C9E70CB4A20AED7C576 /* TGMessageReactionListSignals.h */,
+				B02281600BF9C84C890D19C7 /* TGMessageReactions.h */,
 				E53CEE1C19C146A9BB2CC6A3 /* TGScheduledMessageEditController.h */,
 				F01B325E0129419EB407AB5C /* TGBusinessIntroEmptyListView.h */,
 				9E4D25AD05735BD4F6B49E90 /* TGBotVerification.h */,
@@ -21095,6 +21878,43 @@
 				6492C7EED2A6FBD0F2A5760C /* TGPeerColorPickerCollectionItem.m */,
 				E5027AD0326A81A24FE24F8F /* TGPeerAppearanceSignals.m */,
 				EC0F6E726A4609134C698047 /* TGPeerBoostsController.m */,
+				3506FE80094E200C076010DB /* TGEmojiStatusController.m */,
+				C824EF82BF944DE8EA6294AB /* TGEmojiStatusController.h */,
+				D30305F4D8DDD0529AE0BD3B /* TGEmojiStatusSignals.m */,
+				26F63D77B580A3D41E4BAF17 /* TGEmojiStatusSignals.h */,
+				9455BF96E2BB34BA46E5EDAB /* TLUpdate$updateUserEmojiStatus.mm */,
+				AB72DD61E176419C8C31EAE4 /* TLUpdate$updateUserEmojiStatus.h */,
+				2C1D6C9E5CF2849E7D5656FF /* TGEmojiStatusParsing.h */,
+				FDDF808D2F304A5A5E680F0D /* TGEmojiSearchField.m */,
+				609CF753B2C842EE201D708B /* TGEmojiSearchField.h */,
+				732747A7C9E18A8422556943 /* TGEmojiGroupsView.m */,
+				56C559EF20239180D75721DE /* TGEmojiGroupsView.h */,
+				3A43A54C526C78A4EFC2F90A /* TGEmojiGroupsSignals.m */,
+				1D4005671B7CEE0A735217F1 /* TGEmojiGroupsSignals.h */,
+				C3A19BB4EF71FE26AADCCC56 /* TGStickerSetEditController.m */,
+				53B54BD84E15B26F07E60E17 /* TGStickerSetEditController.h */,
+				849EADD9A5A8CBBACC40D0DB /* TGStickerChoiceController.m */,
+				CC0B0599968C4D42F5D4DDB6 /* TGStickerChoiceController.h */,
+				F219E22D8DCEBF55780D533A /* TGStickerSetSignals.m */,
+				217E766F97ADD7AA384BD85B /* TGStickerSetSignals.h */,
+				3C0F361729B252D15D9DB33F /* TGSettingsSearchEntryView.m */,
+				A498AD649C430993637316CC /* TGSettingsSearchEntryView.h */,
+				29B8B9D7956A20BE2060433E /* TGSettingsSearchController.m */,
+				56F09A2AF89C0833BB704B26 /* TGSettingsSearchController.h */,
+				AD77B0D27FD1F807FF89D628 /* TGSettingsSearchIndex.m */,
+				C928BCE6C3378A4DFF70D650 /* TGSettingsSearchIndex.h */,
+				D4F64BEBACF0465E9D4D52DE /* TGServerMenuController.m */,
+				F4933AE3A68445C15124C846 /* TGServerMenuController.h */,
+				5C23BFCC047820DEBECF4661 /* TGStarsSpending.m */,
+				A1FFDFDE057418F871E01DE7 /* TGStarsSpending.h */,
+				D5FBA09089D94F5C5CB34156 /* TGNoticeToast.m */,
+				603051F4B1E1D5A44CF8CEEF /* TGNoticeToast.h */,
+				D9745CC4DD83F66FC56806C4 /* TGPostSearchPlaceholderView.m */,
+				72C61C2FE566B7DE7B05B6E4 /* TGPostSearchPlaceholderView.h */,
+				C9629E3D5C294F4D4B800E18 /* TGPostSearchController.m */,
+				ED121575E370EC05FDAEC448 /* TGPostSearchController.h */,
+				E2D2DD8C00D15A6A7E562B44 /* TGPostSearchSignals.m */,
+				AE4B8AEB583008EF34937342 /* TGPostSearchSignals.h */,
 				4FA0F9A8C9F9A29F54B53DE1 /* TGBoostSignals.m */,
 				C200159BCCA0ABA0A95AC50D /* TGMessageStatsController.m */,
 				0E1A6B0D20261120000000A4 /* TGPollResultsController.m */,
@@ -21119,6 +21939,17 @@
 				4474DE50AA653A2D3AC67E4D,
 				659608694EAE9B158FAB9453,
 				7C19A83180470BBC7019CDD7 /* TGOnegramLyrics.m */,
+				C95427B2E4D5855F30C77AC5 /* TGPlayerStyleEditorView.m */,
+				942EB743734910CE463A9916 /* TGPlayerStyleEditorPresenter.m */,
+				61DBCD1B72BC23F7637978D1 /* TGClassicPlayerStyle.m */,
+				B9A61DA3CFBC4A432E499C5E /* TGBrandedPlayerStyle.m */,
+				6A61D988C15610199712F609 /* TGClassicPlayerStyleEditorView.m */,
+				DF632BA98C36F48F6BD85696 /* TGBrandedPlayerStyleEditorView.m */,
+				6F7E802D2D549C8BD44DB1A8 /* TGPlayerWaveView.m */,
+				5DF6EA1D0BE6C9821F616ADE /* TGClassicMiniPlayerPreviewView.m */,
+				1BAC2604E67AECC12912B339 /* TGMaterialPlayerStyleControls.m */,
+				79E4BC8AF594E2C6293C30E1 /* TGMaterialPlayerIconButton.m */,
+				291B22714EA52EE1D4EF59B4 /* TGMaterialPlayerGlyphs.m */,
 				7499BBCB045CB4670D62946E /* TGOnegramPowerSaving.m */,
 				492B16873ED1D007A8873BDE /* TGOnegramMessageFilters.m */,
 				6BB2980C4D63AEC5C66651A5 /* TGOnegramNotificationRules.m */,
@@ -21203,6 +22034,7 @@
 				685541D078604F77956A006D /* TGMessageReactionAvatarsView.m */,
 				6E7E9A7C0D9A4749B0CF1D01 /* TGMessageReactionGlyphView.m */,
 				C4F2A03CF74F40B686B94328 /* TGMessageReactionListSignals.m */,
+				856BCDF7BF11681B65BE5E0D /* TGMessageReactions.mm */,
 				D30ACFA464BF4C18B4F3F27D /* TGScheduledMessageEditController.m */,
 				70007A8A363C4EBA9A5ECC1D /* TGBusinessIntroEmptyListView.m */,
 				95A56BF5F6655D24F75341E1 /* TGBotVerification.m */,
@@ -22335,6 +23167,31 @@
 				66031F6F465AD258D26D10F1 /* VoiceCancelReminder.tgs */,
 				5DB6BAFFA6C4AE8C07D2C457 /* VoiceCancelReminderToMute.tgs */,
 				533DC7267AFF90504ABE0967 /* VoiceCancelReminderToRaiseHand.tgs */,
+				90C69FA0AB7262706198DE81 /* Basketball_Bouncing.tgs */,
+				78E981B420DE1513E41EF6AC /* Bowling_Aiming.tgs */,
+				CC805E4AC5C7CDAE9F0D9D14 /* Darts_Aiming.tgs */,
+				E53A7AB2B03EC60A7D3CDFD8 /* Dice_Rolling.tgs */,
+				08A5CE4C6FC16EC93AF09AA1 /* Football_Bouncing.tgs */,
+				B2AAACB7498D8A1F5B9B09E1 /* Slot_Back_Win.tgs */,
+				E86B4F709527B4AED3A4CE40 /* Slot_Front_Pull.tgs */,
+				0ED8556E74D1D472C3C82DF4 /* Slot_L_7.tgs */,
+				979E295A33CE2C198A262DB3 /* Slot_L_7_Win.tgs */,
+				BAF0A5AED5A760D246D37857 /* Slot_L_Bar.tgs */,
+				18260D7EBC54548A28972152 /* Slot_L_Berries.tgs */,
+				4B5C4D9053F49D8EF736A449 /* Slot_L_Lemon.tgs */,
+				1425B812683DA12D20ECFF40 /* Slot_L_Spinning.tgs */,
+				8DA30CCA7E65F6AB5944D91F /* Slot_M_7.tgs */,
+				6C54330D11B6278DC11DAE9D /* Slot_M_7_Win.tgs */,
+				7AEE7B7A916CEE59CDDF27E1 /* Slot_M_Bar.tgs */,
+				973C29F4030F58786B8D164A /* Slot_M_Berries.tgs */,
+				F7E1E683FD1C7994E2F2B4AD /* Slot_M_Lemon.tgs */,
+				B8F47718FFF9E32EF9BE25B2 /* Slot_M_Spinning.tgs */,
+				8FBA6049A36CE20E86472E74 /* Slot_R_7.tgs */,
+				80764FF4AD872D120527A6A8 /* Slot_R_7_Win.tgs */,
+				56348CC805D48C7C0A29518F /* Slot_R_Bar.tgs */,
+				FCC71E9F9A6CC53981214588 /* Slot_R_Berries.tgs */,
+				B34549FBF2D2350695E2DF02 /* Slot_R_Lemon.tgs */,
+				9ACF0D6756887D11DF1D3D13 /* Slot_R_Spinning.tgs */,
 				FF9D2E1F48406B59BFC5E0E2 /* VoiceHand_1.tgs */,
 				9A8E00B559E1C1111FC83E53 /* VoiceHand_2.tgs */,
 				9DB5BE4D36F2972379CF091C /* VoiceHand_3.tgs */,
@@ -25597,6 +26454,25 @@
 				8983AF49B3BA75556DA22CB4 /* TGPeerColorPickerCollectionItem.h in Headers */,
 				12DB15D1C44CD3F697158481 /* TGPeerAppearanceSignals.h in Headers */,
 				2DAB9477BAAB41F56DF308FB /* TGPeerBoostsController.h in Headers */,
+				41C0F3C9D491D1C2A6A572BC /* TGEmojiStatusController.h in Headers */,
+				51657E3CB52CBB6ED4BF357E /* TGEmojiStatusSignals.h in Headers */,
+				B0D510D50139B04BE6D1ED3B /* TLUpdate$updateUserEmojiStatus.h in Headers */,
+				5EDB99F2CE288A3D36F294A3 /* TGEmojiStatusParsing.h in Headers */,
+				7C45252D73983FD69F47CA30 /* TGEmojiSearchField.h in Headers */,
+				09EE9FDFB5C5AAF9152D4D36 /* TGEmojiGroupsView.h in Headers */,
+				EE369522B2309750271A1431 /* TGEmojiGroupsSignals.h in Headers */,
+				093030678C49E9434DC110BD /* TGStickerSetEditController.h in Headers */,
+				685C00DAD46585BA688F17D4 /* TGStickerChoiceController.h in Headers */,
+				76AC346CCFBA705843000990 /* TGStickerSetSignals.h in Headers */,
+				E5A8BEADC3EA1D17E24D3C9C /* TGSettingsSearchEntryView.h in Headers */,
+				E8564ECFEEDEEB86764F2899 /* TGSettingsSearchController.h in Headers */,
+				EDD2CCCB0021087D8FE98D1C /* TGSettingsSearchIndex.h in Headers */,
+				0BE45298DCF2EC629C32A784 /* TGServerMenuController.h in Headers */,
+				976C4617D5318648D153F495 /* TGStarsSpending.h in Headers */,
+				B4DBD204CAB696A80AEE7C4C /* TGNoticeToast.h in Headers */,
+				028B5EE0F9145AA01290CCEE /* TGPostSearchPlaceholderView.h in Headers */,
+				B46BAAB30E940CCF8CB29AFC /* TGPostSearchController.h in Headers */,
+				39DDEBA2661198C9478721DB /* TGPostSearchSignals.h in Headers */,
 				522778AFD7763B7C8327299E /* TGBoostSignals.h in Headers */,
 				03F3E50EF882E00DC54A256F /* TGMessageStatsController.h in Headers */,
 				0E1A6B0D20261120000000A1 /* TGPollResultsController.h in Headers */,
@@ -25671,6 +26547,7 @@
 				01EFD78959AC4861B4AFFE15 /* TGMessageReactionAvatarsView.h in Headers */,
 				2CA6B87E1F7645A8A2061E37 /* TGMessageReactionGlyphView.h in Headers */,
 				B2E0079006C44541B6825FAF /* TGMessageReactionListSignals.h in Headers */,
+				4BEB3A466314E7D06ECE8DE7 /* TGMessageReactions.h in Headers */,
 				73A4B90B63974224B190FFFB /* TGScheduledMessageEditController.h in Headers */,
 				4E405AB8B9B945E3B5CF61FB /* TGBusinessIntroEmptyListView.h in Headers */,
 				B5AD1BE8E46621AD5DE30A3C /* TGBotVerification.h in Headers */,
@@ -27755,6 +28632,31 @@
 				FA60082AF5685D1361C739B4 /* VoiceCancelReminder.tgs in Resources */,
 				132B3D58F34F960B7091CC75 /* VoiceCancelReminderToMute.tgs in Resources */,
 				8966837FABD07484E2E5CCDA /* VoiceCancelReminderToRaiseHand.tgs in Resources */,
+				9FBF4DC914E4630813E10ABF /* Basketball_Bouncing.tgs in Resources */,
+				28BE3D25ACC180C94FAA3237 /* Bowling_Aiming.tgs in Resources */,
+				2919895048653082BD37C3B8 /* Darts_Aiming.tgs in Resources */,
+				7A8918FE22CCEF05F802D829 /* Dice_Rolling.tgs in Resources */,
+				A5A02BA5364F0DDBB5A03C79 /* Football_Bouncing.tgs in Resources */,
+				7A148931E09F03A8686B127E /* Slot_Back_Win.tgs in Resources */,
+				56C6A449735A79EAB70986EC /* Slot_Front_Pull.tgs in Resources */,
+				DA715D84DF0686D13A831E5C /* Slot_L_7.tgs in Resources */,
+				13A9E10872C2FDFE6F9C1B99 /* Slot_L_7_Win.tgs in Resources */,
+				486E8E5542557C9272ADD4E1 /* Slot_L_Bar.tgs in Resources */,
+				CCB36183786A2BE3957591D6 /* Slot_L_Berries.tgs in Resources */,
+				F124616EAAFB552AE3517E20 /* Slot_L_Lemon.tgs in Resources */,
+				4766FB8F80D7315FA4D71B28 /* Slot_L_Spinning.tgs in Resources */,
+				37127407845BF73BDE2EB503 /* Slot_M_7.tgs in Resources */,
+				47AF477904A9554314EB6051 /* Slot_M_7_Win.tgs in Resources */,
+				94166C1AB2EB1A776759FE93 /* Slot_M_Bar.tgs in Resources */,
+				FC7ADF44AD5773D30B6BDCE0 /* Slot_M_Berries.tgs in Resources */,
+				22BAECCF2AFCA9481548108E /* Slot_M_Lemon.tgs in Resources */,
+				F3D3F20E68136B46A576B631 /* Slot_M_Spinning.tgs in Resources */,
+				441624C3CA687BD8F218B798 /* Slot_R_7.tgs in Resources */,
+				75C7DD2CB506CE9F08F8A1BA /* Slot_R_7_Win.tgs in Resources */,
+				E40BCC08E507BB14F41D0DDE /* Slot_R_Bar.tgs in Resources */,
+				CABFF6FCFB68C2BB25F0D92C /* Slot_R_Berries.tgs in Resources */,
+				67ED1095E260B90A684B2481 /* Slot_R_Lemon.tgs in Resources */,
+				C67AB90120E9B1F0EA4B52C3 /* Slot_R_Spinning.tgs in Resources */,
 				89458A28906071817FE4ED86 /* VoiceHand_1.tgs in Resources */,
 				29139D9CDC19558FCABCD849 /* VoiceHand_2.tgs in Resources */,
 				226750CFE367E0A63A070D14 /* VoiceHand_3.tgs in Resources */,
@@ -29455,6 +30357,24 @@
 				3F22E02DEBD2760C70492E79 /* TGPeerColorPickerCollectionItem.m in Sources */,
 				E71D5AF76BC14F219E9F0E99 /* TGPeerAppearanceSignals.m in Sources */,
 				7B3016B9E15244B84D115391 /* TGPeerBoostsController.m in Sources */,
+				836A5BB83E80F6206C4CD573 /* TGEmojiStatusController.m in Sources */,
+				8A32432760A76FEC0F334FEB /* TGEmojiStatusSignals.m in Sources */,
+				ECE037AA1A86D69F96AC093F /* TLUpdate$updateUserEmojiStatus.mm in Sources */,
+				8172261E5D6DDC0FCF42B8DB /* TGEmojiSearchField.m in Sources */,
+				936069F40EA3AC81B3F859A5 /* TGEmojiGroupsView.m in Sources */,
+				A72AEC4D34F534C9BA6683E8 /* TGEmojiGroupsSignals.m in Sources */,
+				6661DDC19435AAC98C8550B7 /* TGStickerSetEditController.m in Sources */,
+				C7420C6F8B762D32D59EC832 /* TGStickerChoiceController.m in Sources */,
+				BDC7AB839835959860110104 /* TGStickerSetSignals.m in Sources */,
+				3A2FB92111D36CA229B8B7EF /* TGSettingsSearchEntryView.m in Sources */,
+				414E4BE9385D2C88B51363DE /* TGSettingsSearchController.m in Sources */,
+				55E23E63775D0B602D94C390 /* TGSettingsSearchIndex.m in Sources */,
+				9FD3BF00B3E0A3A5DF0D355F /* TGServerMenuController.m in Sources */,
+				A7FE4172BCF606EAA5BBDA65 /* TGStarsSpending.m in Sources */,
+				1C9828147C22D2AEBD61AE56 /* TGNoticeToast.m in Sources */,
+				09D2C3D9EE19DD6D810D96C5 /* TGPostSearchPlaceholderView.m in Sources */,
+				C184A972BCE25FB1B02EF772 /* TGPostSearchController.m in Sources */,
+				3C54CC3512002843E6C07763 /* TGPostSearchSignals.m in Sources */,
 				1A841C1D29AA3D7128A1182D /* TGBoostSignals.m in Sources */,
 				BD83C40BB4627395B774ED1F /* TGMessageStatsController.m in Sources */,
 				0E1A6B0D20261120000000A3 /* TGPollResultsController.m in Sources */,
@@ -29479,6 +30399,17 @@
 				EC67646B10E679374DD5A2F9,
 				DFD2DC7D12C4C047CFCFD112,
 				3B067A919D4985CB794D7CFE /* TGOnegramLyrics.m in Sources */,
+				839BAE36CBBEE2FC37B41C4B /* TGPlayerStyleEditorView.m in Sources */,
+				C589380AC1F3A1710076F760 /* TGPlayerStyleEditorPresenter.m in Sources */,
+				4BF6588904FCAD0E8C624DE9 /* TGClassicPlayerStyle.m in Sources */,
+				963FBFE91170C4A3371D20DD /* TGBrandedPlayerStyle.m in Sources */,
+				BE3CA50BFE126859D0F3371F /* TGClassicPlayerStyleEditorView.m in Sources */,
+				5043FF7C75F4550292CA77C6 /* TGBrandedPlayerStyleEditorView.m in Sources */,
+				EA6D5E193C4CEBB341917A78 /* TGPlayerWaveView.m in Sources */,
+				903D26B87FDEE89389B96AED /* TGClassicMiniPlayerPreviewView.m in Sources */,
+				DCD5643C6E9A9C6B93566C0A /* TGMaterialPlayerStyleControls.m in Sources */,
+				073D4841DA5CBCAA4CBEB55A /* TGMaterialPlayerIconButton.m in Sources */,
+				23A0D70D3659184E2FB042EC /* TGMaterialPlayerGlyphs.m in Sources */,
 				B4A551F6EB6EE1CFF60C1919 /* TGOnegramPowerSaving.m in Sources */,
 				43E6588AA2655BF74014810D /* TGOnegramMessageFilters.m in Sources */,
 				91BB80BC66E6CC0107805984 /* TGOnegramNotificationRules.m in Sources */,
@@ -29529,6 +30460,7 @@
 				97ECF5922E53479AB9DD9A0A /* TGMessageReactionAvatarsView.m in Sources */,
 				948B2A4E640A4E55B1CE3D4D /* TGMessageReactionGlyphView.m in Sources */,
 				5D37C510129E4313B9330F96 /* TGMessageReactionListSignals.m in Sources */,
+				53600F3784DCFE24717E826B /* TGMessageReactions.mm in Sources */,
 				03DC2068B05E49EF81A7AC65 /* TGScheduledMessageEditController.m in Sources */,
 				ACBFC696A8484EF1840AD4FB /* TGBusinessIntroEmptyListView.m in Sources */,
 				65A8DF624ED1567159940461 /* TGBotVerification.m in Sources */,
@@ -30643,6 +31575,8 @@
 				402667E8A73D88193AB9EDD2 /* TGCloudThemeEditorController.m in Sources */,
 				7F1AE503AD80D25BEAE20C6F /* TGCloudThemePreviewPageView.m in Sources */,
 				B4D254EEF28E6BD79D4A33ED /* TGInterfacePreviewController.m in Sources */,
+				5E7A1C3D90B24F6883D1A0E1 /* TGExteriaSettings.m in Sources */,
+				5E7A1C3D90B24F6883D1A0E4 /* TGExteriaTransferController.m in Sources */,
 				C000CF25FFDBCE8741551FB5 /* TGThemeSampleConversationCompanion.m in Sources */,
 				2547B2D10CF2245B6DECDFED /* TGCloudTheme.m in Sources */,
 				0B59B1946CA5813614956E01 /* TGOnegramColorsController.m in Sources */,
@@ -30726,9 +31660,14 @@
 				3DC24569C62B7614DCA0F230 /* TGLottieRender.c in Sources */,
 				A8DEEDF957FFA98A62CCB4CC /* TGLottieModel.c in Sources */,
 				EAF830F3C91C4EFE32F18C7F /* TGLottieSupport.c in Sources */,
+				09DA6E9E6FFEDD68A648FE1A /* TGMaterialDesign.m in Sources */,
+				EEEADB3FD833A1D0AB27178C /* TGMaterialMainTabBar.m in Sources */,
 				674844E0621BB4EC1EF3D1C7 /* TGFlatControls.m in Sources */,
 				E4E1E74E9518E1A637D587DA /* TGOnegramPeerIdentity.m in Sources */,
 				AE660DE344A4D9A10B78FE47 /* TGOnegramAvatarPreviewCollectionItem.m in Sources */,
+				AE660DE344A4D9A10B78FE51 /* TGOnegramSettingsTileIcons.m in Sources */,
+				5E0A11C27D3B49F08C61E2A3 /* TGEmojiText.m in Sources */,
+				AE660DE344A4D9A10B78FE50 /* TGOnegramInterfacePreviewItems.m in Sources */,
 				3F927AD86EFA7F40FFAF19F0 /* TGCurrentNavigationBarDecorator.m in Sources */,
 				6BDD51CD462770FFA1B3B4B0 /* TGCurrentMainTabBar.m in Sources */,
 				8B40F150B58648F38C96690C /* TGCurrentStyle.m in Sources */,
@@ -30758,6 +31697,37 @@
 				F3FB8332E50A57EAAD1E9911 /* TGPaidMessagesSignals.m in Sources */,
 				65860A27CA65F8A0816BD4FF /* TGPaidMessagesConfirmation.m in Sources */,
 				CD3CD54DC81782ABB0A8543B /* TGPaidMessagesSettingsController.m in Sources */,
+				3756F854AD8136D5E0EF3C10 /* TGConnectedBot.m in Sources */,
+				1A03A92D0075F2D07D857068 /* TGConnectedBotItem.m in Sources */,
+				BF656C7DBDB5633A11514099 /* TGConnectedBotController.m in Sources */,
+				BD7A87CE983ECD9AB236945A /* TGAlertCheckboxView.m in Sources */,
+				86A03EB6C9C0E259FDDB952C /* TGMiniAppBiometry.m in Sources */,
+				9314AE7E68CF6D85A990D7A1 /* TGBotListSettingsController.m in Sources */,
+				B0F606D5C237F07B1528CAE5 /* TGBotSettingsController.m in Sources */,
+				16A76AA57A6BE3D11729F7BB /* TGZipExtractor.m in Sources */,
+				211CDBEFDC6938B9D0FBA385 /* TGAgeVerification.m in Sources */,
+				F21581359098A04707542F14 /* TGAgeModel.m in Sources */,
+				27189DEBAEDFDF6F75263151 /* TGFaceScanFrameView.m in Sources */,
+				07AF1D4D7A33D9971229571E /* TGFaceAgeAnalyzer.m in Sources */,
+				A92B8F810E36F698D0A9EF73 /* TGFaceScanController.m in Sources */,
+				98A3463541E0440966B02082 /* TGPremiumOption.m in Sources */,
+				1318831E789F2E0E90BC4747 /* TGPremiumController.m in Sources */,
+				2E6608D33890B1CB47399626 /* TGProfileVideoPicker.m in Sources */,
+				BF37F1432E4415CD89ED5B82 /* TGProfileVideoCropController.m in Sources */,
+				3C0E8DBD79167C045D5516E0 /* TGPrivacyRule.m in Sources */,
+				626368BFE1E73ACE75FD64BC /* TGPrivacySignals.mm in Sources */,
+				B7EE74E5C65302DD848DDA3E /* TGPrivacyInterface.m in Sources */,
+				9E67001E1FD8A611A3CFA56B /* TGPrivacyPeersPickerController.m in Sources */,
+				8699F42EF7D60CCB7B029FCB /* TGPrivacyExceptionsController.m in Sources */,
+				8E27E40A4D60D97CD542A9D9 /* TGPrivacyRuleController.m in Sources */,
+				E1EB697484C4FB03A431BB50 /* TGBirthdayPicker.m in Sources */,
+				E710BFEE93341AA13D7A0CAC /* TGMessagesPrivacyController.m in Sources */,
+				95F0B9E8038B17CBDC23C504 /* TGPaidMessagesFreeLinkMenu.m in Sources */,
+				5FF0900A5E9552B3EE7AB22D /* TGGlobalAutoDeleteController.m in Sources */,
+				9EF53836E4AC4A136C5EBE09 /* TGLoginEmailController.m in Sources */,
+				CDBBAAA6F968FBB5AC336CC1 /* TGSessionReviews.m in Sources */,
+				C517EBCA1B2C96B1943F0225 /* TGSessionReviewTitlePanel.m in Sources */,
+				C28ED8B681620B66A83ADDAC /* TGSessionDetailsController.m in Sources */,
 				DA7B97F59FA02C9E5A3A99B2 /* TGMiniAppTitlePanel.m in Sources */,
 				541801A9D2F355D2D415C88F /* TGMiniAppLaunch.m in Sources */,
 				73C3B8816ABC67E4B854571C /* TGMiniAppCoordinator.m in Sources */,
@@ -30772,6 +31742,93 @@
 				A1B2C3D4E5F6A1B2C3D4E5F6 /* TGCustomEmojiThumbnail.mm in Sources */,
 				D4E5F6A1B2C3D4E5F6A1B2C3 /* TGEmojiStatusView.m in Sources */,
 				603DA67BAC0F157FA17575E4 /* TGCustomEmojiKeyboardView.m in Sources */,
+				12A1453E174B44AB5818A8DA /* TGRingtoneStore.m in Sources */,
+				43A01AC533190BF9CF29C708 /* TGCloudToneCollectionItem.m in Sources */,
+				62FA1D4C241751000EF486E6 /* TGExtendedNotificationSignals.m in Sources */,
+				04560C3EB47C639645F156E2 /* TGStoryNotificationsController.m in Sources */,
+				38323E6FEB4BF7FC5D71ACE5 /* TGReactionAnimations.m in Sources */,
+				58B5127579AB980AF5A3C1CA /* TGReactionCatalog.m in Sources */,
+				A8DED412823C5BD67D66433D /* TGReactionFlightView.m in Sources */,
+				41DB51E9CB073D7D983246A3 /* TGReactionItemView.m in Sources */,
+				EE450F28C7F9290BE6D74378 /* TGReactionPickerView.m in Sources */,
+				197334AE5F2B287DF31AA9A1 /* TGReactionNotificationsController.m in Sources */,
+				CEBE780F13A4A0B27508F941 /* TGIconBadge.m in Sources */,
+				0388B8F3ED6E00B868752C2F /* TGUnreadReactionsTracker.m in Sources */,
+				670F3C6E45C093020B41E12F /* TGChatCalendarController.m in Sources */,
+				2D5229F8205EB10CC7DEB9E7 /* TGFormattedDate.m in Sources */,
+				57177E1D2BEF8E6E2F9A453F /* TGFormattedDateMenu.m in Sources */,
+				7BDAAC07336C93A811451325 /* TGCopyProtection.m in Sources */,
+				CAC2A62F2505BE6DD0F9789B /* TGCopyProtectionRequestViewModel.m in Sources */,
+				B6966273772C22B9E670AFA8 /* TGProfileSignals.m in Sources */,
+				BFC15BBA5B27E65DFE56892D /* TGBusinessDayDraft.m in Sources */,
+				20D28C8860A92150356A7E0E /* TGBusinessHoursController.m in Sources */,
+				9E8408D05FE791541C747EDD /* TGBusinessDayController.m in Sources */,
+				E2B51CCE70351EF9E8DD1E5F /* TGBusinessTimezoneController.m in Sources */,
+				6CE62067726EE0E933528682 /* TGContactPhotoMenu.m in Sources */,
+				309FA6D8CB0B88913B0B8F1C /* TGSuggestedPhoto.m in Sources */,
+				9F53E6FBF59AE147C20EF29E /* TGSuggestedPhotoViewModel.m in Sources */,
+				06B9B24474FD975A80FDD6FF /* TGStoryAudience.m in Sources */,
+				9AD75D51555878B4018A1C0C /* TGStoryMediaAttachment.m in Sources */,
+				608030BB81A4265DB7F028F6 /* TGStoryMessages.m in Sources */,
+				FB887E35D810AE5EF7F3E205 /* TGStoryMentionViewModel.m in Sources */,
+				34378826CD07F2A1E30E0382 /* TGNextUnreadChat.m in Sources */,
+				CA36EFFDB7DD3D8F307D1CC8 /* TGChatOverscrollControl.m in Sources */,
+				AB65BE31F2A0E6CC5463AECF /* TGSelectBetweenButton.m in Sources */,
+				4CE04ABB54281CA801B0365F /* TGReminderMenu.m in Sources */,
+				10CA9D189864B5515F6C6A14 /* TGRichMessageInput.m in Sources */,
+				6C820F1540F6C55267F34380 /* TGPreparedRichMessage.m in Sources */,
+				79D596FA6D4BB4E318725276 /* TGArticleDocument.m in Sources */,
+				6472B4FF81F151B3ABE65144 /* TGArticleBlockView.m in Sources */,
+				8673421DA3B1A1869DA48BB5 /* TGArticleToolbarView.m in Sources */,
+				A807C9EA9253BABDEA0D81D7 /* TGArticleEditorController.m in Sources */,
+				632E0156D3C2505029A4DE5C /* TGWallpaperEffects.m in Sources */,
+				6184C186A44168F3C95F5F8A /* TGOwnGradientWallpaper.m in Sources */,
+				0D3A76E221483D54F515AA06 /* TGWallpaperColorsCollectionItem.m in Sources */,
+				70F694153E3F4526C8E4E6F8 /* TGGradientWallpaperController.m in Sources */,
+				0DE6F939AE13DDAC9E2EE37F /* TGOpenStreetMapTileStore.m in Sources */,
+				B16F68E1628F6D134B636065 /* TGSecretChatMaps.m in Sources */,
+				22428F5AE49DFBBB4BB7B7F7 /* TGUndoBarView.m in Sources */,
+				6EBBE83E449940606EECEEC2 /* TGMessageRangeDeletion.m in Sources */,
+				E6BF3846E87F1B57B18C0564 /* TGScreenshotProtection.m in Sources */,
+				0498B8922120B47C0FFF7407 /* TGSpoilerThumbnail.m in Sources */,
+				CE984A34DFE04F5047B8B2B9 /* TGPendingContactNotes.m in Sources */,
+				FD21CA215422A992FC4D18C5 /* TGFormattedCaption.m in Sources */,
+				441821B50050A7A7F2EC043D /* TGFormattedInputItem.m in Sources */,
+				E6C3C4CC5BCBAC4670C4C6C1 /* TGFormattedInputItemView.m in Sources */,
+				8D61C8EC0C7AD13D76C73D9A /* TGTextFormatMenu.m in Sources */,
+				16D760EF4BD07B1ED2AAB494 /* TGStoryCaptionView.m in Sources */,
+				C5CC0441C1B3E4D2F9CD99B6 /* TGStoryCaptionEditController.m in Sources */,
+				93AF3B3B7AC65D47F74718DD /* TGRingtoneChatFilesController.m in Sources */,
+				FC9F2D84D6690E3B50EF3D15 /* TGMessageRangeLoader.m in Sources */,
+				DAA82F34D638187993C5B175 /* TGArticleTable.m in Sources */,
+				199FE2D86D0E63358EF7EEE5 /* TGArticleMedia.m in Sources */,
+				CFF398AFA529AE4D149F404C /* TGArticleMediaView.m in Sources */,
+				C95A84E1EC343A0B45DF0437 /* TGArticleTableView.m in Sources */,
+				E030D6BBC092A8E80876C528 /* TGArticleFormulaImage.m in Sources */,
+				E38EE0A3A16C18C593221900 /* TGArticleFormulaController.m in Sources */,
+				810C211EDF2CB102B4D81AA7 /* TGArticleMediaPicker.m in Sources */,
+				AB429178394FB2B90FC473B8 /* TGPinnedMessagesManager.m in Sources */,
+				B8A0C84D942BDFB763E3FEEC /* TGUnreadOnlyPanelView.m in Sources */,
+				BC2065109188D15677ABEF80 /* TGForwardOptions.m in Sources */,
+				C1682B24E51155D4C42FF47E /* TGMessagesPreviewView.m in Sources */,
+				523E393B86A694201FE6D5D6 /* TGMessagesPreviewItemView.m in Sources */,
+				8AA7DF5903E419E7EF2B87B8 /* TGInputPanelOptionsHint.m in Sources */,
+				65A171F3B3ED1E9CF3A78556 /* TGChatTargetPicker.m in Sources */,
+				0CD0AC85400ECE303FBDB6C8 /* TGStructuredMediaAttachment.m in Sources */,
+				93FA8DB781AB07754AE48491 /* TGDiceMediaAttachment.m in Sources */,
+				AB8C1595A013C0784DB0372D /* TGTodoMediaAttachment.m in Sources */,
+				1F4034ABBF6876013ED3085E /* TGGiveawayMediaAttachment.m in Sources */,
+				7ED98066F7752A1F5B2C87A5 /* TGDiceStore.m in Sources */,
+				7A2E4E6D870B27115D429179 /* TGDiceAnimationView.m in Sources */,
+				C145BB2E3CC727C0C926395E /* TGDiceMessageViewModel.m in Sources */,
+				5010E3BACF6EC3D475A15C2B /* TGDiceConfettiView.m in Sources */,
+				DDBBE77484EC127EC800234A /* TGPreparedStructuredMediaMessage.m in Sources */,
+				8B2B43EBF6A1BC16C76E2185 /* TGRichMessageEntityText.m in Sources */,
+				1870DDB5E741E6631F8B26F2 /* TGStructuredBubbleViewModel.m in Sources */,
+				27213E1FAE34F0E6AF8567C5 /* TGTodoMessageViewModel.m in Sources */,
+				65451FDDA37BF397A85D9D58 /* TGStarsAmount.m in Sources */,
+				3C7C6FCFFA44EC9D40BC172D /* TGStructuredServiceMessage.m in Sources */,
+				225856028F2F1BDD5683DE6B /* TGTodoSignals.m in Sources */,
 				C995E7BD5C861DEE2B5F0C39 /* TGStickerCreationSignals.m in Sources */,
 				0AC068970BA09F66097F2774 /* TGStickerCreationController.m in Sources */,
 				01378AEE401E1768336507BE /* TGStickerPackCreationController.m in Sources */,
@@ -30807,6 +31864,7 @@
 				30B4324C7337597C1F9AF60A /* TGOnegramCoreSheet.m in Sources */,
 				980C83C85AC7642E81D5FF0F /* TGOnegramTorControllers.m in Sources */,
 				AA31D8FFE3828B6D71DF078F /* TGOnegramCorePowerButton.m in Sources */,
+				4EB6B1B10FE3D9014D990FB3 /* TGOnegramCoreTransfer.m in Sources */,
 				F49904F9C18C8F7D79F3879F /* TGOnegramCoreHealthMonitor.m in Sources */,
 				F49FE5CDACB5E374E7A0BF8A /* TGCrashReportCenter.m in Sources */,
 				396C693BCA90908D14A8F740 /* TGOnegramCardOverlay.m in Sources */,

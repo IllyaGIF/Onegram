@@ -25,6 +25,9 @@ extern NSString * const VLESSSubscriptionsInfoDidChangeNotification;
 @property (nonatomic, readonly) NSString *selectedLine;
 - (BOOL)selectLine:(NSString *)line error:(NSString **)error;
 
+- (NSDictionary *)transferableState;
+- (BOOL)mergeTransferredState:(NSDictionary *)transferred error:(NSString **)error;
+
 - (void)refreshIfStale;
 
 @end

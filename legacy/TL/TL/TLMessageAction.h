@@ -175,4 +175,15 @@
 @property (assign, nonatomic) bool removed;
 @end
 
+@interface TLMessageAction$messageActionSuggestProfilePhoto : TLMessageAction
+@property (retain, nonatomic) TLPhoto *photo;
+@end
+
+@interface TLMessageAction$messageActionNoForwardsChange : TLMessageAction
+@property (assign, nonatomic) bool request;
+@property (assign, nonatomic) bool expired;
+@property (assign, nonatomic) bool previousValue;
+@property (assign, nonatomic) bool updatedValue;
+@end
+
 #endif

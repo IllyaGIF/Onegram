@@ -3,6 +3,8 @@
 #import "TGAccountSettingsController.h"
 #import "TGOnegramHiddenAccounts.h"
 #import "TGPeerQRCodeController.h"
+#import "TGSettingsSearchController.h"
+#import "TGSettingsSearchEntryView.h"
 #import "../OnegramRuntime/OGPluginAvailability.h"
 #if OG_PLUGINS_AVAILABLE
 #import "../OnegramPlugins/OGPluginUI.h"
@@ -51,6 +53,12 @@
 
 #import "TGDatabase.h"
 #import "TGTelegraph.h"
+#if ONEGRAM_MATERIAL
+#import "TGMaterialDesign.h"
+#import "TGMaterialNavigationBarDecorator.h"
+#import "../OnegramUI/Material/OGMaterialGlyphs.h"
+#import "../OnegramUI/Material/OGMaterialNavigationButton.h"
+#endif
 #import "../OnegramPlatform/OGPlatformDispatch.h"
 #import "../OnegramRuntime/OGRuntime.h"
 
@@ -859,6 +867,10 @@ static NSUInteger TGLogCountLinesAtPath(NSString *path, bool ignoreHeaders)
 
 @end
 
+#if ONEGRAM_MATERIAL
+@class TGAccountSettingsMaterialTitleView;
+#endif
+
 @interface TGAccountSettingsController () <UIAlertViewDelegate
 #if OG_PLUGINS_AVAILABLE
 , OGPluginUISettingsHost
@@ -922,6 +934,11 @@ static NSUInteger TGLogCountLinesAtPath(NSString *path, bool ignoreHeaders)
     NSArray *_classicSections;
     TGCollectionMenuSection *_accountsSection;
     UIEdgeInsets _classicHeaderSectionInsets;
+    TGSettingsSearchEntryView *_searchEntryView;
+#if ONEGRAM_MATERIAL
+    TGAccountSettingsMaterialTitleView *_materialTitleView;
+#endif
+    bool _settingsWereScrolled;
     CAGradientLayer *_settingsTopFade;
     CAGradientLayer *_settingsBottomFade;
     TGCollectionMenuSection *_modernMainSection;
@@ -956,6 +973,50 @@ static bool TGAccountSettingsUsesIOS313Layout(void)
 {
     return [[[UIDevice currentDevice] systemVersion] isEqualToString:@"3.1.3"];
 }
+
+#if ONEGRAM_MATERIAL
+static const CGFloat TGAccountSettingsMaterialTitleFontSize = 20.0f;
+
+@interface TGAccountSettingsMaterialTitleView : UIView <TGMaterialNavigationTitleLayout>
+{
+    UILabel *_label;
+}
+
+- (void)setTitle:(NSString *)title color:(UIColor *)color;
+
+@end
+
+@implementation TGAccountSettingsMaterialTitleView
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+    self = [super initWithFrame:frame];
+    if (self != nil)
+    {
+        self.userInteractionEnabled = false;
+        _label = [[UILabel alloc] init];
+        _label.backgroundColor = [UIColor clearColor];
+        _label.font = TGMediumSystemFontOfSize(TGAccountSettingsMaterialTitleFontSize);
+        _label.adjustsFontSizeToFitWidth = true;
+        [self addSubview:_label];
+    }
+    return self;
+}
+
+- (void)setTitle:(NSString *)title color:(UIColor *)color
+{
+    _label.text = title;
+    _label.textColor = color;
+}
+
+- (void)layoutMaterialTitleWithLeading:(CGFloat)leading trailing:(CGFloat)trailing
+{
+    CGFloat height = CGCeil([_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].height);
+    _label.frame = CGRectMake(leading, [TGMaterialDesign titleTopForFont:_label.font centerY:self.bounds.size.height / 2.0f], MAX(0.0f, trailing - leading), height);
+}
+
+@end
+#endif
 
 @implementation TGAccountSettingsController
 
@@ -1009,6 +1070,9 @@ static const CGFloat TGAccountSettingsBrandedDetailsTextScale = 1.2f;
 {
     [super controllerInsetUpdated:previousInset];
     [self updateSettingsEdges];
+    _searchEntryView.safeAreaInset = self.controllerSafeAreaInset;
+    if (!_settingsWereScrolled && _searchEntryView != nil)
+        [self.collectionView setContentOffset:[self restingContentOffset] animated:false];
 }
 
 - (void)viewDidLayoutSubviews
@@ -1036,12 +1100,110 @@ static const CGFloat TGAccountSettingsBrandedDetailsTextScale = 1.2f;
     return [TGPresentation navigationBarButtonItemWithTitle:title style:UIBarButtonItemStylePlain target:self action:@selector(editButtonPressed)];
 }
 
+- (bool)placesSearchInNavigationBar
+{
+#if ONEGRAM_MATERIAL
+    return [TGPresentation materialStyle];
+#else
+    return false;
+#endif
+}
+
+#if ONEGRAM_MATERIAL
+- (UIBarButtonItem *)materialBarButtonItemWithImage:(UIImage *)image title:(NSString *)title action:(SEL)action
+{
+    OGMaterialNavigationButton *button = [[OGMaterialNavigationButton alloc] initWithFrame:CGRectZero];
+    [button setImage:image forState:UIControlStateNormal];
+    button.accessibilityLabel = title;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return [[UIBarButtonItem alloc] initWithCustomView:button];
+}
+
+- (void)updateMaterialTitleView
+{
+    if (![self placesSearchInNavigationBar])
+    {
+        if (_materialTitleView != nil)
+        {
+            _materialTitleView = nil;
+            [self setTitleView:nil];
+        }
+        return;
+    }
+    if (_materialTitleView == nil)
+    {
+        _materialTitleView = [[TGAccountSettingsMaterialTitleView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 100.0f, 44.0f)];
+        [self setTitleView:_materialTitleView];
+    }
+    [_materialTitleView setTitle:TGLocalized(@"Settings.Title") color:[TGMaterialDesign controlColorForPallete:(self.presentation ?: [TGPresentation current]).pallete]];
+}
+#endif
+
+- (void)updateNavigationBarItems
+{
+#if ONEGRAM_MATERIAL
+    [self updateMaterialTitleView];
+    if ([self placesSearchInNavigationBar])
+    {
+        UIColor *color = [TGMaterialDesign controlColorForPallete:(self.presentation ?: [TGPresentation current]).pallete];
+        UIBarButtonItem *editItem = [self materialBarButtonItemWithImage:OGMaterialEditImage(color) title:TGLocalized(@"Common.Edit") action:@selector(editButtonPressed)];
+        UIBarButtonItem *searchItem = [self materialBarButtonItemWithImage:OGMaterialSearchImage(color) title:TGLocalized(@"Common.Search") action:@selector(searchPressed)];
+        [self setRightBarButtonItems:@[editItem, searchItem] animated:false];
+    }
+    else
+#endif
+        [self setRightBarButtonItem:[self editBarButtonItem] animated:false];
+    [self setLeftBarButtonItem:[self qrCodeBarButtonItem] animated:false];
+}
+
+- (void)updateSearchEntryInset
+{
+    CGFloat height = _searchEntryView.hidden ? 0.0f : _searchEntryView.frame.size.height;
+    [self setExplicitTableInset:UIEdgeInsetsMake(height - TGScreenPixel, 0.0f, 0.0f, 0.0f)];
+}
+
 - (UIBarButtonItem *)qrCodeBarButtonItem
 {
     UIImage *icon = [TGPeerQRCodeController navigationIconWithColor:(self.presentation ?: TGPresentation.current).navigationBarPallete.tintColor];
     UIBarButtonItem *item = [TGPresentation navigationBarButtonItemWithImage:icon target:self action:@selector(qrCodeButtonPressed)];
     (item.customView ?: item).accessibilityLabel = TGLocalized(@"PeerQRCode.Title");
     return item;
+}
+
+- (bool)concealsSearchEntry
+{
+    return [TGPresentation messagesStyle] || [TGPresentation classicThemeStyle] || [TGPresentation classicTelegramStyle] || [TGPresentation brandedIOS6Style];
+}
+
+- (void)_resetCollectionView
+{
+    [super _resetCollectionView];
+    CGFloat height = [TGSettingsSearchEntryView height];
+    _searchEntryView = [[TGSettingsSearchEntryView alloc] initWithFrame:CGRectMake(0.0f, -height, self.collectionView.frame.size.width, height)];
+    _searchEntryView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _searchEntryView.presentation = self.presentation ?: [TGPresentation current];
+    _searchEntryView.safeAreaInset = self.controllerSafeAreaInset;
+    [_searchEntryView addTarget:self action:@selector(searchPressed) forControlEvents:UIControlEventTouchUpInside];
+    _searchEntryView.hidden = [self placesSearchInNavigationBar];
+    [self.collectionView addSubview:_searchEntryView];
+}
+
+- (CGPoint)restingContentOffset
+{
+    CGFloat concealedHeight = [self concealsSearchEntry] && !_searchEntryView.hidden ? _searchEntryView.frame.size.height : 0.0f;
+    return CGPointMake(0.0f, concealedHeight - self.collectionView.contentInset.top);
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)__unused scrollView
+{
+    _settingsWereScrolled = true;
+}
+
+- (void)searchPressed
+{
+    TGSettingsSearchController *controller = [[TGSettingsSearchController alloc] init];
+    controller.presentation = self.presentation;
+    [self.navigationController pushViewController:controller animated:true];
 }
 
 - (void)qrCodeButtonPressed
@@ -1057,9 +1219,15 @@ static const CGFloat TGAccountSettingsBrandedDetailsTextScale = 1.2f;
     [super setPresentation:presentation];
     if ([self isViewLoaded])
     {
+        _searchEntryView.presentation = presentation;
         [self updateSettingsEdges];
-        [self setRightBarButtonItem:[self editBarButtonItem] animated:false];
-        [self setLeftBarButtonItem:[self qrCodeBarButtonItem] animated:false];
+        bool searchEntryHidden = [self placesSearchInNavigationBar];
+        if (_searchEntryView.hidden != searchEntryHidden)
+        {
+            _searchEntryView.hidden = searchEntryHidden;
+            [self updateSearchEntryInset];
+        }
+        [self updateNavigationBarItems];
         if (!TGAccountSettingsUsesIOS313Layout())
             _accountItem.icon = TGAccountSettingsProfileIcon(presentation.pallete.accentColor);
     }
@@ -1337,6 +1505,7 @@ static const CGFloat TGAccountSettingsBrandedDetailsTextScale = 1.2f;
         _uid = TGTelegraphInstance.clientUserId;
     [self prepareInitialContentIfNeeded];
     [super loadView];
+    [self updateSearchEntryInset];
 
     if ([TGPresentation brandedIOS6Style])
         self.collectionView.showsVerticalScrollIndicator = false;
@@ -1449,8 +1618,7 @@ static const CGFloat TGAccountSettingsBrandedDetailsTextScale = 1.2f;
     
     [self setTitleText:TGLocalized(@"Settings.Title")];
     
-    [self setRightBarButtonItem:[self editBarButtonItem]];
-    [self setLeftBarButtonItem:[self qrCodeBarButtonItem]];
+    [self updateNavigationBarItems];
     
     ASHandle *controllerHandle = _actionHandle;
     [_stickerPacksDisposable dispose];
@@ -2163,6 +2331,12 @@ static NSString *TGIOS6SettingsProfileMusicTitle(TGDocumentMediaAttachment *docu
         _profileDataItem.additinalHeight = _profileMusicDocument != nil && !_modernSectionsActive ? 12.0f : 0.0f;
 }
 
+- (void)setProfileMusicItemDocument:(TGDocumentMediaAttachment *)document
+{
+    _profileMusicItem.musicDocument = document;
+    _profileMusicItem.title = TGIOS6SettingsProfileMusicTitle(document);
+}
+
 - (void)_setOwnProfileMusicDocument:(TGDocumentMediaAttachment *)document
 {
     bool hadMusic = _profileMusicDocument != nil;
@@ -2174,7 +2348,7 @@ static NSString *TGIOS6SettingsProfileMusicTitle(TGDocumentMediaAttachment *docu
     if (_modernSectionsActive)
     {
         if (hasMusic)
-            _profileMusicItem.title = TGIOS6SettingsProfileMusicTitle(document);
+            [self setProfileMusicItemDocument:document];
         return;
     }
 
@@ -2207,7 +2381,7 @@ static NSString *TGIOS6SettingsProfileMusicTitle(TGDocumentMediaAttachment *docu
     _profileDataItem.profileMusicDocument = nil;
 
     if (hasMusic)
-        _profileMusicItem.title = TGIOS6SettingsProfileMusicTitle(document);
+        [self setProfileMusicItemDocument:document];
 
     if (!hadMusic && hasMusic && itemIndex == NSNotFound)
     {
@@ -2220,10 +2394,6 @@ static NSString *TGIOS6SettingsProfileMusicTitle(TGDocumentMediaAttachment *docu
         [self.menuSections beginRecordingChanges];
         [self.menuSections deleteItemFromSection:sectionIndex atIndex:itemIndex];
         [self.menuSections commitRecordedChanges:self.collectionView];
-    }
-    else if (hasMusic && changed)
-    {
-        _profileMusicItem.title = TGIOS6SettingsProfileMusicTitle(document);
     }
 }
 
@@ -2582,8 +2752,7 @@ static NSString *TGIOS6SettingsProfileMusicTitle(TGDocumentMediaAttachment *docu
 {
     [self setTitleText:TGLocalized(@"Settings.Title")];
     
-    [self setRightBarButtonItem:[self editBarButtonItem] animated:false];
-    [self setLeftBarButtonItem:[self qrCodeBarButtonItem] animated:false];
+    [self updateNavigationBarItems];
     
     _savedMessagesItem.title = TGLocalized(@"Settings.SavedMessages");
     _onegramSettingsItem.title = TGLocalized(@"OnegramSettings.Title");
@@ -2625,7 +2794,7 @@ static NSString *TGIOS6SettingsProfileMusicTitle(TGDocumentMediaAttachment *docu
 
 - (void)scrollToTopRequested
 {
-    [self.collectionView setContentOffset:CGPointMake(0.0f, -self.collectionView.contentInset.top) animated:true];
+    [self.collectionView setContentOffset:[self restingContentOffset] animated:true];
 }
 
 #if OG_PLUGINS_AVAILABLE

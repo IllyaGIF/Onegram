@@ -8,6 +8,7 @@
 #import "TGMenuSheetButtonItemView.h"
 #import "TGSecretTimerPickerItemView.h"
 
+#import "TGMediaEditingContext.h"
 #import "TGMessage.h"
 #import "TGStringUtils.h"
 
@@ -113,6 +114,54 @@
     
     [controller setItemViews:itemViews animated:false];
     [controller presentInViewController:(UIViewController *)parentController sourceView:sourceView animated:true];
+    
+    return controller;
+}
+
++ (TGMenuSheetController *)presentMediaSpoilerMenuInParentController:(UIViewController *)parentController context:(id<LegacyComponentsContext>)context dark:(bool)dark items:(NSArray *)items editingContext:(TGMediaEditingContext *)editingContext sourceView:(UIView *)sourceView
+{
+    if (!editingContext.spoilersAllowed || items.count == 0)
+        return nil;
+    
+    bool allCovered = true;
+    for (NSObject<TGMediaEditableItem> *item in items)
+    {
+        if (![editingContext hasSpoilerForItem:item])
+        {
+            allCovered = false;
+            break;
+        }
+    }
+    
+    TGMenuSheetController *controller = [[TGMenuSheetController alloc] initWithContext:context dark:dark];
+    controller.dismissesByOutsideTap = true;
+    controller.hasSwipeGesture = true;
+    controller.narrowInLandscape = true;
+    controller.permittedArrowDirections = (UIPopoverArrowDirectionUp | UIPopoverArrowDirectionDown);
+    __weak UIView *weakSourceView = sourceView;
+    controller.sourceRect = ^CGRect
+    {
+        __strong UIView *strongSourceView = weakSourceView;
+        return strongSourceView.bounds;
+    };
+    
+    __weak TGMenuSheetController *weakController = controller;
+    TGMenuSheetButtonItemView *spoilerItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(allCovered ? @"Attachment.DisableSpoiler" : @"Attachment.EnableSpoiler") type:TGMenuSheetButtonTypeDefault action:^
+    {
+        for (NSObject<TGMediaEditableItem> *item in items)
+            [editingContext setHasSpoiler:!allCovered forItem:item];
+        
+        __strong TGMenuSheetController *strongController = weakController;
+        [strongController dismissAnimated:true];
+    }];
+    TGMenuSheetButtonItemView *cancelItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Common.Cancel") type:TGMenuSheetButtonTypeCancel action:^
+    {
+        __strong TGMenuSheetController *strongController = weakController;
+        [strongController dismissAnimated:true];
+    }];
+    
+    [controller setItemViews:@[ spoilerItem, cancelItem ] animated:false];
+    [controller presentInViewController:parentController sourceView:sourceView animated:true];
     
     return controller;
 }

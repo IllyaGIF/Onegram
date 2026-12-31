@@ -1208,6 +1208,7 @@ static CGPoint TGCameraControllerClampPointToScreenSize(__unused id self, __unus
         editingContext = [[TGMediaEditingContext alloc] init];
         if (self.forcedCaption != nil)
             [editingContext setForcedCaption:self.forcedCaption entities:self.forcedEntities];
+        editingContext.spoilersAllowed = self.allowsMediaSpoilers;
         _editingContext = editingContext;
         _interfaceView.editingContext = editingContext;
     }
@@ -2392,6 +2393,7 @@ static CGPoint TGCameraControllerClampPointToScreenSize(__unused id self, __unus
             NSArray *entities = [editingContext entitiesForItem:asset];
             id<TGMediaEditAdjustments> adjustments = [editingContext adjustmentsForItem:asset];
             NSNumber *timer = [editingContext timerForItem:asset];
+            bool hasSpoiler = [editingContext hasSpoilerForItem:asset];
 
             SSignal *inlineSignal = [[asset screenImageSignal:0.0] map:^id(UIImage *originalImage)
             {
@@ -2399,6 +2401,8 @@ static CGPoint TGCameraControllerClampPointToScreenSize(__unused id self, __unus
                 dict[@"type"] = @"editedPhoto";
                 dict[@"image"] = originalImage;
                                          
+                if (hasSpoiler)
+                    dict[@"spoiler"] = @true;
                 if (timer != nil)
                     dict[@"timer"] = timer;
                 else if (groupedId != nil && !hasAnyTimers)
@@ -2445,6 +2449,8 @@ static CGPoint TGCameraControllerClampPointToScreenSize(__unused id self, __unus
                 if (adjustments.paintingData.stickers.count > 0)
                     dict[@"stickers"] = adjustments.paintingData.stickers;
                 
+                if (hasSpoiler)
+                    dict[@"spoiler"] = @true;
                 if (timer != nil)
                     dict[@"timer"] = timer;
                 else if (groupedId != nil && !hasAnyTimers)
@@ -2467,6 +2473,7 @@ static CGPoint TGCameraControllerClampPointToScreenSize(__unused id self, __unus
             NSString *caption = [editingContext captionForItem:asset];
             NSArray *entities = [editingContext entitiesForItem:asset];
             NSNumber *timer = [editingContext timerForItem:asset];
+            bool hasSpoiler = [editingContext hasSpoilerForItem:asset];
             
             UIImage *(^cropVideoThumbnail)(UIImage *, CGSize, CGSize, bool) = ^UIImage *(UIImage *image, CGSize targetSize, CGSize sourceSize, bool resize)
             {
@@ -2508,6 +2515,8 @@ static CGPoint TGCameraControllerClampPointToScreenSize(__unused id self, __unus
                 
                 if (adjustments.paintingData.stickers.count > 0)
                     dict[@"stickers"] = adjustments.paintingData.stickers;
+                if (hasSpoiler)
+                    dict[@"spoiler"] = @true;
                 if (timer != nil)
                     dict[@"timer"] = timer;
                 else if (groupedId != nil && !hasAnyTimers)

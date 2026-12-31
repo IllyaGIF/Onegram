@@ -16,6 +16,7 @@
 @property (nonatomic) bool alignToRight;
 
 @property (nonatomic) bool requiresFullSeparator;
+@property (nonatomic, strong) id userInfo;
 
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action;
 

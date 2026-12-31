@@ -412,6 +412,7 @@
 
 - (PSUICollectionViewCell *)collectionView:(PSUICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     TGAnimatedMediaContextResultCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"TGAnimatedMediaContextResultCell" forIndexPath:indexPath];
+    cell.peerId = _peerId;
     if (!_doNotBindContent) {
         [cell setResult:_results.results[indexPath.row]];
     }

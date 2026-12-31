@@ -1,5 +1,6 @@
 #include "css/tokenizer.h"
 
+#include "base/decimal.h"
 #include "base/utf8.h"
 
 #include <stdlib.h>
@@ -273,8 +274,11 @@ double Tokenizer::consumeNumber(u8& flags)
             ++m_position;
         flags &= static_cast<u8>(~kTokenInteger);
     }
-    char buffer[64];
     usize length = m_position - start;
+    double value;
+    if (parseDecimal(reinterpret_cast<const char*>(m_data + start), length, value))
+        return value;
+    char buffer[64];
     if (length >= sizeof(buffer)) {
         Vector<char, Pool::Style> copy;
         copy.append(reinterpret_cast<const char*>(m_data + start), length);

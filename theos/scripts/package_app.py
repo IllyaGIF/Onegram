@@ -8,6 +8,7 @@ import shlex
 import shutil
 import struct
 import subprocess
+import uuid
 from pathlib import Path
 from toolchain_flags import current_target, sdk_metadata
 from generate import OUT, expand, VARIABLE
@@ -20,6 +21,7 @@ from app_signing import sign_app, sign_code_bundle, sign_extension, verify_app, 
 from ipa_archive import write_ipa
 from launch_screen import LAUNCH_SCREEN_NAME, launch_screen_nib
 from app_icons import APP_ICONS_SOURCE, stage_app_icons
+from resource_pack import pack_resources
 
 ARMV7_AND_ARM64_RESOURCES = {
     'Licenses/LICENSE.tor': 'products/LICENSE.tor',
@@ -30,6 +32,30 @@ ARMV7_AND_ARM64_RESOURCES = {
 }
 
 EXTENSION_ENTITLEMENTS = ROOT/'theos/Extensions.entitlements'
+
+def executable_uuid(path):
+    data=Path(path).read_bytes()
+    magic=struct.unpack_from('<I',data)[0]
+    if magic not in (0xfeedface,0xfeedfacf):raise ValueError('Expected a thin Mach-O file: '+str(path))
+    offset=32 if magic==0xfeedfacf else 28
+    for _ in range(struct.unpack_from('<I',data,16)[0]):
+        command,size=struct.unpack_from('<II',data,offset)
+        if command==0x1b:return str(uuid.UUID(bytes=data[offset+8:offset+24]))
+        offset+=size
+    raise ValueError('Missing executable UUID: '+str(path))
+
+def archive_symbols(source_app,arch):
+    symbols=source_app.parent/arch/'Telegram.app/Telegram.dSYM'
+    identifier=executable_uuid(source_app/'Telegram')
+    archive=ROOT/'theos/build/symbols'/(identifier+'.dSYM.zip')
+    if archive.is_file():return
+    if executable_uuid(symbols/'Contents/Resources/DWARF/Telegram')!=identifier:
+        raise SystemExit('Debug symbols do not match the linked executable: '+str(symbols))
+    archive.parent.mkdir(parents=True,exist_ok=True)
+    partial=archive.with_suffix('.partial')
+    write_ipa(partial,symbols,symbols.parent)
+    partial.replace(archive)
+    print('Debug symbols archived: '+str(archive))
 
 def localization_table(strings):
     entries=sorted((key.encode('utf-8'),value.encode('utf-8')) for key,value in strings.items())
@@ -71,6 +97,7 @@ def main():
     entitlement=settings.get('CODE_SIGN_ENTITLEMENTS','') or 'theos/Telegram.entitlements'
     package_outputs=[app] + ([OUT/'signing.entitlements'] if entitlement else [])
     def finish_package():
+        archive_symbols(source_app,arch)
         verify_app(app, OUT/'signing.entitlements' if entitlement else None)
         if args.stage_only:
             print('Staged '+str(app))
@@ -90,7 +117,7 @@ def main():
                 Path(__file__),ROOT/'theos/scripts/generate.py',ROOT/'theos/scripts/xcode_graph.py',
                 ROOT/'theos/scripts/build_identity.py',ROOT/'theos/scripts/build_paths.py',ROOT/'theos/scripts/artifact_cache.py',
                 ROOT/'theos/scripts/app_signing.py',ROOT/'theos/scripts/launch_screen.py',
-                ROOT/'theos/scripts/app_icons.py',APP_ICONS_SOURCE,
+                ROOT/'theos/scripts/app_icons.py',APP_ICONS_SOURCE,ROOT/'theos/scripts/resource_pack.py',
                 Path(shutil.which(shlex.split(args.ldid)[0]) or shlex.split(args.ldid)[0])]
         if platform.sdk=='6.1':inputs.append(ROOT/'tools/patch_ios7_sdk_version.py')
         inputs += [actual_path(ROOT/entry['path']) for entry in target['resources'] if entry['path'] is not None]
@@ -175,6 +202,7 @@ def main():
     plist=resolve(plist)
     plist.update(partial)
     stage_app_icons(app,plist)
+    pack_resources(app)
     (app/(LAUNCH_SCREEN_NAME+'.nib')).write_bytes(launch_screen_nib())
     plist['UILaunchStoryboardName']=LAUNCH_SCREEN_NAME
     plist['MinimumOSVersion']=platform.deployment

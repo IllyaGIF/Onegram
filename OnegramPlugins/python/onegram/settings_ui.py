@@ -2,6 +2,7 @@ import itertools
 import sys
 import threading
 import weakref
+from urllib.parse import quote
 
 from onegram import lifecycle, plugins, scope
 
@@ -10,6 +11,7 @@ _pages = {}
 _page_counter = itertools.count(1)
 _factories = {}
 _factory_counter = itertools.count(1)
+_LINK_HOSTS = {'onegram': 'onegramSettings', 'exteragram': 'exteraSettings'}
 
 
 class FactoryHandle(object):
@@ -67,6 +69,7 @@ class _Page(object):
         self.builder = builder
         self.parent = parent
         self.rows = []
+        self.linkable = False
 
     def record(self):
         record = plugins.manager().record(self.plugin_id)
@@ -229,6 +232,7 @@ def open_page(plugin_id):
     with _lock:
         identifier = next(_page_counter)
         page = _Page(identifier, plugin_id, record.metadata.get('name') or plugin_id, record.instance.create_settings, None)
+        page.linkable = True
         _pages[identifier] = page
     try:
         return _build(page)
@@ -261,6 +265,26 @@ def rebuild(page_identifier):
 
 def is_root_page(page_identifier):
     return _page(page_identifier).parent is None
+
+
+def link(page_identifier, description):
+    with _lock:
+        page = _pages.get(page_identifier)
+    alias = description.get('link_alias')
+    if not alias or page is None or not page.linkable:
+        return None
+    return 'https://t.me/%s?p=%s&s=%s' % (_LINK_HOSTS.get(page.platform, 'exteraSettings'),
+                                          quote(page.plugin_id, safe=''), quote(str(alias), safe=''))
+
+
+def linked_row(rows, link_alias):
+    wanted = str(link_alias or '').lower()
+    if not wanted:
+        return None
+    for description in rows:
+        if str(description.get('link_alias') or '').lower() == wanted:
+            return description['id']
+    return None
 
 
 def close_page(page_identifier):

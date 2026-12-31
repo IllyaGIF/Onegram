@@ -46,6 +46,8 @@ void* tryAllocateSizedZeroed(Pool pool, usize count, usize size);
 void* tryReallocateSized(Pool pool, void* pointer, usize newSize);
 void deallocateSized(Pool pool, void* pointer);
 usize allocationSize(const void* pointer);
+void* createForeignObject(usize size);
+void destroyForeignObject(void* object);
 bool reserveExternal(Pool pool, usize size);
 void releaseExternal(Pool pool, usize size);
 
@@ -58,6 +60,10 @@ void resetPeaks();
 
 void setPressureHandler(PressureHandler handler, void* context);
 
+using GrowthHandler = void (*)(void* context);
+void setGrowthHandler(GrowthHandler handler, void* context);
+void noteGrowth(usize bytes);
+
 class ThreadCache {
 public:
     static constexpr u32 kClassCount = 39;
@@ -68,12 +74,20 @@ public:
     ThreadCache(const ThreadCache&) = delete;
     ThreadCache& operator=(const ThreadCache&) = delete;
 
+    void bindToThread();
     static ThreadCache* current();
-    void* take(usize blockSize);
-    bool keep(void* pointer, usize blockSize);
+    static void* allocateBlock(ThreadCache* cache, usize blockSize);
+    static void releaseBlock(ThreadCache* cache, void* pointer, usize blockSize);
+    static void* resizeBlock(ThreadCache* cache, void* pointer, usize oldBlock, usize newBlock);
+    static void record(ThreadCache* cache, Pool pool, usize bytes, u32 allocations);
+    void settle(Pool pool);
+    void settleAll();
     void trim();
 
 private:
+    void* take(usize blockSize);
+    bool keep(void* pointer, usize blockSize);
+
     struct Block {
         Block* next;
     };
@@ -83,7 +97,13 @@ private:
         usize bytes { 0 };
     };
 
+    struct Entry {
+        usize bytes { 0 };
+        u32 allocations { 0 };
+    };
+
     Class m_classes[kClassCount];
+    Entry m_ledger[kPoolCount];
     usize m_bytes { 0 };
 };
 

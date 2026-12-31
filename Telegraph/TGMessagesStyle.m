@@ -1,12 +1,17 @@
 #import "TGMessagesStyle.h"
+#import "TGOnegramSettings.h"
 
 #import <objc/message.h>
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
+#import "TGAppDelegate.h"
+#import "TGRootController.h"
 #import "TGReusableLabel.h"
 #import "TGPresentation.h"
 #import "TGGlossyMessagesStyle.h"
 #import "TGMessagesPresentationPallete.h"
+
+static const CGFloat TGMessagesStylePadMasterWidth = 320.0f;
 
 @implementation TGMessagesStyle
 
@@ -270,7 +275,20 @@
 
 + (bool)displaysMessageShareButton
 {
-    return ![TGPresentation messagesStyle];
+    return ![TGPresentation messagesStyle] && ![TGOnegramSettings boolForKey:TGOnegramSettingMessagesHideShareButton];
+}
+
++ (CGFloat)padContentWidth
+{
+    static CGFloat windowWidth = CGFLOAT_MAX;
+    if ([NSThread isMainThread])
+    {
+        UIWindow *window = [[LegacyComponentsGlobals provider] applicationWindows].firstObject;
+        if (window.bounds.size.width > FLT_EPSILON)
+            windowWidth = window.bounds.size.width;
+    }
+    bool splitLayout = TGAppDelegateInstance.rootController.currentSizeClass == UIUserInterfaceSizeClassRegular;
+    return splitLayout ? windowWidth - TGMessagesStylePadMasterWidth : windowWidth;
 }
 
 + (CGFloat)mediaWidth
@@ -280,7 +298,7 @@
     CGSize screenSize = [UIScreen mainScreen].bounds.size;
     CGFloat containerWidth = MIN(screenSize.width, screenSize.height);
     if (TGIsPad())
-        containerWidth -= 320.0f;
+        containerWidth = MIN(containerWidth - TGMessagesStylePadMasterWidth, [self padContentWidth]);
     return [self maximumBubbleWidthForContainerWidth:containerWidth] - 26.0f;
 }
 

@@ -17,6 +17,7 @@
 #import "TGModernLetteredAvatarViewModel.h"
 
 #import "TGModernImageViewModel.h"
+#import "TGTextMessageBackgroundViewModel.h"
 #import "TGMessageImageViewModel.h"
 
 #import "TGTelegraphConversationMessageAssetsSource.h"
@@ -186,6 +187,32 @@ CGFloat TGMessageFontPointSize(CGFloat points)
 CGFloat TGMessageFontMetric(CGFloat points)
 {
     return TGRetinaFloor(points * TGMessageFontScale());
+}
+
+TGMaterialMessageStatusLayout TGMaterialMessageStatusLayoutMake(CGRect bubbleFrame, bool outgoing, bool reservesChecks, CGSize dateSize, CGFloat dateCapHeight, CGFloat bottomOffset)
+{
+    static const CGFloat bodyInset = 1.0f;
+    static const CGFloat tailInset = 6.0f;
+    static const CGFloat baselineInset = 6.5f;
+    static const CGFloat checksWidth = 15.5f;
+    static const CGFloat checksSpacing = 4.0f;
+    static const CGFloat checksBaseline = 9.0f;
+    static const CGFloat secondCheckOffset = 4.0f;
+    static const CGFloat progressSide = 15.0f;
+    static const CGFloat progressSpacing = 3.0f;
+
+    CGFloat trailingInset = outgoing ? 9.0f : ([TGTextMessageBackgroundViewModel usesTallCornersForHeight:bubbleFrame.size.height] ? 12.5f : 10.0f);
+    CGFloat maxX = CGRectGetMaxX(bubbleFrame) - (outgoing ? tailInset : bodyInset) - trailingInset;
+    CGFloat baseline = TGRetinaFloor(CGRectGetMaxY(bubbleFrame) - bodyInset - baselineInset - bottomOffset);
+    CGFloat checksX = TGRetinaFloor(maxX - checksWidth);
+    CGFloat dateMaxX = outgoing && reservesChecks ? checksX - checksSpacing : maxX;
+
+    TGMaterialMessageStatusLayout layout;
+    layout.dateOrigin = CGPointMake(TGRetinaFloor(dateMaxX - dateSize.width), baseline - dateSize.height);
+    layout.firstCheckOrigin = CGPointMake(checksX, baseline - checksBaseline);
+    layout.secondCheckOrigin = CGPointMake(checksX + secondCheckOffset, baseline - checksBaseline);
+    layout.progressOrigin = CGPointMake(outgoing ? checksX : layout.dateOrigin.x - progressSpacing - progressSide, TGRetinaFloor(baseline - (dateCapHeight + progressSide) / 2.0f));
+    return layout;
 }
 
 const TGMessageViewModelLayoutConstants *TGGetMessageViewModelLayoutConstants()
@@ -1441,7 +1468,8 @@ static void TGMessageViewModelPrepareImageOverlays(TGModernViewModel *model)
             
             if (_replyIconModel.alpha < FLT_EPSILON)
             {
-                [_feedbackGenerator impactOccurred];
+                if (TGOnegramHapticsEnabled())
+                    [_feedbackGenerator impactOccurred];
                 
                 void (^animationBlock)(void) = ^
                 {

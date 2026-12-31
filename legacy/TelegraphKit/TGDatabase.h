@@ -207,6 +207,7 @@ typedef void (^TGDatabaseCleanupEverythingBlock)();
 
 - (int)unreadChatsCount;
 - (int)unreadChannelsCount;
+- (int)unreadCountIncludingMutedChats:(bool)includingMutedChats includingChannels:(bool)includingChannels countingMessages:(bool)countingMessages;
 - (SSignal *)unreadDialogsCountSignal;
 - (int)unreadMarksCount;
 
@@ -259,6 +260,7 @@ typedef void (^TGDatabaseCleanupEverythingBlock)();
 - (void)loadConversationsBeforeDate:(int)date limit:(int)limit excludingPeerIds:(NSArray *)excludingPeerIds folderId:(int32_t)folderId completion:(void (^)(NSArray *result, bool loadedAllRegular))completion;
 - (void)loadConversationListFromDate:(int)date limit:(int)limit excludeConversationIds:(NSArray *)excludeConversationIds folderId:(int32_t)folderId background:(bool)background completion:(void (^)(NSArray *result, bool loadedAllRegular))completion;
 - (int)loadConversationListRemoteOffsetDate;
+- (void)loadUnreadBroadcastChannels:(void (^)(NSArray *channels))completion;
 - (NSInteger)secretUnreadCount;
 - (TGConversation *)loadConversationWithId:(int64_t)conversationId;
 - (TGConversation *)loadConversationWithIdCached:(int64_t)conversationId;
@@ -522,7 +524,7 @@ typedef void (^TGDatabaseCleanupEverythingBlock)();
 - (void)updateChannelAbout:(int64_t)peerId about:(NSString *)about;
 - (void)updateChannelUsername:(int64_t)peerId username:(NSString *)username;
 - (void)updateChannelReadState:(int64_t)peerId maxReadId:(int32_t)maxReadId unreadImportantCount:(int32_t)unreadImportantCount unreadUnimportantCount:(int32_t)unreadUnimportantCount unreadMentionsCount:(int32_t)unreadMentionsCount topMessageId:(int32_t)topMessageId;
-- (void)updateChannelRead:(int64_t)peerId maxReadId:(int32_t)maxReadId maxReadOutgoingId:(int32_t)maxReadOutgoingId;
+- (void)updateChannelRead:(int64_t)peerId incomingReadState:(TGIncomingReadState *)incomingReadState;
 - (void)channelMessages:(int64_t)peerId maxTransparentSortKey:(TGMessageTransparentSortKey)maxSortKey count:(NSUInteger)count important:(bool)important mode:(TGChannelHistoryRequestMode)mode completion:(void (^)(NSArray *messages, bool hasLater))completion;
 - (void)channelMessageExists:(int64_t)peerId messageId:(int32_t)messageId completion:(void (^)(bool exists, TGMessageSortKey key))completion;
 - (void)closestChannelMessageKey:(int64_t)peerId messageId:(int32_t)messageId completion:(void (^)(bool exists, TGMessageSortKey key))completion;
@@ -621,6 +623,7 @@ typedef void (^TGDatabaseCleanupEverythingBlock)();
 - (void)resetPeerRating:(int64_t)peerId category:(TGPeerRatingCategory)category;
 
 - (void)transactionAddMessages:(NSArray *)addMessages updateConversationDatas:(NSDictionary *)updateConversationDatas notifyAdded:(bool)notifyAdded;
+- (NSArray *)remoteMessageIdsForPeerId:(int64_t)peerId sinceDate:(int32_t)minDate beforeDate:(int32_t)maxDate;
 - (void)transactionRemoveMessages:(NSDictionary *)removeMessages updateConversationDatas:(NSDictionary *)updateConversationDatas;
 - (void)removeLegacyContactRegisteredMessages;
 - (void)transactionUpdateMessages:(NSArray *)updateMessages updateConversationDatas:(NSDictionary *)updateConversationDatas;
@@ -647,7 +650,7 @@ typedef void (^TGDatabaseCleanupEverythingBlock)();
                      keepDates:(bool)keepDates
 removeMessagesInteractiveForEveryone:(bool)removeMessagesInteractiveForEveryone
        updateConversationDatas:(NSDictionary *)updateConversationDatas
-       applyMaxIncomingReadIds:(NSDictionary *)applyMaxIncomingReadIds
+       applyIncomingReadStates:(NSDictionary *)applyIncomingReadStates
        applyMaxOutgoingReadIds:(NSDictionary *)applyMaxOutgoingReadIds
      applyMaxOutgoingReadDates:(NSDictionary *)applyMaxOutgoingReadDates
               applyUnreadMarks:(NSDictionary *)applyUnreadMarks

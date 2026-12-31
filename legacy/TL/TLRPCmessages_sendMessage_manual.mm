@@ -3,6 +3,7 @@
 #import "TL/TLMetaScheme.h"
 #import "TL/TLBool.h"
 #import "TLMetaClassStore.h"
+#import "../../Telegraph/TGTLDynamic.h"
 
 #define OG_COMPAT_MANUAL_RPC(signatureValue, responseClassName, layerValue) \
 - (int32_t)TLconstructorSignature { return (int32_t)signatureValue; } \
@@ -155,7 +156,7 @@ OG_COMPAT_MANUAL_RPC(0x13704a7c, TLUpdates, 225)
 
 - (bool)usesModernLayout
 {
-    return TGMessageSendUsesReplyTo(_forumTopicId, _monoforumPeer) || _sendAs != nil || _replyToStoryPeer != nil || _allowPaidStars > 0 || _effectId != 0 || _scheduleDate != 0 || [self hasReplyFragment];
+    return TGMessageSendUsesReplyTo(_forumTopicId, _monoforumPeer) || _sendAs != nil || _replyToStoryPeer != nil || _allowPaidStars > 0 || _effectId != 0 || _scheduleDate != 0 || _serializedRichMessage != nil || [self hasReplyFragment];
 }
 
 - (bool)hasReplyFragment
@@ -165,7 +166,7 @@ OG_COMPAT_MANUAL_RPC(0x13704a7c, TLUpdates, 225)
 
 - (int32_t)TLconstructorSignature
 {
-    if (_allowPaidStars > 0 || _effectId != 0 || _scheduleDate != 0)
+    if (_allowPaidStars > 0 || _effectId != 0 || _scheduleDate != 0 || _serializedRichMessage != nil)
         return (int32_t)0xfef48f62;
     return [self usesModernLayout] ? (int32_t)0x545cd15a : (int32_t)0xFA88427A;
 }
@@ -199,6 +200,8 @@ OG_COMPAT_MANUAL_RPC(0x13704a7c, TLUpdates, 225)
         flags |= (1 << 18);
     if (_scheduleDate != 0)
         flags |= (1 << 10);
+    if (_serializedRichMessage != nil)
+        flags |= (1 << 23);
     [os writeInt32:flags];
     
     TLMetaClassStore::serializeObject(os, _peer, true);
@@ -229,6 +232,8 @@ OG_COMPAT_MANUAL_RPC(0x13704a7c, TLUpdates, 225)
         [os writeInt64:_effectId];
     if (_allowPaidStars > 0)
         [os writeInt64:_allowPaidStars];
+    if (_serializedRichMessage != nil)
+        [os writeData:_serializedRichMessage];
 }
 
 - (id<TLObject>)TLdeserialize:(NSInputStream *)__unused is signature:(int32_t)__unused signature environment:(id<TLSerializationEnvironment>)__unused environment context:(TLSerializationContext *)__unused context error:(__autoreleasing NSError **)__unused error
@@ -495,6 +500,37 @@ OG_COMPAT_MANUAL_RPC_NO_RESPONSE_BODY
 - (void)TLserialize:(NSOutputStream *)os
 {
     TLRPCWriteInputMediaPoll(os, _poll, _correct_answers, _attached_media, _solution, _solution_entities, _solution_media);
+}
+
+OG_COMPAT_MANUAL_RPC_NO_RESPONSE_BODY
+
+@end
+
+@implementation TLInputMedia$inputMediaDynamic_manual
+
++ (instancetype)inputMediaWithObject:(TGTLDynamicObject *)object
+{
+    TLInputMedia$inputMediaDynamic_manual *media = [[self alloc] init];
+    media.object = object;
+    return media;
+}
+
+- (int32_t)TLconstructorSignature
+{
+    NSData *data = [_object serializedData];
+    int32_t signature = 0;
+    if (data.length >= 4)
+        [data getBytes:&signature length:4];
+    return signature;
+}
+
+- (int32_t)TLconstructorName { return -1; }
+
+- (void)TLserialize:(NSOutputStream *)os
+{
+    NSData *data = [_object serializedData];
+    if (data.length > 4)
+        [os writeData:[data subdataWithRange:NSMakeRange(4, data.length - 4)]];
 }
 
 OG_COMPAT_MANUAL_RPC_NO_RESPONSE_BODY

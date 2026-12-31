@@ -34,7 +34,7 @@
     UIImageView *_avatarOverlay;
     UIImageView *_telegramAvatarFrameView;
     UIImageView *_telegramFieldBackgroundView;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     
     UIImageView *_verifiedIcon;
     
@@ -316,7 +316,7 @@
         
         if (_activityIndicator == nil)
         {
-            _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+            _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
             _activityIndicator.userInteractionEnabled = false;
             CGRect activityFrame = _activityIndicator.frame;
             activityFrame.origin = CGPointMake(_avatarView.frame.origin.x + CGFloor((_avatarView.frame.size.width - activityFrame.size.width) / 2.0f), _avatarView.frame.origin.y + CGFloor((_avatarView.frame.size.height - activityFrame.size.height) / 2.0f));

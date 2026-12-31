@@ -141,6 +141,16 @@
             strongSelf->_donePressed(strongSelf->_currentItem);
         };
         
+        void(^toolbarDoneLongPressed)(id) = ^(id sender)
+        {
+            __strong TGMediaPickerGalleryInterfaceView *strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf.sendOptionsRequested == nil)
+                return;
+            
+            [strongSelf.window endEditing:true];
+            strongSelf.sendOptionsRequested(sender);
+        };
+        
         _muteButton = [[TGModernButton alloc] initWithFrame:CGRectMake(0, 0, 39.0f, 39.0f)];
         _muteButton.hidden = true;
         _muteButton.adjustsImageWhenHighlighted = false;
@@ -340,11 +350,13 @@
         _portraitToolbarView = [[TGPhotoToolbarView alloc] initWithBackButton:TGPhotoEditorBackButtonBack doneButton:TGPhotoEditorDoneButtonSend solidBackground:false];
         _portraitToolbarView.cancelPressed = toolbarCancelPressed;
         _portraitToolbarView.donePressed = toolbarDonePressed;
+        _portraitToolbarView.doneLongPressed = toolbarDoneLongPressed;
         [_wrapperView addSubview:_portraitToolbarView];
         
         _landscapeToolbarView = [[TGPhotoToolbarView alloc] initWithBackButton:TGPhotoEditorBackButtonBack doneButton:TGPhotoEditorDoneButtonSend solidBackground:false];
         _landscapeToolbarView.cancelPressed = toolbarCancelPressed;
         _landscapeToolbarView.donePressed = toolbarDonePressed;
+        _landscapeToolbarView.doneLongPressed = toolbarDoneLongPressed;
         [_wrapperView addSubview:_landscapeToolbarView];
     }
     return self;

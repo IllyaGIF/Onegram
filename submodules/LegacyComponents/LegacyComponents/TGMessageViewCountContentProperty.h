@@ -4,8 +4,10 @@
 @interface TGMessageViewCountContentProperty : NSObject <PSCoding>
 
 @property (nonatomic, readonly) int32_t viewCount;
+@property (nonatomic, readonly) int32_t forwardCount;
 
 - (instancetype)initWithViewCount:(int32_t)viewCount;
+- (instancetype)initWithViewCount:(int32_t)viewCount forwardCount:(int32_t)forwardCount;
 
 @end
 
@@ -60,6 +62,12 @@ extern NSString *const TGMessageFactCheckContentPropertyKey;
 @property (nonatomic, strong, readonly) NSString *text;
 
 - (instancetype)initWithCountry:(NSString *)country text:(NSString *)text;
+
+@end
+
+extern NSString *const TGMessageMediaSpoilerContentPropertyKey;
+
+@interface TGMessageMediaSpoilerContentProperty : NSObject <PSCoding>
 
 @end
 

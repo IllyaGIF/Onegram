@@ -18,6 +18,8 @@ dialog { position: absolute; inset-inline-start: 0; inset-inline-end: 0; width: 
 dialog:modal { position: fixed; overflow: auto; inset-block: 0; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
 dialog::backdrop { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(0, 0, 0, 0.1); }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog:popover-open { display: block; }
+:popover-open::backdrop { position: fixed; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none !important; background-color: transparent; }
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas; }
 slot { display: contents; }
 blockquote, figure, listing, p, plaintext, pre, xmp { margin-block: 1em; }
@@ -33,7 +35,7 @@ big { font-size: larger; }
 small { font-size: smaller; }
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
-sub, sup { line-height: normal; font-size: smaller; }
+sub, sup { font-size: smaller; }
 ruby { display: ruby; }
 rt { display: ruby-text; }
 :link { color: LinkText; }
@@ -64,7 +66,7 @@ h4 { margin-block: 1.33em; font-size: 1em; }
 h5 { margin-block: 1.67em; font-size: 0.83em; }
 h6 { margin-block: 2.33em; font-size: 0.67em; }
 h1, h2, h3, h4, h5, h6 { font-weight: bold; }
-li { display: list-item; text-align: match-parent; }
+li { display: list-item; }
 dir, dl, menu, ol, ul { margin-block: 1em; }
 :is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 0; }
 dd { margin-inline-start: 40px; }
@@ -104,7 +106,7 @@ optgroup { font-weight: bolder; }
 option { display: block; padding-inline: 2px 1px; min-block-size: 1.2em; white-space: nowrap; }
 input, select, button, textarea { letter-spacing: initial; word-spacing: initial; line-height: initial; text-transform: initial; text-indent: initial; text-shadow: initial; appearance: auto; }
 input, textarea, select, button { margin: 0; font: 13.333px system-ui; color: FieldText; }
-input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) { overflow: clip !important; overflow-clip-margin: 0 !important; }
+input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) { overflow: clip !important; }
 input, select, textarea { text-align: initial; }
 input:is([type=reset i], [type=button i], [type=submit i]), button { text-align: center; }
 input, button { display: inline-block; }
@@ -112,21 +114,29 @@ input[type=hidden i], input[type=file i], input[type=image i] { appearance: none
 input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i], [type=submit i], [type=color i], [type=search i]), select, button { box-sizing: border-box; }
 input { padding: 1px 2px; border: 2px inset ButtonBorder; background-color: Field; cursor: text; }
 input:is([type=checkbox i], [type=radio i]) { margin: 3px 3px 3px 4px; padding: initial; border: initial; background-color: initial; cursor: default; box-sizing: border-box; width: 13px; height: 13px; }
+input[type=radio i] { margin: 3px 3px 0 5px; }
 input:is([type=reset i], [type=button i], [type=submit i]), button { padding: 1px 6px; border: 2px outset ButtonBorder; background-color: ButtonFace; color: ButtonText; cursor: default; }
-input[type=range i] { appearance: auto; margin: 2px; padding: initial; border: initial; cursor: default; color: #101010; }
-input[type=color i] { width: 50px; height: 27px; padding: 1px 2px; background-color: ButtonFace; cursor: default; }
-input[type=file i] { border: initial; padding: initial; background-color: initial; cursor: default; }
+input[type=range i] { appearance: auto; background-color: initial; width: 129px; margin: 2px; padding: initial; border: initial; cursor: default; color: #101010; }
+input[type=color i] { width: 50px; height: 27px; border: 1px solid ButtonBorder; padding: 1px 2px; background-color: ButtonFace; cursor: default; }
+input:is([type=file i], [type=image i]) { border: initial; padding: initial; background-color: initial; cursor: default; }
+input[type=file i] { color: inherit; text-align: start; white-space: pre; text-overflow: ellipsis; }
 textarea { display: inline-block; white-space: pre-wrap; overflow-wrap: break-word; resize: auto; cursor: text; padding: 2px; border: 1px solid ButtonBorder; background-color: Field; font-family: monospace; overflow: auto; }
+textarea:disabled { color: #888; }
 select { display: inline-block; box-sizing: border-box; border: 1px solid ButtonBorder; border-radius: 0; background-color: Field; cursor: default; white-space: pre; }
 select:is([multiple], [size]) { overflow-x: hidden; overflow-y: scroll; }
 meter, progress { display: inline-block; appearance: auto; box-sizing: border-box; vertical-align: -0.2em; inline-size: 10em; block-size: 1em; }
-img { overflow-clip-margin: content-box; }
-::placeholder { color: darkGray; }
+meter { inline-size: 5em; }
+::placeholder { color: #757575; }
 ::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: pre; text-transform: none; }
 ::selection { background-color: Highlight; color: HighlightText; }
 ::backdrop { position: fixed; inset: 0; }
-::file-selector-button { padding: 1px 6px; border: 2px outset ButtonBorder; background-color: ButtonFace; color: ButtonText; margin-inline-end: 4px; }
-:fullscreen { object-fit: contain; position: fixed !important; inset: 0 !important; margin: 0 !important; box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important; }
+::cue { background-color: rgba(0, 0, 0, .8); line-height: normal; }
+::file-selector-button { display: inline-block; box-sizing: border-box; text-align: center; padding: 1px 6px; border: 2px outset ButtonBorder; background-color: ButtonFace; color: ButtonText; margin-inline-end: 4px; }
+:disabled::file-selector-button { color: GrayText; }
+*|*:not(:root):fullscreen { object-fit: contain; position: fixed !important; inset: 0 !important; margin: 0 !important; box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important; }
+:root:-webkit-full-screen-ancestor { overflow: hidden !important; }
+iframe:fullscreen { border: none !important; padding: 0 !important; }
+*|*:not(:root):fullscreen::backdrop { background: black; }
 )CSS";
 
 constexpr char kQuirksStyleSheet[] = R"CSS(

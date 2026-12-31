@@ -8,10 +8,12 @@
 @class TGContactMediaAttachment;
 
 @class TGMessage;
+@class TGForwardOptions;
 @class TLInputMedia;
 
 @interface TGSendMessageSignals : NSObject
 
++ (NSArray *)messagePartRangesForText:(NSString *)text;
 + (SSignal *)sendTextMessageWithPeerId:(int64_t)peerId text:(NSString *)text replyToMid:(int32_t)replyToMid;
 + (SSignal *)sendTextMessageWithPeerId:(int64_t)peerId text:(NSString *)text entities:(NSArray *)entities replyToMid:(int32_t)replyToMid;
 + (SSignal *)sendStoryReplyWithPeerId:(int64_t)peerId storyId:(int32_t)storyId text:(NSString *)text entities:(NSArray *)entities;
@@ -22,6 +24,7 @@
 + (SSignal *)forwardMessageWithMid:(int32_t)mid peerId:(int64_t)peerId;
 
 + (SSignal *)forwardMessagesWithMessageIds:(NSArray *)messageIds toPeerIds:(NSArray *)peerIds fromPeerId:(int64_t)fromPeerId fromPeerAccessHash:(int64_t)fromPeerAccessHash grouped:(bool)grouped;
++ (SSignal *)forwardMessagesWithMessageIds:(NSArray *)messageIds toPeerIds:(NSArray *)peerIds fromPeerId:(int64_t)fromPeerId fromPeerAccessHash:(int64_t)fromPeerAccessHash grouped:(bool)grouped options:(TGForwardOptions *)options;
 + (SSignal *)broadcastMessageWithText:(NSString *)text toPeerIds:(NSArray *)peerIds;
 
 + (SSignal *)sendMediaWithPeerId:(int64_t)peerId replyToMid:(int32_t)replyToMid attachment:(TGMediaAttachment *)attachment uploadSignal:(SSignal *)uploadSignal mediaProducer:(TLInputMedia *(^)(NSDictionary *uploadInfo))mediaProducer;

@@ -1,6 +1,7 @@
 #import "TGImageInfo+Telegraph.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
+#import "TGTelegraph.h"
 
 #import "TGSchema.h"
 
@@ -75,6 +76,8 @@ TLInputFileLocation *TGPeerPhotoLocationFromUri(NSString *uri, NSInteger *datace
     TLInputFileLocation$inputPeerPhotoFileLocation *avatar = [[TLInputFileLocation$inputPeerPhotoFileLocation alloc] init];
     avatar.peer_type = [fields[2] intValue];
     avatar.peer_id = [fields[3] longLongValue];
+    if (avatar.peer_type == 1 && avatar.peer_id == TGTelegraphInstance.clientUserId)
+        avatar.peer_type = TLInputPeerPhotoSelfPeerType;
     avatar.access_hash = [fields[4] longLongValue];
     avatar.photo_id = [fields[5] longLongValue];
     avatar.big = [fields[6] intValue] != 0;

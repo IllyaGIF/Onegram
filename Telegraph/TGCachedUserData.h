@@ -23,6 +23,11 @@
 @property (nonatomic, readonly) bool callsPrivate;
 @property (nonatomic, strong, readonly) TGBusinessInfo *businessInfo;
 @property (nonatomic, strong, readonly) TGBotVerification *botVerification;
+@property (nonatomic, readonly) bool copyProtectedBySelf;
+@property (nonatomic, readonly) bool copyProtectedByPeer;
+@property (nonatomic, readonly) int32_t copyProtectionEnableDate;
+@property (nonatomic, strong, readonly) NSString *contactNote;
+@property (nonatomic, readonly) bool hasPersonalPhoto;
 
 - (instancetype)initWithAbout:(NSString *)about groupsInCommonCount:(int32_t)groupsInCommonCount groupsInCommon:(TGCachedUserGroupsInCommon *)groupsInCommon supportsCalls:(bool)supportsCalls callsPrivate:(bool)callsPrivate;
 
@@ -33,5 +38,9 @@
 - (TGCachedUserData *)updateCallsPrivate:(bool)callsPrivate;
 - (TGCachedUserData *)updateBusinessInfo:(TGBusinessInfo *)businessInfo;
 - (TGCachedUserData *)updateBotVerification:(TGBotVerification *)botVerification;
+- (TGCachedUserData *)updateCopyProtectedBySelf:(bool)copyProtectedBySelf byPeer:(bool)copyProtectedByPeer;
+- (TGCachedUserData *)updateCopyProtectionEnableDate:(int32_t)copyProtectionEnableDate;
+- (TGCachedUserData *)updateContactNote:(NSString *)contactNote;
+- (TGCachedUserData *)updateHasPersonalPhoto:(bool)hasPersonalPhoto;
 
 @end

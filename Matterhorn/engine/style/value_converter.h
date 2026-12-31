@@ -1,9 +1,29 @@
 #pragma once
 
 #include "css/color.h"
+#include "css/media_query.h"
 #include "style/style_types.h"
 
 namespace mh::style {
+
+struct StyleFontData;
+
+struct FontUnits {
+    float ex;
+    float ch;
+    float cap;
+    float ic;
+    float normalLineHeight;
+};
+
+class FontUnitSource {
+public:
+    virtual bool fontUnits(const StyleFontData& font, FontUnits& units) = 0;
+    virtual u32 fontUnitGeneration() const = 0;
+
+protected:
+    ~FontUnitSource() = default;
+};
 
 struct ConversionContext {
     Arena& scratch;
@@ -14,6 +34,8 @@ struct ConversionContext {
     float rootLineHeight { 19.2f };
     float viewportWidth { 320 };
     float viewportHeight { 480 };
+    float largeViewportHeight { 480 };
+    float dynamicViewportHeight { 480 };
     float containerWidth { -1 };
     float containerHeight { -1 };
     float containerInline { -1 };
@@ -24,6 +46,21 @@ struct ConversionContext {
     bool dark { false };
     u32 flags { 0 };
     const StringView* baseUrl { nullptr };
+    FontUnitSource* fonts { nullptr };
+    const StyleFontData* font { nullptr };
+    const StyleFontData* rootFont { nullptr };
+    bool normalLineHeight { false };
+    bool rootNormalLineHeight { false };
+    bool usedFontUnits { false };
+    bool usedDynamicHeight { false };
+
+    void setViewport(const css::MediaEnvironment& environment)
+    {
+        viewportWidth = environment.viewportWidth;
+        viewportHeight = environment.viewportHeight;
+        largeViewportHeight = environment.largeViewportHeight;
+        dynamicViewportHeight = environment.dynamicViewportHeight;
+    }
 };
 
 bool resolveLength(const Value& value, ConversionContext& context, double& pixels);

@@ -25,8 +25,10 @@
 - (void)collectionMenuViewLayoutChanged:(TGCollectionMenuView *)collectionMenuView;
 - (void)collectionMenuViewEditingChanged:(TGCollectionMenuView *)collectionMenuView;
 - (void)collectionMenuView:(TGCollectionMenuView *)collectionMenuView revealItemAtIndexPath:(NSIndexPath *)indexPath top:(bool)top;
+- (void)collectionMenuView:(TGCollectionMenuView *)collectionMenuView focusItemAtIndexPath:(NSIndexPath *)indexPath;
 - (PSUICollectionViewCell *)collectionMenuView:(TGCollectionMenuView *)collectionMenuView cellForItemAtIndexPath:(NSIndexPath *)indexPath;
 - (NSArray *)visibleCellsInCollectionMenuView:(TGCollectionMenuView *)collectionMenuView;
+- (NSArray *)indexPathsForVisibleItemsInCollectionMenuView:(TGCollectionMenuView *)collectionMenuView;
 
 @end
 
@@ -47,5 +49,6 @@
 - (void)_selectCell:(id)cell;
 - (void)setupCellForEditing:(PSUICollectionViewCell *)cell;
 - (void)updateVisibleItemsNow;
+- (void)focusItemAtIndexPath:(NSIndexPath *)indexPath;
 
 @end

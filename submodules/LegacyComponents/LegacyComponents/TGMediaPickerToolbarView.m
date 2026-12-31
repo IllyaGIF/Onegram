@@ -60,6 +60,8 @@ const CGFloat TGMediaPickerToolbarHeight = 44.0f;
         _rightButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
         [_rightButton addTarget:self action:@selector(rightButtonPressed) forControlEvents:UIControlEventTouchUpInside];
         _rightButton.enabled = false;
+        UILongPressGestureRecognizer *rightLongPressRecognizer = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(rightButtonLongPressed:)];
+        [_rightButton addGestureRecognizer:rightLongPressRecognizer];
         [self addSubview:_rightButton];
         
         static UIImage *countBadgeBackground = nil;
@@ -110,6 +112,12 @@ const CGFloat TGMediaPickerToolbarHeight = 44.0f;
 {
     if (self.rightPressed != nil)
         self.rightPressed();
+}
+
+- (void)rightButtonLongPressed:(UILongPressGestureRecognizer *)recognizer
+{
+    if (recognizer.state == UIGestureRecognizerStateBegan && _rightButton.enabled && self.rightLongPressed != nil)
+        self.rightLongPressed(_rightButton);
 }
 
 - (void)centerButtonPressed

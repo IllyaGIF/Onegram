@@ -63,6 +63,7 @@
 #import "TGMessagesRecordingView.h"
 #import "TGGlossyMessagesStyle.h"
 #import "TGCurrentStyle.h"
+#import "TGMaterialDesign.h"
 #import "../OnegramUI/Current/OGCurrentGlassView.h"
 #import "../OnegramUI/Current/OGCurrentEdgeEffectView.h"
 #import "../OnegramUI/Core/OGConversationAppearance.h"
@@ -87,7 +88,12 @@ static const CGFloat TGModernConversationInputTextHorizontalInset = 5.0f;
 static const CGFloat TGModernConversationInputPlaceholderMargin = 1.0f;
 static const CGFloat TGModernConversationInputModeButtonHeight = 33.0f;
 
-static const CGFloat TGModernConversationInputCurrentButtonSide = 40.0f;
+static const CGFloat TGModernConversationInputGlassButtonSide = 40.0f;
+static const CGFloat TGModernConversationInputMaterialButtonSide = 52.0f;
+static const CGFloat TGModernConversationInputMaterialCompactButtonSide = 46.0f;
+static const CGFloat TGModernConversationInputMaterialCompactScreenHeight = 568.0f;
+static const CGFloat TGModernConversationInputMaterialCornerShare = 0.36f;
+static const CGFloat TGModernConversationInputEmbeddedButtonInset = 4.0f;
 static const CGFloat TGModernConversationInputCurrentEdgeInset = 8.0f;
 static const CGFloat TGModernConversationInputCurrentSpacing = 6.0f;
 static const CGFloat TGModernConversationInputCurrentVerticalInset = 6.0f;
@@ -120,13 +126,27 @@ static bool TGModernConversationInputFlatMessagesStyle(void)
 
 static bool TGModernConversationInputCurrentStyle(void)
 {
-    return [TGPresentation currentStyle];
+    return [TGPresentation floatingStyle];
+}
+
+static CGFloat TGModernConversationInputFloatingButtonSide(void)
+{
+    if (![TGPresentation materialStyle])
+        return TGModernConversationInputGlassButtonSide;
+    CGSize screenSize = TGScreenSize();
+    bool compact = MAX(screenSize.width, screenSize.height) <= TGModernConversationInputMaterialCompactScreenHeight;
+    return compact ? TGModernConversationInputMaterialCompactButtonSide : TGModernConversationInputMaterialButtonSide;
+}
+
+static CGFloat TGModernConversationInputFloatingFieldGrowth(void)
+{
+    return TGModernConversationInputFloatingButtonSide() - TGModernConversationInputGlassButtonSide;
 }
 
 static CGFloat TGModernConversationInputCurrentFieldTextHeight(CGFloat fontSize)
 {
     CGFloat height = fontSize >= 26.0f ? 42.0f : (fontSize >= 23.0f ? 38.0f : (fontSize >= 19.0f ? 33.0f : 31.0f));
-    return MAX(TGModernConversationInputCurrentButtonSide - TGModernConversationInputCurrentFieldVerticalPadding, OGInterfaceMetric(height));
+    return MAX(TGModernConversationInputFloatingButtonSide() - TGModernConversationInputCurrentFieldVerticalPadding, OGInterfaceMetric(height));
 }
 
 static void removeViewAnimation(UIView *view, NSString *animationPrefix)
@@ -194,7 +214,17 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
         return [@"pre:" stringByAppendingString:((TGMessageEntityPre *)entity).language ?: @""];
     if ([entity isKindOfClass:[TGMessageEntityTextUrl class]] && ((TGMessageEntityTextUrl *)entity).url.length != 0)
         return [@"url:" stringByAppendingString:((TGMessageEntityTextUrl *)entity).url];
+    if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]])
+        return [self og_formatForDate:((TGMessageEntityFormattedDate *)entity).date flags:((TGMessageEntityFormattedDate *)entity).formatFlags];
     return nil;
+}
+
++ (NSString *)og_formatForDate:(int32_t)date flags:(int32_t)flags {
+    return [[NSString alloc] initWithFormat:@"date:%d:%d", date, flags];
+}
+
++ (NSDictionary *)og_quoteAttributes {
+    return @{TGOnegramInputQuoteAttributeName: @true, TGOnegramBackgroundColorAttributeName: [[TGPresentation current].pallete.accentColor colorWithAlphaComponent:0.12f]};
 }
 
 + (NSDictionary *)og_attributesForFormat:(NSString *)format font:(UIFont *)font {
@@ -207,9 +237,26 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
         attributes[TGOnegramBackgroundColorAttributeName] = [UIColor colorWithWhite:0.5f alpha:0.35f];
     else if ([format isEqualToString:@"code"] || [format hasPrefix:@"pre:"])
         attributes[NSFontAttributeName] = [UIFont fontWithName:@"Courier" size:font.pointSize] ?: font;
-    else if ([format hasPrefix:@"url:"])
+    else if ([format hasPrefix:@"url:"] || [format hasPrefix:@"date:"])
         attributes[NSUnderlineStyleAttributeName] = @1;
     return attributes;
+}
+
++ (NSAttributedString *)attributedString:(NSAttributedString *)attributedString byApplyingFormat:(NSString *)format range:(NSRange)range font:(UIFont *)font {
+    NSMutableAttributedString *updated = [[NSMutableAttributedString alloc] initWithAttributedString:attributedString];
+    [updated removeAttribute:TGOnegramInputFormatAttributeName range:range];
+    [updated removeAttribute:NSStrikethroughStyleAttributeName range:range];
+    [updated removeAttribute:NSUnderlineStyleAttributeName range:range];
+    [updated removeAttribute:TGOnegramBackgroundColorAttributeName range:range];
+    [updated addAttribute:NSFontAttributeName value:font range:range];
+    if ([format isEqualToString:@"clear"])
+    {
+        [updated removeAttribute:TGMentionUidAttributeName range:range];
+        [updated removeAttribute:TGOnegramInputQuoteAttributeName range:range];
+    }
+    else
+        [updated addAttributes:[TGMessageEditingContext og_attributesForFormat:format font:font] range:range];
+    return updated;
 }
 
 + (NSAttributedString *)attributedStringForText:(NSString *)text entities:(NSArray *)entities font:(UIFont *)font {
@@ -244,6 +291,10 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
                 } @catch(NSException *e) {
                     TGLog(@"attributedStringForText exception %@", e);
                 }
+            } else if ([entity isKindOfClass:[TGMessageEntityBlockquote class]]) {
+                NSRange range = ((TGMessageEntity *)entity).range;
+                if (range.location + range.length <= attributedString.length)
+                    [attributedString addAttributes:[TGMessageEditingContext og_quoteAttributes] range:range];
             } else {
                 NSString *format = [TGMessageEditingContext og_formatForEntity:entity];
                 NSRange range = ((TGMessageEntity *)entity).range;
@@ -737,7 +788,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     TGPresentationImages *images = self.presentation.images;
     if (TGModernConversationInputTelegramStyle())
         return self.isVideoMessage ? images.classicInputVideoMessageImage : images.classicInputMicrophoneImage;
-    return [self panelButtonIcon:self.isVideoMessage ? images.chatInputVideoMessageButtonIcon : images.chatInputMicrophoneButtonIcon];
+    return [self recordButtonIcon:self.isVideoMessage ? images.chatInputVideoMessageButtonIcon : images.chatInputMicrophoneButtonIcon];
 }
 
 - (void)og_compat_installBackdropWithPresentation:(TGPresentation *)presentation
@@ -864,7 +915,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 
 - (UIColor *)currentPanelControlColor
 {
-    return self.presentation.pallete.isDark ? [UIColor whiteColor] : [UIColor blackColor];
+    return [TGMaterialDesign controlColorForPallete:self.presentation.pallete];
 }
 
 - (UIImage *)attachmentIconForPresentation:(TGPresentation *)presentation
@@ -881,6 +932,18 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     return TGTintedImage(image, [self currentPanelControlColor]);
 }
 
+- (UIImage *)recordButtonIcon:(UIImage *)image
+{
+    if (![TGPresentation materialStyle] || image == nil)
+        return [self panelButtonIcon:image];
+    return TGTintedImage(image, self.presentation.pallete.chatInputSendButtonIconColor);
+}
+
+- (bool)embedsRecordButton
+{
+    return [TGMaterialDesign personalChatEnabled];
+}
+
 - (OGCurrentGlassView *)currentGlassViewInView:(UIView *)view existing:(OGCurrentGlassView *)existing
 {
     if (existing == nil)
@@ -890,7 +953,9 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     }
     if (existing.superview != view)
         [view insertSubview:existing atIndex:0];
-    [TGCurrentStyle configureGlassView:existing dark:self.presentation.pallete.isDark];
+    [TGCurrentStyle configureGlassView:existing pallete:self.presentation.pallete];
+    if (existing.solidColor != nil)
+        return existing;
     UIColor *surface = self.presentation.pallete.collectionMenuCellBackgroundColor;
     if (surface != nil)
     {
@@ -918,7 +983,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
         _currentEdgeView.edge = OGCurrentEdgeBottom;
         [_backgroundView insertSubview:_currentEdgeView atIndex:0];
     }
-    UIColor *edgeColor = presentation.pallete.backgroundColor;
+    UIColor *edgeColor = [TGPresentation materialStyle] ? [TGMaterialDesign pageColorForPallete:presentation.pallete] : presentation.pallete.backgroundColor;
     _currentEdgeView.color = edgeColor != nil ? edgeColor : (presentation.pallete.isDark ? [UIColor blackColor] : [UIColor whiteColor]);
 
     [self og_compat_hideBackdrop];
@@ -931,6 +996,12 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     _currentAttachGlass = [self currentGlassViewInView:_attachButton existing:_currentAttachGlass];
     _currentMicGlass = [self currentGlassViewInView:_micButton existing:_currentMicGlass];
     _currentFieldGlass.dark = presentation.pallete.isDark;
+    if ([TGPresentation materialStyle])
+    {
+        _currentMicGlass.solidColor = presentation.pallete.chatInputSendButtonColor;
+        if ([self embedsRecordButton])
+            _currentAttachGlass.solidColor = presentation.pallete.secondaryContainerColor;
+    }
 }
 
 - (void)layoutCurrentStyleDecoration
@@ -956,18 +1027,24 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     _currentFieldGlass.frame = glassFrame;
     _currentFieldGlass.cornerRadius = CGFloor(MIN(fieldMinHeight, glassFrame.size.height) / 2.0f);
 
-    CGFloat side = TGModernConversationInputCurrentButtonSide;
+    CGFloat side = TGModernConversationInputFloatingButtonSide();
     CGFloat circleTop = [self baseHeight] - TGModernConversationInputCurrentVerticalInset - CGFloor((fieldMinHeight + side) / 2.0f);
     CGSize attachSize = _attachButton.bounds.size;
     _currentAttachGlass.frame = CGRectMake(CGFloor((attachSize.width - side) / 2.0f), attachSize.height - [self baseHeight] + circleTop, side, side);
     if (_currentAttachGlass != nil && _attachButton.imageView.superview == _attachButton && [_attachButton.subviews objectAtIndex:0] != _currentAttachGlass)
         [_attachButton sendSubviewToBack:_currentAttachGlass];
-    _currentAttachGlass.cornerRadius = side / 2.0f;
+    CGFloat buttonRadius = [TGPresentation materialStyle] ? CGFloor(side * TGModernConversationInputMaterialCornerShare) : side / 2.0f;
+    _currentAttachGlass.cornerRadius = buttonRadius;
     _currentMiniAppGlass.frame = CGRectMake(CGFloor((_miniAppButton.bounds.size.width - side) / 2.0f), _miniAppButton.bounds.size.height - [self baseHeight] + circleTop, side, side);
-    _currentMiniAppGlass.cornerRadius = side / 2.0f;
+    _currentMiniAppGlass.cornerRadius = buttonRadius;
     CGSize micSize = _micButton.bounds.size;
     _currentMicGlass.frame = CGRectMake(CGFloor((micSize.width - side) / 2.0f), micSize.height - [self baseHeight] + circleTop, side, side);
-    _currentMicGlass.cornerRadius = side / 2.0f;
+    _currentMicGlass.cornerRadius = buttonRadius;
+    if ([self embedsRecordButton])
+    {
+        _currentMicGlass.frame = CGRectInset(_currentMicGlass.frame, TGModernConversationInputEmbeddedButtonInset, TGModernConversationInputEmbeddedButtonInset);
+        _currentMicGlass.cornerRadius = _currentMicGlass.frame.size.width / 2.0f;
+    }
 }
 
 - (void)setMiniAppTitle:(NSString *)title action:(void (^)(void))action
@@ -2384,8 +2461,18 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     UIView *hostView = [delegate inputPanelParentViewController:self].view;
     if (hostView == nil)
         return;
-    NSArray *formats = @[@"strike", @"underline", @"spoiler", @"code", @"pre:", @"url:", @"mention:", @"clear"];
-    NSArray *titles = @[TGLocalized(@"OnegramFormat.Strikethrough"), TGLocalized(@"OnegramFormat.Underline"), TGLocalized(@"OnegramFormat.Spoiler"), TGLocalized(@"OnegramFormat.Monospace"), TGLocalized(@"OnegramFormat.CodeBlock"), TGLocalized(@"OnegramFormat.Link"), TGLocalized(@"OnegramFormat.Mention"), TGLocalized(@"OnegramFormat.Clear")];
+    bool supportsCloudFormatting = _scheduledMessagesPeerId != 0;
+    NSMutableArray *formats = [[NSMutableArray alloc] initWithArray:@[@"quote", @"spoiler", @"code", @"url:", @"date:", @"strike", @"underline", @"pre:", @"mention:", @"clear"]];
+    NSMutableArray *titles = [[NSMutableArray alloc] initWithArray:@[TGLocalized(@"TextFormat.Quote"), TGLocalized(@"OnegramFormat.Spoiler"), TGLocalized(@"OnegramFormat.Monospace"), TGLocalized(@"OnegramFormat.Link"), TGLocalized(@"TextFormat.Date"), TGLocalized(@"OnegramFormat.Strikethrough"), TGLocalized(@"OnegramFormat.Underline"), TGLocalized(@"OnegramFormat.CodeBlock"), TGLocalized(@"OnegramFormat.Mention"), TGLocalized(@"OnegramFormat.Clear")]];
+    if (!supportsCloudFormatting)
+    {
+        for (NSString *format in @[@"quote", @"spoiler", @"date:"])
+        {
+            NSUInteger index = [formats indexOfObject:format];
+            [formats removeObjectAtIndex:index];
+            [titles removeObjectAtIndex:index];
+        }
+    }
     NSMutableArray *actions = [[NSMutableArray alloc] init];
     for (NSUInteger index = 0; index < formats.count; index++)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:titles[index] action:formats[index] type:index == formats.count - 1 ? TGActionSheetActionTypeDestructive : TGActionSheetActionTypeGeneric]];
@@ -2406,8 +2493,71 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
             [strongSelf og_requestFormatValueForLink:[action isEqualToString:@"url:"] range:range];
             return;
         }
+        if ([action isEqualToString:@"quote"])
+        {
+            [strongSelf og_toggleQuoteInRange:range];
+            return;
+        }
+        if ([action isEqualToString:@"date:"])
+        {
+            [strongSelf og_requestDateForRange:range];
+            return;
+        }
         [strongSelf og_applyFormat:action range:range];
     } target:self] showInView:hostView];
+}
+
+- (void)og_toggleQuoteInRange:(NSRange)range
+{
+    NSAttributedString *current = _inputField.attributedText;
+    if (current == nil || range.location + range.length > current.length)
+        return;
+    NSRange quoteRange = [current.string paragraphRangeForRange:range];
+    while (quoteRange.length != 0 && [[NSCharacterSet newlineCharacterSet] characterIsMember:[current.string characterAtIndex:NSMaxRange(quoteRange) - 1]])
+        quoteRange.length--;
+    if (quoteRange.length == 0)
+        return;
+    NSMutableAttributedString *updated = [[NSMutableAttributedString alloc] initWithAttributedString:current];
+    NSRange existingRange = NSMakeRange(0, 0);
+    if ([current attribute:TGOnegramInputQuoteAttributeName atIndex:quoteRange.location longestEffectiveRange:&existingRange inRange:NSMakeRange(0, current.length)] != nil)
+    {
+        [updated removeAttribute:TGOnegramInputQuoteAttributeName range:existingRange];
+        [updated removeAttribute:TGOnegramBackgroundColorAttributeName range:existingRange];
+    }
+    else
+        [updated addAttributes:[TGMessageEditingContext og_quoteAttributes] range:quoteRange];
+    [_inputField setAttributedText:updated keepFormatting:true animated:false];
+    [_inputField selectRange:NSMakeRange(range.location + range.length, 0) force:true];
+}
+
+- (void)og_requestDateForRange:(NSRange)range
+{
+    id<TGModernConversationInputTextPanelDelegate> delegate = (id<TGModernConversationInputTextPanelDelegate>)self.delegate;
+    UIView *hostView = [delegate inputPanelParentViewController:self].view;
+    NSAttributedString *current = _inputField.attributedText;
+    if (hostView == nil || range.location + range.length > current.length)
+        return;
+    NSRange formattedRange = range;
+    int32_t currentDate = 0;
+    NSRange effectiveRange = NSMakeRange(0, 0);
+    NSString *currentFormat = [current attribute:TGOnegramInputFormatAttributeName atIndex:range.location longestEffectiveRange:&effectiveRange inRange:NSMakeRange(0, current.length)];
+    if ([currentFormat hasPrefix:@"date:"])
+    {
+        formattedRange = effectiveRange;
+        currentDate = [[currentFormat substringFromIndex:5] intValue];
+    }
+    NSString *formattedText = [current.string substringWithRange:formattedRange];
+    __weak TGModernConversationInputTextPanel *weakSelf = self;
+    [TGScheduleMessagePickerView presentDateFormatInView:hostView currentDate:currentDate completion:^(int32_t date)
+    {
+        __strong TGModernConversationInputTextPanel *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        NSString *text = strongSelf->_inputField.text;
+        if (NSMaxRange(formattedRange) > text.length || ![[text substringWithRange:formattedRange] isEqualToString:formattedText])
+            return;
+        [strongSelf og_applyFormat:date == 0 ? @"clear" : [TGMessageEditingContext og_formatForDate:date flags:0] range:formattedRange];
+    }];
 }
 
 - (void)og_requestFormatValueForLink:(bool)link range:(NSRange)range
@@ -2476,17 +2626,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     NSAttributedString *current = _inputField.attributedText;
     if (current == nil || range.location + range.length > current.length)
         return;
-    NSMutableAttributedString *updated = [[NSMutableAttributedString alloc] initWithAttributedString:current];
-    UIFont *font = [self inputFieldFont];
-    [updated removeAttribute:TGOnegramInputFormatAttributeName range:range];
-    [updated removeAttribute:NSStrikethroughStyleAttributeName range:range];
-    [updated removeAttribute:NSUnderlineStyleAttributeName range:range];
-    [updated removeAttribute:TGOnegramBackgroundColorAttributeName range:range];
-    [updated addAttribute:NSFontAttributeName value:font range:range];
-    if ([format isEqualToString:@"clear"])
-        [updated removeAttribute:TGMentionUidAttributeName range:range];
-    else
-        [updated addAttributes:[TGMessageEditingContext og_attributesForFormat:format font:font] range:range];
+    NSAttributedString *updated = [TGMessageEditingContext attributedString:current byApplyingFormat:format range:range font:[self inputFieldFont]];
     [_inputField setAttributedText:updated keepFormatting:true animated:false];
     [_inputField selectRange:NSMakeRange(range.location + range.length, 0) force:true];
 }
@@ -2494,7 +2634,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 - (TGMessageSendMenuItem *)aiEditMenuItemInView:(UIView *)hostView
 {
     NSString *text = [_inputField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0 || ![TGOnegramAI isConfigured])
+    if (text.length == 0 || ![TGOnegramAI isAvailable])
         return nil;
     __weak TGModernConversationInputTextPanel *weakSelf = self;
     __weak UIView *weakHostView = hostView;
@@ -2989,7 +3129,8 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
             if ([delegate respondsToSelector:@selector(inputPanelRecordingModeChanged:video:)])
                 [delegate inputPanelRecordingModeChanged:self video:self.isVideoMessage];
             [_feedbackGenerator prepare];
-            [_feedbackGenerator impactOccurred];
+            if (TGOnegramHapticsEnabled())
+                [_feedbackGenerator impactOccurred];
             return;
         }
         
@@ -3019,7 +3160,8 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
             [delegate inputPanelRecordingModeChanged:self video:self.isVideoMessage];
         
         [_feedbackGenerator prepare];
-        [_feedbackGenerator impactOccurred];
+        if (TGOnegramHapticsEnabled())
+            [_feedbackGenerator impactOccurred];
     }
     else
     {
@@ -3035,14 +3177,16 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
                     [strongSelf setShowRecordingInterface:true video:true velocity:0.0f];
                     
                     [strongSelf->_feedbackGenerator prepare];
-                    [strongSelf->_feedbackGenerator impactOccurred];
+                    if (TGOnegramHapticsEnabled())
+                        [strongSelf->_feedbackGenerator impactOccurred];
                 }
             }];
         }
         else
         {
             [_feedbackGenerator prepare];
-            [_feedbackGenerator impactOccurred];
+            if (TGOnegramHapticsEnabled())
+                [_feedbackGenerator impactOccurred];
             
             [self setShowRecordingInterface:true video:false velocity:0.0f];
             
@@ -3181,16 +3325,16 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     CGAffineTransform indicatorTransform = CGAffineTransformIdentity;
     CGAffineTransform durationTransform = CGAffineTransformIdentity;
     
-    static CGFloat freeOffsetLimit = 35.0f;
+    static CGFloat slideToCancelLabelWidth = 0.0f;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^
                   {
-                      CGFloat labelWidth = [TGLocalized(@"Conversation.SlideToCancel") sizeWithFont:TGSystemFontOfSize(14.0f)].width;
-                      CGFloat arrowOrigin = CGFloor((TGScreenSize().width - labelWidth) / 2.0f) - 9.0f - 6.0f;
-                      CGFloat timerWidth = 90.0f;
-                      
-                      freeOffsetLimit = MAX(0.0f, arrowOrigin - timerWidth);
+                      slideToCancelLabelWidth = [TGLocalized(@"Conversation.SlideToCancel") sizeWithFont:TGSystemFontOfSize(14.0f)].width;
                   });
+    CGFloat panelWidth = TGIsPad() ? self.frame.size.width : TGScreenSize().width;
+    CGFloat arrowOrigin = CGFloor((panelWidth - slideToCancelLabelWidth) / 2.0f) - 9.0f - 6.0f;
+    CGFloat timerWidth = 90.0f;
+    CGFloat freeOffsetLimit = MAX(0.0f, arrowOrigin - timerWidth);
     
     if (offsetX > freeOffsetLimit)
     {
@@ -3328,7 +3472,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 - (CGFloat)sendButtonAreaWidth
 {
     if (TGModernConversationInputCurrentStyle())
-        return TGModernConversationInputCurrentButtonSide + TGModernConversationInputCurrentEdgeInset + TGModernConversationInputCurrentSpacing;
+        return TGModernConversationInputFloatingButtonSide() + TGModernConversationInputCurrentEdgeInset + TGModernConversationInputCurrentSpacing;
     if ([TGPresentation brandedIOS6Style])
         return [TGPresentation brandedIOS6ConversationAppearance].inputFieldInsets.right;
     if ([TGPresentation messagesStyle])
@@ -3341,7 +3485,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 - (CGFloat)baseButtonWidth
 {
     if (TGModernConversationInputCurrentStyle())
-        return (TGModernConversationInputCurrentButtonSide / 2.0f + TGModernConversationInputCurrentEdgeInset) * 2.0f;
+        return (TGModernConversationInputFloatingButtonSide() / 2.0f + TGModernConversationInputCurrentEdgeInset) * 2.0f;
     if ([TGPresentation brandedIOS6Style])
     {
         OGConversationAppearance *appearance = [TGPresentation brandedIOS6ConversationAppearance];
@@ -3426,7 +3570,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 - (UIEdgeInsets)baseInputFieldInsets
 {
     if (TGModernConversationInputCurrentStyle())
-        return UIEdgeInsetsMake(TGModernConversationInputCurrentVerticalInset, TGModernConversationInputCurrentButtonSide + TGModernConversationInputCurrentEdgeInset + TGModernConversationInputCurrentSpacing, TGModernConversationInputCurrentVerticalInset, 0.0f);
+        return UIEdgeInsetsMake(TGModernConversationInputCurrentVerticalInset, TGModernConversationInputFloatingButtonSide() + TGModernConversationInputCurrentEdgeInset + TGModernConversationInputCurrentSpacing, TGModernConversationInputCurrentVerticalInset, 0.0f);
     if ([TGPresentation brandedIOS6Style])
     {
         UIEdgeInsets brandedInsets = [TGPresentation brandedIOS6ConversationAppearance].inputFieldInsets;
@@ -3455,7 +3599,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 - (UIEdgeInsets)inputFieldInternalEdgeInsets
 {
     if (TGModernConversationInputCurrentStyle())
-        return UIEdgeInsetsMake(2.0f, 7.0f + [self currentSenderInset], 0.0f, 0.0f);
+        return UIEdgeInsetsMake(2.0f + TGModernConversationInputFloatingFieldGrowth() / 2.0f, 7.0f + [self currentSenderInset], 0.0f, 0.0f);
     if ([TGPresentation brandedIOS6Style])
     {
         UIEdgeInsets textInsets = [TGPresentation brandedIOS6ConversationAppearance].inputFieldTextInsets;
@@ -3521,7 +3665,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 - (CGFloat)inputFieldHeightCompensation
 {
     if (TGModernConversationInputCurrentStyle())
-        return -4.0f;
+        return -4.0f - TGModernConversationInputFloatingFieldGrowth();
     if ([TGPresentation brandedIOS6Style])
     {
         UIEdgeInsets textInsets = [TGPresentation brandedIOS6ConversationAppearance].inputFieldTextInsets;
@@ -3620,19 +3764,19 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
 
 - (CGFloat)currentSenderInset
 {
-    return TGModernConversationInputCurrentStyle() && [self senderAreaWidth] > 0 ? TGModernConversationInputCurrentButtonSide - 8.0f : 0;
+    return TGModernConversationInputCurrentStyle() && [self senderAreaWidth] > 0 ? TGModernConversationInputFloatingButtonSide() - 8.0f : 0;
 }
 
 - (CGFloat)currentFieldTrailingContentInset
 {
-    return TGModernConversationInputCurrentStyle() && _currentSendInField ? TGModernConversationInputCurrentButtonSide : 0.0f;
+    return TGModernConversationInputCurrentStyle() && (_currentSendInField || [self embedsRecordButton]) ? TGModernConversationInputFloatingButtonSide() : 0.0f;
 }
 
 - (CGFloat)inputSendAreaInset
 {
     if ([self currentlyDisplayingContextResult])
         return 6.0f;
-    if (TGModernConversationInputCurrentStyle() && _currentSendInField)
+    if (TGModernConversationInputCurrentStyle() && (_currentSendInField || [self embedsRecordButton]))
         return TGModernConversationInputCurrentEdgeInset;
 
     CGFloat senderWidth = TGModernConversationInputCurrentStyle() ? 0 : [self senderAreaWidth];
@@ -3676,7 +3820,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
         return;
 
     bool branded = [TGPresentation brandedIOS6Style];
-    CGFloat diameter = TGModernConversationInputCurrentStyle() ? TGModernConversationInputCurrentButtonSide - 6.0f : 28.0f;
+    CGFloat diameter = TGModernConversationInputCurrentStyle() ? TGModernConversationInputFloatingButtonSide() - 6.0f : 28.0f;
     _senderAvatar.bounds = CGRectMake(0, 0, diameter, diameter);
     [_senderAvatar setBrandedConversationStyle:branded defaultCornerRadius:diameter / 2.0f];
     UIImage *placeholder = [self.presentation.images avatarPlaceholderWithDiameter:diameter];
@@ -3886,7 +4030,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     setViewFrame(_fieldBackground, CGRectMake(inputFieldInsets.left, globalVerticalOffset + inputFieldInsets.top + [self extendedPanelHeight], frame.size.width - inputFieldInsets.left - inputFieldInsets.right - sendAreaInset, frame.size.height - inputFieldInsets.top - inputFieldInsets.bottom - [self extendedPanelHeight]));
     if (TGModernConversationInputCurrentStyle())
     {
-        CGFloat side = TGModernConversationInputCurrentButtonSide;
+        CGFloat side = TGModernConversationInputFloatingButtonSide();
         _senderButton.frame = CGRectMake(CGRectGetMinX(_fieldBackground.frame), CGRectGetMaxY(_fieldBackground.frame) - side, side, side);
         _senderAvatar.center = CGPointMake(side / 2, side / 2);
         if (!_senderButton.hidden && _senderButton != nil)
@@ -3953,7 +4097,7 @@ static NSString *const TGOnegramBackgroundColorAttributeName = @"NSBackgroundCol
     if (TGModernConversationInputCurrentStyle())
     {
         CGRect fieldFrame = _fieldBackground.frame;
-        CGFloat side = TGModernConversationInputCurrentButtonSide;
+        CGFloat side = TGModernConversationInputFloatingButtonSide();
         CGFloat sendX = _currentSendInField ? CGRectGetMaxX(fieldFrame) - side : frame.size.width - [self baseButtonWidth] / 2.0f - side / 2.0f - _safeAreaInset.right;
         setViewFrame(_sendButton, CGRectMake(sendX, CGRectGetMaxY(fieldFrame) - CGFloor((TGModernConversationInputCurrentFieldTextHeight([self fontSize]) + TGModernConversationInputCurrentFieldVerticalPadding + side) / 2.0f), side, side));
     }

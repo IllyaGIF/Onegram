@@ -1,3 +1,4 @@
+#import "OGMusicCollection.h"
 #import "OGTorrentAlbum.h"
 #import "TGMaterialMusicPlayerView.h"
 
@@ -10,6 +11,11 @@
 #import "TGDatabase.h"
 #import "TGMaterialBundle.h"
 #import "TGMaterialMusicPlayerMiniView.h"
+#import "TGMaterialPlayerLyricsView.h"
+#import "TGMaterialPlayerQueueView.h"
+#import "TGMaterialPlayerStyle.h"
+#import "TGMaterialPlayerStyleEditorView.h"
+#import "TGPlayerStyleEditorPresenter.h"
 #import "TGMusicPlayer.h"
 #import "TGMusicPlayerItemSignals.h"
 #import "TGOnegramSettings.h"
@@ -28,6 +34,9 @@ static const NSTimeInterval TGMaterialMusicPlayerMorphOpenDuration = 0.42;
 static const NSTimeInterval TGMaterialMusicPlayerMorphCloseDuration = 0.38;
 static const NSTimeInterval TGMaterialMusicPlayerFrameWaitLimit = 0.5;
 static const NSTimeInterval TGMaterialMusicPlayerPreparationDelay = 1.0;
+static const NSTimeInterval TGMaterialMusicPlayerLyricsDuration = 0.36;
+static const NSTimeInterval TGMaterialMusicPlayerLyricsFadeDelay = 0.05;
+static const CGFloat TGMaterialMusicPlayerLyricsShift = 24.0f;
 static const unsigned long long TGMaterialMusicPlayerPreparationMemory = 384ull * 1024ull * 1024ull;
 
 @interface TGMaterialMusicPlayerView () <OGMaterialPlayerDelegate, UIGestureRecognizerDelegate>
@@ -36,6 +45,9 @@ static const unsigned long long TGMaterialMusicPlayerPreparationMemory = 384ull 
     UIView *_dimView;
     UIView *_sheetContainer;
     UIView<OGMaterialPlayer> *_sheetView;
+    TGMaterialPlayerLyricsView *_lyricsView;
+    TGMaterialPlayerQueueView *_queueView;
+    TGPlayerStyleEditorPresenter *_editorPresenter;
     UIView *_morphOverlay;
     UIPanGestureRecognizer *_panRecognizer;
 
@@ -44,7 +56,12 @@ static const unsigned long long TGMaterialMusicPlayerPreparationMemory = 384ull 
     SMetaDisposable *_artworkDisposable;
 
     TGMusicPlayerStatus *_status;
+    TGMusicPlayerPlaylist *_playlist;
+    OGMusicCollectionTrack *_likeTrack;
+    UIImage *_coverImage;
     CGFloat _sheetOffset;
+    bool _lyricsShown;
+    bool _styleUpdateScheduled;
     bool _presented;
     bool _transitionStarted;
     bool _dismissing;
@@ -56,6 +73,8 @@ static const unsigned long long TGMaterialMusicPlayerPreparationMemory = 384ull 
 
 static UIView<OGMaterialPlayer> *TGMaterialMusicPlayerSharedSheetView = nil;
 static id<NSObject, NSCopying> TGMaterialMusicPlayerSharedCoverKey = nil;
+static UIImage *TGMaterialMusicPlayerSharedCoverImage = nil;
+static int32_t TGMaterialMusicPlayerTrackGeneration = 0;
 static bool TGMaterialMusicPlayerPreparing = false;
 
 + (bool)enabled
@@ -118,6 +137,11 @@ static bool TGMaterialMusicPlayerPreparing = false;
     if (TGMaterialMusicPlayerSharedSheetView == nil)
         TGMaterialMusicPlayerSharedSheetView = [[TGMaterialBundle runtime] playerViewWithFrame:frame];
     [TGMaterialMusicPlayerSharedSheetView removeFromSuperview];
+    [TGMaterialMusicPlayerSharedSheetView.layer removeAllAnimations];
+    TGMaterialMusicPlayerSharedSheetView.transform = CGAffineTransformIdentity;
+    TGMaterialMusicPlayerSharedSheetView.layer.cornerRadius = 0.0f;
+    TGMaterialMusicPlayerSharedSheetView.layer.borderWidth = 0.0f;
+    TGMaterialMusicPlayerSharedSheetView.layer.masksToBounds = false;
     TGMaterialMusicPlayerSharedSheetView.frame = frame;
     return TGMaterialMusicPlayerSharedSheetView;
 }
@@ -154,6 +178,8 @@ static bool TGMaterialMusicPlayerPreparing = false;
 
         [self applyStaticState];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateDownload) name:OGTorrentAlbumSavesChanged object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateLike) name:OGMusicCollectionChanged object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(settingsChanged:) name:TGOnegramSettingsDidChangeNotification object:nil];
 
         _panRecognizer = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         _panRecognizer.delegate = self;
@@ -197,6 +223,11 @@ static bool TGMaterialMusicPlayerPreparing = false;
     UIColor *accentColor = _presentation.pallete.accentColor;
     if (accentColor != nil)
         [_sheetView setStateValue:accentColor forKey:OGMaterialPlayerStateFallbackSeed];
+    [self applyStyle];
+    [_sheetView setStateValue:TGLocalized(@"OnegramPlayer.Lyrics") forKey:OGMaterialPlayerStateLyricsLabel];
+    [_sheetView setStateValue:TGLocalized(@"OnegramPlayer.UpNext") forKey:OGMaterialPlayerStateQueueLabel];
+    [_sheetView setStateValue:@false forKey:OGMaterialPlayerStateLyricsShown];
+    [_sheetView setStateValue:@false forKey:OGMaterialPlayerStateQueueShown];
     [self applyInsets];
 }
 
@@ -211,7 +242,28 @@ static bool TGMaterialMusicPlayerPreparing = false;
 - (void)setSafeAreaInset:(UIEdgeInsets)safeAreaInset
 {
     _safeAreaInset = safeAreaInset;
+    _queueView.bottomInset = safeAreaInset.bottom;
     [self applyInsets];
+    _editorPresenter.safeAreaInset = safeAreaInset;
+}
+
+- (void)settingsChanged:(NSNotification *)notification
+{
+    if (_styleUpdateScheduled || ![TGMaterialPlayerStyle affectedByNotification:notification])
+        return;
+    _styleUpdateScheduled = true;
+    __weak TGMaterialMusicPlayerView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        [weakSelf applyStyle];
+    });
+}
+
+- (void)applyStyle
+{
+    _styleUpdateScheduled = false;
+    if (_sheetView.delegate == self)
+        [_sheetView setStateValue:[TGMaterialPlayerStyle playerState] forKey:OGMaterialPlayerStateStyle];
 }
 
 - (void)layoutSubviews
@@ -220,7 +272,13 @@ static bool TGMaterialMusicPlayerPreparing = false;
     CGAffineTransform transform = _sheetContainer.transform;
     _sheetContainer.transform = CGAffineTransformIdentity;
     _sheetContainer.frame = self.bounds;
+    [_editorPresenter layout];
     _sheetContainer.transform = transform;
+}
+
+- (TGMusicPlayerItem *)currentItem
+{
+    return _status.item;
 }
 
 - (CGRect)actionsSourceRect
@@ -248,11 +306,195 @@ static bool TGMaterialMusicPlayerPreparing = false;
     [_sheetView setStateValue:track ? (track.saveProgress ? @"saving" : @"available") : @"" forKey:OGMaterialPlayerStateDownload];
 }
 
+- (void)updateLike
+{
+    if (_sheetView.delegate != self)
+        return;
+    _likeTrack = _status.item != nil ? [OGMusicCollection trackForItem:_status.item] : nil;
+    [_sheetView setStateValue:_likeTrack != nil ? @true : @false forKey:OGMaterialPlayerStateLikeAvailable];
+    [_sheetView setStateValue:_likeTrack != nil && [OGMusicCollection isLiked:_likeTrack] ? @true : @false forKey:OGMaterialPlayerStateLiked];
+}
+
+- (void)setLyricsShown:(bool)shown
+{
+    if (_lyricsShown == shown)
+        return;
+    _lyricsShown = shown;
+    [_sheetView setStateValue:shown ? @true : @false forKey:OGMaterialPlayerStateLyricsShown];
+    if (!shown)
+        [self hideLyricsView];
+}
+
+- (void)showLyricsViewInFrame:(CGRect)frame
+{
+    if (!_lyricsShown)
+        return;
+    if (_lyricsView != nil)
+    {
+        _lyricsView.frame = frame;
+        return;
+    }
+    TGMaterialPlayerLyricsView *lyricsView = [[TGMaterialPlayerLyricsView alloc] initWithFrame:frame palette:[_sheetView palette]];
+    _lyricsView = lyricsView;
+    [_sheetContainer insertSubview:lyricsView aboveSubview:_sheetView];
+    [lyricsView setCoverImage:_coverImage];
+    [lyricsView setStatus:_status];
+    [self animateLyricsView:lyricsView shown:true completion:nil];
+}
+
+- (void)hideLyricsView
+{
+    TGMaterialPlayerLyricsView *lyricsView = _lyricsView;
+    if (lyricsView == nil)
+        return;
+    _lyricsView = nil;
+    lyricsView.userInteractionEnabled = false;
+    [self animateLyricsView:lyricsView shown:false completion:^
+    {
+        [lyricsView removeFromSuperview];
+    }];
+}
+
+- (void)animateLyricsView:(UIView *)lyricsView shown:(bool)shown completion:(void (^)(void))completion
+{
+    CAMediaTimingFunction *timing = [CAMediaTimingFunction functionWithControlPoints:0.2f :0.0f :0.0f :1.0f];
+    CGFloat fromAlpha = shown ? 0.0f : ((CALayer *)lyricsView.layer.presentationLayer ?: lyricsView.layer).opacity;
+    lyricsView.alpha = shown ? 1.0f : 0.0f;
+
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:completion];
+
+    CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    opacity.fromValue = @(fromAlpha);
+    opacity.toValue = @(lyricsView.alpha);
+    opacity.beginTime = shown ? [lyricsView.layer convertTime:CACurrentMediaTime() fromLayer:nil] + TGMaterialMusicPlayerLyricsFadeDelay : 0.0;
+    opacity.duration = shown ? TGMaterialMusicPlayerLyricsDuration - TGMaterialMusicPlayerLyricsFadeDelay : TGMaterialMusicPlayerLyricsDuration / 2.0;
+    opacity.fillMode = kCAFillModeBackwards;
+    opacity.timingFunction = timing;
+    [lyricsView.layer addAnimation:opacity forKey:@"lyricsOpacity"];
+
+    CABasicAnimation *shift = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+    shift.fromValue = @(shown ? TGMaterialMusicPlayerLyricsShift : 0.0f);
+    shift.toValue = @(shown ? 0.0f : TGMaterialMusicPlayerLyricsShift);
+    shift.duration = TGMaterialMusicPlayerLyricsDuration;
+    shift.timingFunction = timing;
+    [lyricsView.layer addAnimation:shift forKey:@"lyricsShift"];
+
+    [CATransaction commit];
+}
+
+- (void)presentQueue
+{
+    if (_queueView != nil || _dismissing)
+        return;
+    TGMaterialPlayerQueueView *queueView = [[TGMaterialPlayerQueueView alloc] initWithFrame:_sheetContainer.bounds palette:[_sheetView palette]];
+    _queueView = queueView;
+    queueView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    queueView.bottomInset = _safeAreaInset.bottom;
+    __weak TGMaterialMusicPlayerView *weakSelf = self;
+    queueView.itemLongPressed = ^(TGMusicPlayerItem *item, bool queued)
+    {
+        __strong TGMaterialMusicPlayerView *strongSelf = weakSelf;
+        if (strongSelf.itemLongPressed != nil)
+            strongSelf.itemLongPressed(item, queued);
+    };
+    queueView.searchPressed = ^
+    {
+        __strong TGMaterialMusicPlayerView *strongSelf = weakSelf;
+        if (strongSelf.searchPressed != nil)
+            strongSelf.searchPressed();
+    };
+    queueView.willDismiss = ^
+    {
+        __strong TGMaterialMusicPlayerView *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_queueView = nil;
+        [strongSelf->_sheetView setStateValue:@false forKey:OGMaterialPlayerStateQueueShown];
+    };
+    [_sheetContainer insertSubview:queueView belowSubview:_morphOverlay];
+    [queueView setStatus:_status];
+    [queueView setPlaylist:_playlist];
+    [_sheetView setStateValue:@true forKey:OGMaterialPlayerStateQueueShown];
+    [queueView present];
+}
+
+- (void)presentStyleEditor
+{
+    if (_editorPresenter != nil || _dismissing || !_transitionStarted)
+        return;
+    [self setLyricsShown:false];
+    [_queueView dismiss];
+
+    TGMaterialPlayerStyleEditorView *editorView = [[TGMaterialPlayerStyleEditorView alloc] initWithFrame:CGRectZero presentation:_presentation palette:[_sheetView palette]];
+    _editorPresenter = [[TGPlayerStyleEditorPresenter alloc] initWithContainerView:_sheetContainer previewView:_sheetView overlayView:_morphOverlay editorView:editorView];
+    _editorPresenter.safeAreaInset = _safeAreaInset;
+    __weak TGMaterialMusicPlayerView *weakSelf = self;
+    _editorPresenter.elementAtPoint = ^NSString *(CGPoint point)
+    {
+        __strong TGMaterialMusicPlayerView *strongSelf = weakSelf;
+        return strongSelf == nil ? nil : [strongSelf->_sheetView elementAtPoint:point];
+    };
+    _editorPresenter.didDismiss = ^
+    {
+        __strong TGMaterialMusicPlayerView *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            strongSelf->_editorPresenter = nil;
+    };
+    [self applyPalette];
+    [_editorPresenter present];
+}
+
+- (void)toggleLyrics
+{
+    [self setLyricsShown:!_lyricsShown];
+}
+
+- (void)cycleRate
+{
+    [TGTelegraphInstance.musicPlayer controlSetRate:[self rateFollowing:_status.rate]];
+}
+
+- (void)applyPalette
+{
+    NSDictionary *palette = [_sheetView palette];
+    [_editorPresenter.editorView setPalette:palette];
+    [_editorPresenter setBackdropColor:palette[OGMaterialPaletteSurfaceLow] borderColor:palette[OGMaterialPaletteOutlineVariant]];
+    [_lyricsView setPalette:palette];
+    [_queueView setPalette:palette];
+}
+
+- (void)applyCoverImage:(UIImage *)image forKey:(id<NSObject, NSCopying>)key
+{
+    TGMaterialMusicPlayerSharedCoverKey = image != nil ? key : nil;
+    TGMaterialMusicPlayerSharedCoverImage = image;
+    _coverImage = image;
+    [_sheetView setCoverImage:image];
+    [_lyricsView setCoverImage:image];
+}
+
+- (CGFloat)rateFollowing:(CGFloat)rate
+{
+    NSArray *rates = @[@1.0f, @1.2f, @1.5f, @1.7f, @2.0f, @0.5f];
+    NSUInteger index = 0;
+    for (NSNumber *value in rates)
+    {
+        if (fabs([value floatValue] - rate) < 0.01f)
+            return [rates[(index + 1) % rates.count] floatValue];
+        index++;
+    }
+    return 1.0f;
+}
+
 - (void)setStatus:(TGMusicPlayerStatus *)status
 {
     TGMusicPlayerStatus *previousStatus = _status;
     _status = status;
-    if (status.item != previousStatus.item) [self updateDownload];
+    if (status.item != previousStatus.item)
+    {
+        [self updateDownload];
+        [self updateLike];
+    }
 
     if (status == nil)
         return;
@@ -262,6 +504,7 @@ static bool TGMaterialMusicPlayerPreparing = false;
 
     if (itemChanged)
     {
+        [_sheetView setStateValue:@(++TGMaterialMusicPlayerTrackGeneration) forKey:OGMaterialPlayerStateTrackGeneration];
         NSString *title = status.item.title.length != 0 ? status.item.title : TGLocalized(@"OnegramPlayer.UnknownTrack");
         NSString *performer = status.item.performer.length != 0 ? status.item.performer : TGLocalized(@"OnegramPlayer.UnknownArtist");
         NSString *sourceTitle = [self sourceTitleForItem:status.item];
@@ -278,10 +521,9 @@ static bool TGMaterialMusicPlayerPreparing = false;
     {
         bool coverLoaded = TGObjectCompare(TGMaterialMusicPlayerSharedCoverKey, status.item.key);
         if (previousStatus == nil && !coverLoaded)
-        {
-            TGMaterialMusicPlayerSharedCoverKey = nil;
-            [_sheetView setCoverImage:nil];
-        }
+            [self applyCoverImage:nil forKey:nil];
+        else if (coverLoaded)
+            _coverImage = TGMaterialMusicPlayerSharedCoverImage;
         if (itemDownloaded || !coverLoaded)
             [self loadArtworkForItem:status.item];
     }
@@ -295,9 +537,12 @@ static bool TGMaterialMusicPlayerPreparing = false;
     [_sheetView setStateValue:@(MAX(0.1f, status.rate)) forKey:OGMaterialPlayerStateRate];
     [_sheetView setStateValue:@(!status.paused) forKey:OGMaterialPlayerStatePlaying];
     [_sheetView setStateValue:@(status.orderType == TGMusicPlayerOrderTypeShuffle) forKey:OGMaterialPlayerStateShuffle];
-    [_sheetView setStateValue:@(status.orderType == TGMusicPlayerOrderTypeOldestFirst) forKey:OGMaterialPlayerStateReversed];
+    [_sheetView setStateValue:@(status.orderType == TGMusicPlayerOrderTypeNewestFirst) forKey:OGMaterialPlayerStateReversed];
     [_sheetView setStateValue:@(status.repeatType == TGMusicPlayerRepeatTypeAll) forKey:OGMaterialPlayerStateRepeat];
     [_sheetView setStateValue:@(status.repeatType == TGMusicPlayerRepeatTypeOne) forKey:OGMaterialPlayerStateRepeatOne];
+    [_sheetView setStateValue:@(status.repeatType == TGMusicPlayerRepeatTypeOnce) forKey:OGMaterialPlayerStatePlayOnce];
+    [_lyricsView setStatus:status];
+    [_queueView setStatus:status];
 }
 
 - (void)loadArtworkForItem:(TGMusicPlayerItem *)item
@@ -314,8 +559,7 @@ static bool TGMaterialMusicPlayerPreparing = false;
         if (strongSelf == nil || !TGObjectCompare(strongSelf->_status.item.key, itemKey))
             return;
         UIImage *cover = [image isKindOfClass:[UIImage class]] ? image : nil;
-        TGMaterialMusicPlayerSharedCoverKey = cover != nil ? itemKey : nil;
-        [strongSelf->_sheetView setCoverImage:cover];
+        [strongSelf applyCoverImage:cover forKey:itemKey];
     }]];
 }
 
@@ -326,6 +570,8 @@ static bool TGMaterialMusicPlayerPreparing = false;
         [self dismissAnimated:true completion:nil];
         return;
     }
+    _playlist = playlist;
+    [_queueView setPlaylist:playlist];
 
     if (!_presented && !_dismissing)
     {
@@ -570,6 +816,8 @@ static bool TGMaterialMusicPlayerPreparing = false;
         return true;
     if (_dismissing || !_transitionStarted || _sheetContainer.hidden || _sheetContainer.layer.mask != nil)
         return false;
+    if (_editorPresenter != nil || _queueView != nil || (_lyricsView != nil && CGRectContainsPoint(_lyricsView.bounds, [_panRecognizer locationInView:_lyricsView])))
+        return false;
     CGPoint velocity = [_panRecognizer velocityInView:self];
     if (velocity.y <= 0.0f || fabs(velocity.y) < fabs(velocity.x))
         return false;
@@ -618,13 +866,32 @@ static bool TGMaterialMusicPlayerPreparing = false;
     else if ([action isEqualToString:OGMaterialPlayerActionSeek])
         [musicPlayer controlSeekToPosition:(CGFloat)[[payload objectForKey:@"progress"] doubleValue]];
     else if ([action isEqualToString:OGMaterialPlayerActionShuffle])
-        [musicPlayer controlOrder];
+        [musicPlayer controlSetOrderType:_status.orderType == TGMusicPlayerOrderTypeOldestFirst ? TGMusicPlayerOrderTypeShuffle : TGMusicPlayerOrderTypeOldestFirst];
     else if ([action isEqualToString:OGMaterialPlayerActionRepeat])
         [musicPlayer controlRepeat];
     else if ([action isEqualToString:OGMaterialPlayerActionDownload])
         [TGMusicPlayer toggleDownloadForItem:_status.item];
     else if ([action isEqualToString:OGMaterialPlayerActionVersions] && self.versionsPressed)
         self.versionsPressed(_sheetView, CGRectMake([payload[@"x"] floatValue], [payload[@"y"] floatValue], [payload[@"width"] floatValue], [payload[@"height"] floatValue]));
+    else if ([action isEqualToString:OGMaterialPlayerActionLike])
+    {
+        if (_likeTrack != nil)
+            [OGMusicCollection setLiked:![OGMusicCollection isLiked:_likeTrack] track:_likeTrack];
+    }
+    else if ([action isEqualToString:OGMaterialPlayerActionShare] && self.sharePressed != nil)
+        self.sharePressed([_sheetView convertRect:CGRectMake([payload[@"x"] floatValue], [payload[@"y"] floatValue], [payload[@"width"] floatValue], [payload[@"height"] floatValue]) toView:self]);
+    else if ([action isEqualToString:OGMaterialPlayerActionSpeed])
+        [self cycleRate];
+    else if ([action isEqualToString:OGMaterialPlayerActionLyrics])
+        [self toggleLyrics];
+    else if ([action isEqualToString:OGMaterialPlayerActionLyricsFrame])
+        [self showLyricsViewInFrame:CGRectMake([payload[@"x"] floatValue], [payload[@"y"] floatValue], [payload[@"width"] floatValue], [payload[@"height"] floatValue])];
+    else if ([action isEqualToString:OGMaterialPlayerActionQueue])
+        [self presentQueue];
+    else if ([action isEqualToString:OGMaterialPlayerActionPaletteChanged])
+        [self applyPalette];
+    else if ([action isEqualToString:OGMaterialPlayerActionOrder] && self.orderPressed != nil)
+        self.orderPressed();
     else if ([action isEqualToString:OGMaterialPlayerActionMore] && self.actionsPressed != nil)
         self.actionsPressed();
 }

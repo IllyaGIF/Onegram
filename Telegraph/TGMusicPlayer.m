@@ -24,6 +24,7 @@
 #import "TGNativeAudioPlayer.h"
 #import "OGMediaStreamServer.h"
 #import "OGTorrentAlbum.h"
+#import "OGMusicCollection.h"
 #import "OGRuTracker.h"
 #import "OGMediaFetchDescriptor+Telegraph.h"
 
@@ -279,6 +280,7 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
     SMetaDisposable *_continuationDisposable;
     id _continuationKey;
     NSArray *_continuationItems;
+    NSArray *_arrangedKeys;
     bool _continuationPending;
     bool _awaitingContinuation;
 #if OG_PLUGINS_AVAILABLE
@@ -1207,6 +1209,9 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
                 
                 [_nextItemDisposable setDisposable:nil];
                 
+                if (!item.isVoice)
+                    dispatch_async(dispatch_get_main_queue(), ^{ [OGMusicCollection observePlayback]; });
+                
                 if (_currentItemDisposable == nil)
                     _currentItemDisposable = [[SMetaDisposable alloc] init];
                 __block bool streaming = false;
@@ -1217,8 +1222,8 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
                 {
                     TGMusicPlayerItemAvailability availability = TGMusicPlayerItemAvailabilityUnpack([next longLongValue]);
                     TGMusicPlayer *strongSelf = OGCompatResolveMusicPlayer(selfRef);
-                    if (availability.downloaded && [item.media isKindOfClass:[TGDocumentMediaAttachment class]] && [item.key isKindOfClass:[NSNumber class]] && item.conversationId != 0 && !item.isVoice && !item.isVideo)
-                        [OGMusicChatTrack recordDocument:item.media peerId:item.conversationId messageId:[(NSNumber *)item.key intValue] title:item.title performer:item.performer duration:item.duration];
+                    if (availability.downloaded)
+                        [OGMusicChatTrack recordItem:item];
                     if (availability.downloaded && [item.media isKindOfClass:[OGTorrentTrack class]] && [OGTorrentAlbum savesPlayedTracks])
                     {
                         OGTorrentTrack *track = item.media;
@@ -1547,12 +1552,19 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
         }
         TGMusicPlayerPlaylist *playlist = incomingPlaylist;
         if (forceRestart || playlist == nil || playlist.voice)
+        {
             [self og_clearContinuation];
+            _arrangedKeys = nil;
+        }
         else if (_continuationItems.count != 0)
             playlist = [playlist playlistContinuedWithItems:_continuationItems ascending:[self og_continuationAscending]];
+        if (_arrangedKeys != nil)
+            playlist = [playlist playlistArrangedByKeys:_arrangedKeys];
         if (!TGObjectCompare(_currentPlaylist, playlist))
         {
             TGMusicPlayerPlaylist *previousPlaylist = _currentPlaylist;
+            if (previousPlaylist != nil && playlist != nil && previousPlaylist.voice != playlist.voice)
+                _rate = 1.0f;
             bool shuffle = [self storedOrderTypeValue] == TGMusicPlayerOrderTypeShuffle;
             
             _currentPlaylist = (previousPlaylist.items.count == 0 && shuffle) ? [playlist playlistWithShuffledItems] : playlist;
@@ -1666,6 +1678,8 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
             if (_continuationItems.count != 0 && _currentPlaylist != nil)
             {
                 _currentPlaylist = [_currentPlaylist playlistContinuedWithItems:_continuationItems ascending:[self og_continuationAscending]];
+                if (_arrangedKeys != nil)
+                    _currentPlaylist = [_currentPlaylist playlistArrangedByKeys:_arrangedKeys];
                 if (_currentStatus.item != nil)
                     [self setCurrentStatus:[[TGMusicPlayerStatus alloc] initWithItem:_currentStatus.item player:_player.audioPlayer position:[TGMusicPlayer itemPosition:_currentStatus.item inArray:_currentPlaylist.items] paused:_currentStatus.paused offset:_currentStatus.offset duration:_currentStatus.duration rate:_currentStatus.rate albumArt:_currentStatus.albumArt albumArtSync:_currentStatus.albumArtSync downloadedStatus:_currentStatus.downloadedStatus isVoice:_currentStatus.isVoice orderType:_currentStatus.orderType repeatType:_currentStatus.repeatType]];
             }
@@ -1713,6 +1727,17 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
 - (void)controlPause:(void (^)())completion
 {
     [self pauseMedia:completion];
+}
+
+- (void)prepareForRecording:(void (^)())completion
+{
+    [_queue dispatch:^
+    {
+        if (_currentPlaylist.voice || [TGOnegramSettings boolForKey:TGOnegramSettingPauseMusicOnRecording])
+            [self pauseMedia:completion];
+        else if (completion != nil)
+            completion();
+    }];
 }
 
 - (NSInteger)nextIndexWithIndex:(NSInteger)index items:(NSArray *)items forward:(bool)forward isVoice:(bool)isVoice allowReturn:(bool)allowReturn orderType:(TGMusicPlayerOrderType)orderType
@@ -1924,12 +1949,45 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
                 break;
         }
         
+        [self controlSetOrderType:orderType];
+    }];
+}
+
+- (void)controlSetOrderType:(TGMusicPlayerOrderType)orderType {
+    [_queue dispatch:^{
         [[NSUserDefaults standardUserDefaults] setObject:@(orderType) forKey:@"musicPlayerOrderType_v2"];
         
         if (orderType == TGMusicPlayerOrderTypeShuffle && ![_currentPlaylist hasShuffle])
             [self _setPlaylist:[_currentPlaylist playlistWithShuffledItems] initialItemKey:nil forceRestart:false];
         
         [self setCurrentStatus:[[TGMusicPlayerStatus alloc] initWithItem:_currentStatus.item player:_player.audioPlayer position:_currentStatus.position paused:_currentStatus.paused offset:_currentStatus.offset duration:_currentStatus.duration rate:_currentStatus.rate albumArt:_currentStatus.albumArt albumArtSync:_currentStatus.albumArtSync downloadedStatus:_currentStatus.downloadedStatus isVoice:_currentStatus.isVoice orderType:orderType repeatType:_currentStatus.repeatType]];
+    }];
+}
+
+- (void)controlMoveItem:(TGMusicPlayerItem *)item beforeItem:(TGMusicPlayerItem *)beforeItem
+{
+    id key = item.key;
+    id beforeKey = beforeItem.key;
+    if (key == nil || [key isEqual:beforeKey])
+        return;
+    [_queue dispatch:^
+    {
+        if (_currentPlaylist == nil || _currentPlaylist.voice)
+            return;
+        NSMutableArray *keys = [[NSMutableArray alloc] init];
+        for (TGMusicPlayerItem *listed in _currentPlaylist.items)
+        {
+            if (listed.key != nil)
+                [keys addObject:listed.key];
+        }
+        NSUInteger fromIndex = [keys indexOfObject:key];
+        if (fromIndex == NSNotFound)
+            return;
+        [keys removeObjectAtIndex:fromIndex];
+        NSUInteger toIndex = beforeKey != nil ? [keys indexOfObject:beforeKey] : NSNotFound;
+        [keys insertObject:key atIndex:toIndex != NSNotFound ? toIndex : keys.count];
+        _arrangedKeys = keys;
+        [self _setPlaylist:_currentPlaylist initialItemKey:nil forceRestart:false];
     }];
 }
 
@@ -1950,6 +2008,12 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
                 break;
         }
         
+        [self controlSetRepeatType:repeatType];
+    }];
+}
+
+- (void)controlSetRepeatType:(TGMusicPlayerRepeatType)repeatType {
+    [_queue dispatch:^{
         [[NSUserDefaults standardUserDefaults] setObject:@(repeatType) forKey:@"musicPlayerRepeatType_v1"];
          
         [self setCurrentStatus:[[TGMusicPlayerStatus alloc] initWithItem:_currentStatus.item player:_player.audioPlayer position:_currentStatus.position paused:_currentStatus.paused offset:_currentStatus.offset duration:_currentStatus.duration rate:_currentStatus.rate albumArt:_currentStatus.albumArt albumArtSync:_currentStatus.albumArtSync downloadedStatus:_currentStatus.downloadedStatus isVoice:_currentStatus.isVoice orderType:_currentStatus.orderType repeatType:repeatType]];
@@ -2142,7 +2206,7 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
 - (void)crossfadeIfNeeded
 {
     TGMusicPlayerItem *nextItem = _currentNextItem;
-    if (nextItem == nil || nextItem == _crossfadeItem || nextItem.isVoice || _currentPlaylist.voice || _currentStatus.isVoice || _currentStatus.paused || _currentStatus.repeatType == TGMusicPlayerRepeatTypeOne)
+    if (nextItem == nil || nextItem == _crossfadeItem || nextItem.isVoice || _currentPlaylist.voice || _currentStatus.isVoice || _currentStatus.paused || _currentStatus.repeatType == TGMusicPlayerRepeatTypeOne || _currentStatus.repeatType == TGMusicPlayerRepeatTypeOnce)
         return;
     if (TGObjectCompare(nextItem.key, _currentStatus.item.key) || [_player isPlaybackFinished] || [self crossfadeDurationAtCurrentPosition] <= 0.0)
         return;
@@ -2217,7 +2281,7 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
     [_queue dispatch:^
     {
         if (!_currentPlaylist.voice && ![_player isPlaybackFinished]) return;
-        bool waitsForManualDownload = OGPlatformMediaDownloadsRequireUserAction() && _currentNextItem != nil && _currentStatus.repeatType != TGMusicPlayerRepeatTypeOne;
+        bool waitsForManualDownload = OGPlatformMediaDownloadsRequireUserAction() && _currentNextItem != nil && _currentStatus.repeatType != TGMusicPlayerRepeatTypeOne && _currentStatus.repeatType != TGMusicPlayerRepeatTypeOnce;
         if (waitsForManualDownload && [self og_compat_storedPathForItem:_currentNextItem] == nil)
         {
             [self controlPause];
@@ -2233,6 +2297,11 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
             return;
         }
         if (_currentStatus.item != nil && !_currentPlaylist.voice && [[TGOnegramSleepTimer instance] consumeEndOfTrack])
+        {
+            [self og_pauseFinishedTrack];
+            return;
+        }
+        if (_currentStatus.item != nil && !_currentPlaylist.voice && _currentStatus.repeatType == TGMusicPlayerRepeatTypeOnce)
         {
             [self og_pauseFinishedTrack];
             return;
@@ -2269,6 +2338,7 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
 								[self requestControlsWithPlay:true];
                                 
                                 _playlistFinishedPipe.sink(metadata);
+                                _rate = 1.0f;
                             } else {
                                 if (_currentStatus.repeatType == TGMusicPlayerRepeatTypeNone)
                                 {
@@ -2281,7 +2351,6 @@ static const NSUInteger TGMusicPlayerContinuationLimit = 10;
                                     [self playMediaFromItem:_currentPlaylist.voice || _currentStatus.orderType == TGMusicPlayerOrderTypeOldestFirst ? items.firstObject : items.lastObject force:force];
                                 }
                             }
-                            _rate = 1.0f;
                         }
                         else
                         {

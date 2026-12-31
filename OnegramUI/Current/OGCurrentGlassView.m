@@ -331,6 +331,14 @@ static void OGCurrentGlassSetLayerFrame(CALayer *layer, CGRect frame, CABasicAni
     [self setNeedsLayout];
 }
 
+- (void)setSolidColor:(UIColor *)solidColor
+{
+    if (_solidColor == solidColor || [_solidColor isEqual:solidColor])
+        return;
+    _solidColor = solidColor;
+    [self setNeedsLayout];
+}
+
 - (void)setDark:(BOOL)dark
 {
     if (_dark == dark)
@@ -366,6 +374,8 @@ static void OGCurrentGlassSetLayerFrame(CALayer *layer, CGRect frame, CABasicAni
 
 - (UIColor *)fillColor
 {
+    if (_solidColor != nil)
+        return _solidColor;
     switch (_tint)
     {
         case OGCurrentGlassTintPanel:
@@ -389,7 +399,7 @@ static void OGCurrentGlassSetLayerFrame(CALayer *layer, CGRect frame, CABasicAni
 
 - (void)updateBackdropLayer
 {
-    BOOL live = _level == OGCurrentGlassLevelLive;
+    BOOL live = _level == OGCurrentGlassLevelLive && _solidColor == nil;
     if (!live)
     {
         [_backdropLayer removeFromSuperlayer];
@@ -445,7 +455,7 @@ static void OGCurrentGlassSetLayerFrame(CALayer *layer, CGRect frame, CABasicAni
     UIColor *fillColor = [self fillColor];
     CGFloat components[4];
     OGCurrentGlassColorComponents(fillColor, components);
-    NSString *appearance = [NSString stringWithFormat:@"%.2f:%d:%d:%d:%d:%.3f:%.3f:%.3f:%.3f", radius, _level, _tint, _dark ? 1 : 0, _sharpBackdrop ? 1 : 0, components[0], components[1], components[2], components[3]];
+    NSString *appearance = [NSString stringWithFormat:@"%.2f:%d:%d:%d:%d:%d:%.3f:%.3f:%.3f:%.3f", radius, _solidColor != nil ? 1 : 0, _level, _tint, _dark ? 1 : 0, _sharpBackdrop ? 1 : 0, components[0], components[1], components[2], components[3]];
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -453,8 +463,16 @@ static void OGCurrentGlassSetLayerFrame(CALayer *layer, CGRect frame, CABasicAni
     if (![appearance isEqualToString:_appliedAppearance])
     {
         _appliedAppearance = appearance;
-        OGCurrentGlassApplyStretchableImage(_shadowLayer, OGCurrentGlassShadowImage(radius), radius);
-        OGCurrentGlassApplyStretchableImage(_foregroundLayer, OGCurrentGlassForegroundImage(radius, fillColor, [self borderFactor], _dark), radius);
+        BOOL solid = _solidColor != nil;
+        _shadowLayer.hidden = solid;
+        _foregroundLayer.hidden = solid;
+        _backdropContainerLayer.masksToBounds = !solid;
+        _backdropContainerLayer.backgroundColor = solid ? _solidColor.CGColor : NULL;
+        if (!solid)
+        {
+            OGCurrentGlassApplyStretchableImage(_shadowLayer, OGCurrentGlassShadowImage(radius), radius);
+            OGCurrentGlassApplyStretchableImage(_foregroundLayer, OGCurrentGlassForegroundImage(radius, fillColor, [self borderFactor], _dark), radius);
+        }
         [self updateBackdropLayer];
     }
 

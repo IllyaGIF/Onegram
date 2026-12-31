@@ -5,17 +5,13 @@
 #include "base/memory.h"
 
 #include <lexbor/core/lexbor.h>
-#include <lexbor/html/encoding.h>
 #include <lexbor/html/parser.h>
+#include <lexbor/html/tokenizer/state.h>
 #include <lexbor/html/interfaces/template_element.h>
 
 namespace mh::dom {
 
 namespace {
-
-constexpr usize kSniffLimit = 1024;
-constexpr usize kDecodeBatch = 1024;
-const lxb_codepoint_t kReplacement[] = { 0xfffd };
 
 void* lexborMalloc(size_t size)
 {
@@ -42,17 +38,6 @@ void lexborFree(void* pointer)
 }
 
 bool g_memoryReady = false;
-
-const lxb_encoding_data_t* encodingForLabel(StringView label)
-{
-    label = label.trimmedAsciiWhitespace();
-    if (label.isEmpty())
-        return nullptr;
-    const lxb_encoding_data_t* data = lxb_encoding_data_by_pre_name(reinterpret_cast<const lxb_char_t*>(label.data()), label.length());
-    if (!data || data->encoding == LXB_ENCODING_DEFAULT || data->encoding == LXB_ENCODING_AUTO || data->encoding == LXB_ENCODING_UNDEFINED)
-        return nullptr;
-    return data;
-}
 
 const lxb_encoding_data_t* encodingFromBom(const u8* bytes, usize size, usize& skip)
 {
@@ -128,49 +113,22 @@ private:
     Vector<u8, Pool::Dom>& m_output;
 };
 
-void appendCodePoints(Vector<u8, Pool::Dom>& output, const lxb_codepoint_t* points, usize count)
+bool decodeBytes(const lxb_encoding_data_t& encoding, LegacyDecoder& legacy, Utf8Decoder& utf8, Vector<u8, Pool::Dom>& output, const u8* data, usize length)
 {
-    for (usize index = 0; index < count; ++index) {
-        u8 encoded[4];
-        output.append(encoded, encodeUtf8(points[index], encoded));
-    }
+    if (encoding.encoding != LXB_ENCODING_UTF_8)
+        return legacy.decode(data, length, output);
+    OutputSink sink(output);
+    utf8.decode(data, length, sink);
+    return true;
 }
 
-void decodeBytes(const lxb_encoding_data_t& encoding, lxb_encoding_decode_t& legacy,
-    Utf8Decoder& utf8, Vector<u8, Pool::Dom>& output, const u8* data, usize length)
+bool finishDecoding(const lxb_encoding_data_t& encoding, LegacyDecoder& legacy, Utf8Decoder& utf8, Vector<u8, Pool::Dom>& output)
 {
-    if (!length)
-        return;
-    if (encoding.encoding == LXB_ENCODING_UTF_8) {
-        OutputSink sink(output);
-        utf8.decode(data, length, sink);
-        return;
-    }
-    lxb_codepoint_t buffer[kDecodeBatch];
-    const lxb_char_t* cursor = data;
-    const lxb_char_t* end = data + length;
-    while (true) {
-        lxb_encoding_decode_buf_set(&legacy, buffer, kDecodeBatch);
-        lxb_encoding_decode_replace_set(&legacy, kReplacement, 1);
-        const auto status = encoding.decode(&legacy, &cursor, end);
-        appendCodePoints(output, buffer, lxb_encoding_decode_buf_used(&legacy));
-        if (status != LXB_STATUS_SMALL_BUFFER)
-            break;
-    }
-}
-
-void finishDecoding(const lxb_encoding_data_t& encoding, lxb_encoding_decode_t& legacy, Utf8Decoder& utf8, Vector<u8, Pool::Dom>& output)
-{
-    if (encoding.encoding == LXB_ENCODING_UTF_8) {
-        OutputSink sink(output);
-        utf8.finish(sink);
-    } else {
-        lxb_codepoint_t buffer[4];
-        lxb_encoding_decode_buf_set(&legacy, buffer, 4);
-        lxb_encoding_decode_replace_set(&legacy, kReplacement, 1);
-        lxb_encoding_decode_finish(&legacy);
-        appendCodePoints(output, buffer, lxb_encoding_decode_buf_used(&legacy));
-    }
+    if (encoding.encoding != LXB_ENCODING_UTF_8)
+        return legacy.finish(output);
+    OutputSink sink(output);
+    utf8.finish(sink);
+    return true;
 }
 
 }
@@ -188,12 +146,15 @@ Document::Document(AtomTable& atoms)
     , m_arena(Pool::Dom, 32 * 1024)
 {
     initializeMemory();
+    m_releaseMode = defaultNodeReleaseMode();
 }
 
 Document::~Document()
 {
     if (m_document && m_ownsDocument) {
         restoreParserCallback();
+        if (m_releaseQueue && m_releaseQueue->releasedElements)
+            recycleElementData();
         for (ElementData* data : m_elementData) {
             releaseClasses(*data);
             releaseFormControl(*data);
@@ -202,6 +163,36 @@ Document::~Document()
         }
         lxb_html_document_destroy(m_document);
     }
+    destroyReleaseQueue();
+}
+
+void Document::setCustomStates(Element* element, Vector<Atom, Pool::Dom>&& states)
+{
+    ElementData* data = ensureData(element);
+    if (!data)
+        return;
+    if (states.isEmpty()) {
+        data->customFlags &= ~kCustomStates;
+        m_customStates.remove(element);
+        return;
+    }
+    data->customFlags |= kCustomStates;
+    m_customStates.set(element, move(states));
+}
+
+bool Document::hasCustomState(Element* element, Atom name) const
+{
+    const ElementData* data = dom::data(element);
+    if (!data || !(data->customFlags & kCustomStates))
+        return false;
+    const auto* states = m_customStates.find(element);
+    if (!states)
+        return false;
+    for (Atom state : *states) {
+        if (state == name)
+            return true;
+    }
+    return false;
 }
 
 Element* Document::manualSlot(Node* node) const
@@ -269,6 +260,7 @@ bool Document::begin(StringView transportCharset, StringView fallbackCharset)
     if (!m_document)
         return false;
     m_document->dom_document.user = this;
+    m_document->iframe_srcdoc = m_srcdoc ? m_document : nullptr;
     lxb_html_document_scripting_set(m_document, m_scripting);
     m_transport = transportCharset;
     m_fallback = fallbackCharset;
@@ -284,8 +276,9 @@ bool Document::beginParser()
     m_parserCallback = parser->tkz->callback_token_done;
     m_parserContext = parser->tkz->callback_token_ctx;
     lxb_html_tokenizer_callback_token_done_set(parser->tkz, &Document::parserToken, this);
-    parser->tree->element_hook = &Document::parserElement;
+    parser->tree->element_hook = &Document::parserElementCreated;
     parser->tree->element_hook_ctx = this;
+    parser->tree->move_hook = m_recordsParserMoves ? &Document::parserMoved : nullptr;
     m_started = false;
     m_failed = false;
     return true;
@@ -304,6 +297,16 @@ void resetHtmlDocumentTree(lxb_html_document_t* document)
     document->ready_state = LXB_HTML_DOCUMENT_READY_STATE_UNDEF;
 }
 
+bool Document::beginPlainText()
+{
+    static constexpr char kPrefix[] = "<pre style=\"word-wrap: break-word; white-space: pre-wrap;\">\n";
+    if (lxb_html_document_parse_chunk(m_document, reinterpret_cast<const lxb_char_t*>(kPrefix), sizeof(kPrefix) - 1) != LXB_STATUS_OK)
+        return false;
+    auto* parser = static_cast<lxb_html_parser_t*>(m_document->dom_document.parser);
+    parser->tkz->state = lxb_html_tokenizer_state_plaintext_before;
+    return true;
+}
+
 bool Document::restartHtmlParser()
 {
     restoreParserCallback();
@@ -316,16 +319,77 @@ bool Document::restartHtmlParser()
     m_parserOffset = 0;
     m_pausedScript = nullptr;
     m_parserElements.clear();
+    m_parserMoves.clear();
     m_parserEnded = false;
     m_inputEnded = false;
     m_sniffing = false;
     m_pauseForScripts = true;
     return beginParser() && startDecoding(lxb_encoding_data(LXB_ENCODING_UTF_8));
 }
+void Document::linkForm(lxb_html_tree_t* tree, Element* element)
+{
+    if (!tree->form || isFormAssociatedCustomElement(element) || (!isListedControl(element) && tagId(element) != LXB_TAG_IMG))
+        return;
+    Node* form = lxb_dom_interface_node(tree->form);
+    Node* root = lxb_html_tree_current_node(tree);
+    for (; root->parent; root = root->parent) {
+        if (root == form)
+            return;
+    }
+    if (root != form && root == treeRoot(form))
+        m_formLinks.set(element, asElement(form));
+}
+
+Element* Document::linkedForm(Element* control) const
+{
+    Element* const* form = m_formLinks.find(control);
+    return form ? *form : nullptr;
+}
+
+void Document::dropFormLinks(Node* removed)
+{
+    if (m_formLinks.isEmpty())
+        return;
+    const auto within = [removed](Element* element) {
+        Node* node = asNode(element);
+        while (node && node != removed)
+            node = node->parent;
+        return node != nullptr;
+    };
+    Vector<Element*, Pool::Dom> dropped;
+    m_formLinks.forEach([&](Element* control, Element* form) {
+        if (within(control) != within(form))
+            dropped.push(control);
+    });
+    for (Element* control : dropped)
+        m_formLinks.remove(control);
+}
+
+void Document::recordParserMoves(bool records)
+{
+    m_recordsParserMoves = records;
+    if (m_parserCallback)
+        static_cast<lxb_html_parser_t*>(m_document->dom_document.parser)->tree->move_hook = records ? &Document::parserMoved : nullptr;
+}
+
+void Document::parserMoved(lxb_html_tree_t*, Node* node, bool inserted, void* context)
+{
+    static_cast<Document*>(context)->m_parserMoves.push({ node->parent, node, node->prev, node->next, inserted });
+}
+
+Element* Document::parserElementCreated(lxb_html_tree_t* tree, Element* element, lxb_html_token_t* token, bool attributesDone, void* context)
+{
+    if (token)
+        element = parserElement(tree, element, token, attributesDone, context);
+    if (attributesDone && element)
+        static_cast<Document*>(context)->refreshElement(element);
+    return element;
+}
+
 Element* Document::parserElement(lxb_html_tree_t* tree, Element* element, lxb_html_token_t* token, bool attributesDone, void* context)
 {
     auto& self = *static_cast<Document*>(context);
-    if (!self.m_parserElementHook || !isHtml(element))
+    if (!isHtml(element))
         return element;
     for (usize i = 0; i < tree->open_elements->length; ++i) {
         auto* node = static_cast<Node*>(tree->open_elements->list[i]);
@@ -337,6 +401,10 @@ Element* Document::parserElement(lxb_html_tree_t* tree, Element* element, lxb_ht
         if (!declarative)
             return element;
     }
+    if (attributesDone)
+        self.linkForm(tree, element);
+    if (!self.m_parserElementHook)
+        return element;
     if (!attributesDone) {
         bool formatting = false;
         switch (tagId(element)) {
@@ -395,6 +463,60 @@ Element* Document::parserElement(lxb_html_tree_t* tree, Element* element, lxb_ht
     return element;
 }
 
+static bool rearrangesOpenElements(const lxb_html_tree_t& tree, const lxb_html_token_t& token)
+{
+    const usize depth = tree.open_elements->length;
+    const bool closes = token.type & LXB_HTML_TOKEN_TYPE_CLOSE;
+    switch (token.tag_id) {
+    case LXB_TAG_HTML:
+        return !closes && depth;
+    case LXB_TAG_BODY:
+    case LXB_TAG_FRAMESET:
+        return !closes && depth > 1;
+    case LXB_TAG_A: case LXB_TAG_NOBR:
+        break;
+    case LXB_TAG_B: case LXB_TAG_BIG: case LXB_TAG_CODE: case LXB_TAG_EM:
+    case LXB_TAG_FONT: case LXB_TAG_I: case LXB_TAG_S: case LXB_TAG_SMALL:
+    case LXB_TAG_STRIKE: case LXB_TAG_STRONG: case LXB_TAG_TT: case LXB_TAG_U:
+        if (!closes)
+            return false;
+        break;
+    default:
+        return false;
+    }
+    const auto opens = [&](usize index) {
+        const auto* node = static_cast<const Node*>(tree.open_elements->list[index]);
+        return node->ns == LXB_NS_HTML && node->local_name == token.tag_id;
+    };
+    if (closes && depth && opens(depth - 1))
+        return false;
+    for (usize index = depth; index-- > 0;) {
+        if (opens(index))
+            return true;
+    }
+    return false;
+}
+
+bool Document::takeParserRearranged()
+{
+    const bool rearranged = m_parserRearranged;
+    m_parserRearranged = false;
+    return rearranged;
+}
+
+void Document::collectOpenElements(Vector<Element*, Pool::Dom>& elements) const
+{
+    const auto* parser = m_document ? static_cast<const lxb_html_parser_t*>(m_document->dom_document.parser) : nullptr;
+    if (!parser || m_parserEnded)
+        return;
+    const lexbor_array_t& open = *parser->tree->open_elements;
+    for (usize index = 0; index < open.length; ++index) {
+        auto* node = static_cast<Node*>(open.list[index]);
+        if (isElement(node))
+            elements.push(asElement(node));
+    }
+}
+
 lxb_html_token_t* Document::parserToken(lxb_html_tokenizer_t* tokenizer, lxb_html_token_t* token, void* context)
 {
     auto& self = *static_cast<Document*>(context);
@@ -404,7 +526,10 @@ lxb_html_token_t* Document::parserToken(lxb_html_tokenizer_t* tokenizer, lxb_htm
     const bool scriptEnd = self.m_pauseForScripts && (token->type & LXB_HTML_TOKEN_TYPE_CLOSE)
         && token->tag_id == LXB_TAG_SCRIPT && isElement(current) && current->local_name == LXB_TAG_SCRIPT
         && (current->ns == LXB_NS_HTML || current->ns == LXB_NS_SVG);
+    const bool rearranges = rearrangesOpenElements(*tree, *token);
+    self.m_parserRearranged |= rearranges;
     lxb_html_token_t* result = self.m_parserCallback(tokenizer, token, self.m_parserContext);
+    self.m_parserRearranged |= rearranges;
     if (result && !self.m_parserElements.isEmpty())
         tokenizer->pause_after_token = true;
     if (result && scriptEnd && lxb_html_tree_current_node(tree) != current && shadowIncludingRoot(current) == self.root()) {
@@ -434,6 +559,8 @@ lxb_html_token_t* Document::parserToken(lxb_html_tokenizer_t* tokenizer, lxb_htm
     fragment->node.user = host;
     self.noteShadowRoot();
     lxb_dom_node_remove(marker);
+    if (!self.m_parserMoves.isEmpty() && self.m_parserMoves.last().node == marker)
+        self.m_parserMoves.pop();
     self.m_parserTemplates.push(marker);
     return result;
 }
@@ -446,6 +573,7 @@ void Document::restoreParserCallback()
     lxb_html_tokenizer_callback_token_done_set(parser->tkz, m_parserCallback, m_parserContext);
     parser->tree->element_hook = nullptr;
     parser->tree->element_hook_ctx = nullptr;
+    parser->tree->move_hook = nullptr;
     m_parserCallback = nullptr;
     m_parserTokenElements.clear();
     for (auto* snapshot : m_parserTokenSnapshots)
@@ -462,13 +590,15 @@ bool Document::startDecoding(const lxb_encoding_data_t* encoding)
     m_started = true;
     if (encoding->encoding == LXB_ENCODING_UTF_8)
         return true;
-    return lxb_encoding_decode_init(&m_decoder, encoding, nullptr, 0) == LXB_STATUS_OK;
+    return m_decoder.begin(*encoding, LegacyDecoder::Errors::Replace);
 }
 
 bool Document::feedUtf8(const u8* data, usize length)
 {
     if (!length)
         return true;
+    if (m_markupObserver)
+        m_markupObserver(m_markupContext, StringView(reinterpret_cast<const char*>(data), length));
     if (!m_pauseForScripts)
         return lxb_html_document_parse_chunk(m_document, data, length) == LXB_STATUS_OK;
     m_pendingMarkup.append(data, length);
@@ -489,6 +619,10 @@ bool Document::pumpParser(usize leave, bool canFinish)
             return false;
         }
         m_parserOffset += parser->tkz->last - first;
+        if (!canFinish && !m_pausedScript && pendingMarkup() <= leave && lxb_html_tokenizer_flush_text(parser->tkz) != LXB_STATUS_OK) {
+            m_failed = true;
+            return false;
+        }
     }
     if (!m_pausedScript && m_parserElements.isEmpty() && !parserHasInput()) {
         m_pendingMarkup.clear();
@@ -505,6 +639,15 @@ bool Document::pumpParser(usize leave, bool canFinish)
         }
     }
     return true;
+}
+
+void Document::discardInput()
+{
+    m_pendingMarkup.clear();
+    m_parserOffset = 0;
+    m_sniffing = false;
+    m_sniffBuffer.clear();
+    m_inputEnded = true;
 }
 
 bool Document::insertMarkup(StringView markup, usize leave)
@@ -526,8 +669,7 @@ bool Document::insertMarkup(StringView markup, usize leave)
 bool Document::feed(const u8* data, usize length)
 {
     m_output.clear();
-    decodeBytes(*m_encoding, m_decoder, m_utf8, m_output, data, length);
-    return feedUtf8(m_output.data(), m_output.size());
+    return decodeBytes(*m_encoding, m_decoder, m_utf8, m_output, data, length) && feedUtf8(m_output.data(), m_output.size());
 }
 
 bool Document::resolveEncoding()
@@ -538,20 +680,9 @@ bool Document::resolveEncoding()
     const auto* chosen = encodingFromBom(bytes, size, skip);
     if (!chosen)
         chosen = encodingForLabel(m_transport);
-    if (!chosen && size) {
-        lxb_html_encoding_t sniff;
-        if (lxb_html_encoding_init(&sniff) == LXB_STATUS_OK) {
-            usize limit = size < kSniffLimit ? size : kSniffLimit;
-            if (lxb_html_encoding_determine(&sniff, bytes, bytes + limit) == LXB_STATUS_OK && lxb_html_encoding_meta_length(&sniff)) {
-                lxb_html_encoding_entry_t* entry = lxb_html_encoding_meta_entry(&sniff, 0);
-                chosen = encodingForLabel(StringView(reinterpret_cast<const char*>(entry->name), static_cast<usize>(entry->end - entry->name)));
-                if (chosen && (chosen->encoding == LXB_ENCODING_UTF_16BE || chosen->encoding == LXB_ENCODING_UTF_16LE))
-                    chosen = lxb_encoding_data(LXB_ENCODING_UTF_8);
-                if (chosen && chosen->encoding == LXB_ENCODING_X_USER_DEFINED)
-                    chosen = lxb_encoding_data(LXB_ENCODING_WINDOWS_1252);
-            }
-            lxb_html_encoding_destroy(&sniff, false);
-        }
+    if (!chosen) {
+        m_charsetScanner.scan(bytes, size);
+        chosen = m_charsetScanner.encoding();
     }
     if (!chosen)
         chosen = encodingForLabel(m_fallback);
@@ -574,15 +705,17 @@ bool Document::append(const u8* data, usize length)
         return false;
     if (m_sniffing) {
         m_sniffBuffer.append(data, length);
-        if (m_sniffBuffer.size() < kSniffLimit) {
-            const usize size = m_sniffBuffer.size();
-            const u8* bytes = m_sniffBuffer.data();
-            const bool couldBeBom = size == 0
-                || (size == 1 && (bytes[0] == 0xef || bytes[0] == 0xfe || bytes[0] == 0xff))
-                || (size == 2 && bytes[0] == 0xef && bytes[1] == 0xbb);
-            if (couldBeBom || !encodingForLabel(m_transport))
-                return true;
-        }
+        const usize size = m_sniffBuffer.size();
+        const u8* bytes = m_sniffBuffer.data();
+        usize skip = 0;
+        const bool couldBeBom = size == 0
+            || (size == 1 && (bytes[0] == 0xef || bytes[0] == 0xfe || bytes[0] == 0xff))
+            || (size == 2 && bytes[0] == 0xef && bytes[1] == 0xbb);
+        if (couldBeBom)
+            return true;
+        if (!encodingFromBom(bytes, size, skip) && !encodingForLabel(m_transport)
+            && (size < MetaCharsetScanner::kPrescanLength || !m_charsetScanner.scan(bytes, size)))
+            return true;
         m_sniffing = false;
         return resolveEncoding();
     }
@@ -614,8 +747,7 @@ bool Document::finish()
             return false;
     }
     m_output.clear();
-    finishDecoding(*m_encoding, m_decoder, m_utf8, m_output);
-    if (!feedUtf8(m_output.data(), m_output.size()))
+    if (!finishDecoding(*m_encoding, m_decoder, m_utf8, m_output) || !feedUtf8(m_output.data(), m_output.size()))
         return false;
     if (m_pauseForScripts) {
         m_inputEnded = true;
@@ -643,6 +775,31 @@ bool Document::parseInert(lxb_html_document_t& target, const u8* bytes, usize le
         && append(bytes, length) && finish();
 }
 
+bool Document::knowsEncoding(StringView label)
+{
+    return encodingForLabel(label);
+}
+
+StringView Document::declaredSheetEncoding(const u8* bytes, usize length)
+{
+    constexpr usize kDeclarationLimit = 1024;
+    constexpr StringView opening = "@charset \"";
+    const StringView start(reinterpret_cast<const char*>(bytes), length < kDeclarationLimit ? length : kDeclarationLimit);
+    if (!start.startsWith(opening))
+        return {};
+    usize end = opening.length();
+    while (end < start.length() && start[end] != '"')
+        ++end;
+    if (end + 1 >= start.length() || start[end + 1] != ';')
+        return {};
+    const auto* encoding = encodingForLabel(start.substring(opening.length(), end - opening.length()));
+    if (!encoding)
+        return {};
+    if (encoding->encoding == LXB_ENCODING_UTF_16BE || encoding->encoding == LXB_ENCODING_UTF_16LE)
+        encoding = lxb_encoding_data(LXB_ENCODING_UTF_8);
+    return StringView::fromCString(reinterpret_cast<const char*>(encoding->name));
+}
+
 bool Document::decodeText(const u8* bytes, usize length, StringView charset, Vector<u8, Pool::Dom>& output)
 {
     usize skip;
@@ -651,13 +808,11 @@ bool Document::decodeText(const u8* bytes, usize length, StringView charset, Vec
         encoding = encodingForLabel(charset);
     if (!encoding)
         encoding = lxb_encoding_data(LXB_ENCODING_UTF_8);
-    lxb_encoding_decode_t legacy {};
-    if (encoding->encoding != LXB_ENCODING_UTF_8 && lxb_encoding_decode_init(&legacy, encoding, nullptr, 0) != LXB_STATUS_OK)
+    LegacyDecoder legacy;
+    if (encoding->encoding != LXB_ENCODING_UTF_8 && !legacy.begin(*encoding, LegacyDecoder::Errors::Replace))
         return false;
     Utf8Decoder utf8;
-    decodeBytes(*encoding, legacy, utf8, output, skip ? bytes + skip : bytes, length - skip);
-    finishDecoding(*encoding, legacy, utf8, output);
-    return true;
+    return decodeBytes(*encoding, legacy, utf8, output, skip ? bytes + skip : bytes, length - skip) && finishDecoding(*encoding, legacy, utf8, output);
 }
 
 bool Document::parse(StringView html)
@@ -671,7 +826,12 @@ bool Document::parse(StringView html)
 
 Element* Document::documentElement() const
 {
-    return m_document ? lxb_dom_document_element(&m_document->dom_document) : nullptr;
+    if (!m_document)
+        return nullptr;
+    Node* child = lxb_dom_interface_node(m_document)->first_child;
+    while (child && child->type != LXB_DOM_NODE_TYPE_ELEMENT)
+        child = child->next;
+    return child ? lxb_dom_interface_element(child) : nullptr;
 }
 
 bool Document::quirks() const
@@ -699,16 +859,41 @@ ElementData* Document::ensureData(Element* element)
     ElementData* data = static_cast<ElementData*>(element->node.user);
     if (data)
         return data;
-    data = m_arena.make<ElementData>();
-    *data = ElementData {};
+    if (m_spareElementData.isEmpty()) {
+        data = m_arena.make<ElementData>();
+    } else {
+        data = m_spareElementData.last();
+        m_spareElementData.pop();
+        *data = ElementData {};
+    }
     element->node.user = data;
     m_elementData.push(data);
     return data;
 }
 
+void Document::discardElementsAfter(usize count)
+{
+    while (m_elementData.size() > count) {
+        releaseClasses(*m_elementData.last());
+        m_spareElementData.push(m_elementData.last());
+        m_elementData.pop();
+    }
+}
+
 void Document::setClasses(ElementData& data, StringView value)
 {
     releaseClasses(data);
+    usize unbroken = 0;
+    while (unbroken < value.length() && !isAsciiWhitespace(value[unbroken]))
+        ++unbroken;
+    if (unbroken == value.length()) {
+        if (unbroken) {
+            data.inlineClass = m_atoms.intern(value);
+            data.classes = &data.inlineClass;
+            data.classCount = 1;
+        }
+        return;
+    }
     usize count = 0;
     for (usize index = 0; index < value.length();) {
         while (index < value.length() && isAsciiWhitespace(value[index]))
@@ -737,11 +922,48 @@ void Document::setClasses(ElementData& data, StringView value)
     data.classCount = static_cast<u32>(count);
 }
 
-void Document::refreshElement(Element* element)
+Atom Document::tagAtom(Element* element)
+{
+    const uintptr_t id = asNode(element)->local_name;
+    if (id >= LXB_TAG__LAST_ENTRY) {
+        const Atom atom = m_atoms.internAsciiLowercase(localName(element));
+        m_hasMixedCaseTags |= m_atoms.string(atom) != localName(element);
+        return atom;
+    }
+    Atom& known = m_tagAtoms[id];
+    if (known == Atom())
+        known = m_atoms.internAsciiLowercase(localName(element));
+    return known;
+}
+
+bool Document::hasMetTag(Atom name) const
+{
+    if (m_hasMixedCaseTags)
+        return true;
+    const StringView text = m_atoms.string(name);
+    const auto* tag = lxb_tag_data_by_name(m_document->dom_document.tags, reinterpret_cast<const lxb_char_t*>(text.data()), text.length());
+    return !tag || tag->tag_id >= LXB_TAG__LAST_ENTRY || m_tagAtoms[tag->tag_id] != Atom();
+}
+
+void Document::announceDetails(Element* element)
+{
+    if (m_detailsHook && isHtml(element) && tagId(element) == LXB_TAG_DETAILS && (hasAttribute(element, "open") || hasAttribute(element, "name")))
+        m_detailsHook(m_detailsContext, element);
+}
+
+void Document::refreshElement(Element* element, bool announces)
 {
     ElementData* data = ensureData(element);
-    StringView name = localName(element);
-    data->tag = m_atoms.internAsciiLowercase(name);
+    if (data->tag == Atom()) {
+        data->tag = tagAtom(element);
+        if (announces)
+            announceDetails(element);
+    }
+    if (!m_hasMediaElements && (tagId(element) == LXB_TAG_AUDIO || tagId(element) == LXB_TAG_VIDEO)) {
+        m_hasMediaElements = true;
+        if (m_mediaElementHook)
+            m_mediaElementHook(m_mediaElementContext);
+    }
     size_t idLength = 0;
     const lxb_char_t* id = lxb_dom_element_id(element, &idLength);
     data->id = id && idLength ? m_atoms.intern(StringView(reinterpret_cast<const char*>(id), idLength)) : Atom();
@@ -751,34 +973,99 @@ void Document::refreshElement(Element* element)
         setClasses(*data, StringView(reinterpret_cast<const char*>(classes), classLength));
     else
         releaseClasses(*data);
+    element->class_marks = 0;
+    for (u32 index = 0; index < data->classCount; ++index)
+        element->class_marks |= classMark(data->classes[index]);
 }
 
-void Document::setModal(Element* element, bool modal)
+static bool staysInTopLayer(Element* element, ElementState kind)
+{
+    return kind == kStateFullscreen || hasAttribute(element, kind == kStateModal ? StringView("open") : StringView("popover"));
+}
+
+void Document::setTopLayer(Element* element, ElementState kind, bool present)
 {
     ElementData* entry = ensureData(element);
     for (usize i = 0; i < m_topLayer.size(); ++i) {
         if (m_topLayer[i] == element) {
-            if (!modal) {
+            if (!present && (entry->state & kind)) {
                 m_topLayer.remove(i);
-                entry->state &= ~kStateModal;
+                entry->state &= ~kind;
+                if (kind == kStateFullscreen)
+                    markFullscreenAncestors();
             }
             return;
         }
     }
-    if (modal && shadowIncludingRoot(asNode(element)) == root() && hasAttribute(element, "open")) {
+    if (present && shadowIncludingRoot(asNode(element)) == root() && staysInTopLayer(element, kind)) {
         m_topLayer.push(element);
-        entry->state |= kStateModal;
+        entry->state |= kind;
+        if (kind == kStateFullscreen)
+            markFullscreenAncestors();
     }
+}
+
+void Document::markFullscreenAncestors()
+{
+    for (ElementData* data : m_elementData)
+        data->state &= ~kStateFullscreenAncestor;
+    for (Element* element : m_topLayer) {
+        if (!(data(element)->state & kStateFullscreen))
+            continue;
+        for (Node* node = asNode(element)->parent; node;) {
+            if (isElement(node))
+                ensureData(asElement(node))->state |= kStateFullscreenAncestor;
+            Element* host = shadowHost(node);
+            node = host ? asNode(host) : node->parent;
+        }
+    }
+}
+
+void Document::setFullscreen(Element* element, bool fullscreen, bool requestedFrame)
+{
+    u32& state = ensureData(element)->state;
+    state = requestedFrame ? state | kStateFullscreenFrame : state & ~kStateFullscreenFrame;
+    if (element != documentElement()) {
+        setTopLayer(element, kStateFullscreen, fullscreen);
+        return;
+    }
+    ElementData* entry = ensureData(element);
+    entry->state = fullscreen ? entry->state | kStateFullscreen : entry->state & ~kStateFullscreen;
+}
+
+bool Document::hasModal() const
+{
+    for (Element* element : m_topLayer) {
+        if (data(element)->state & kStateModal)
+            return true;
+    }
+    return false;
 }
 
 void Document::pruneTopLayer()
 {
     for (usize i = 0; i < m_topLayer.size();) {
         Element* element = m_topLayer[i];
-        if (shadowIncludingRoot(asNode(element)) != root() || !hasAttribute(element, "open"))
-            setModal(element, false);
+        const u32 state = data(element)->state;
+        const ElementState kind = state & kStateFullscreen ? kStateFullscreen : state & kStateModal ? kStateModal : kStatePopoverOpen;
+        if (shadowIncludingRoot(asNode(element)) != root() || !staysInTopLayer(element, kind))
+            setTopLayer(element, kind, false);
         else
             ++i;
+    }
+}
+
+void Document::prepareSubtree(Node* root)
+{
+    for (Node* node = root; node; node = nextInTree(root, node)) {
+        if (!isElement(node))
+            continue;
+        auto* element = asElement(node);
+        const auto* known = data(element);
+        if (!known || known->tag == Atom())
+            refreshElement(element);
+        if (Node* shadow = shadowRoot(element))
+            prepareSubtree(shadow);
     }
 }
 

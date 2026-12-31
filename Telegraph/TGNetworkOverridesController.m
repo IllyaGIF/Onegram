@@ -7,6 +7,7 @@
 #import "TGButtonCollectionItem.h"
 
 #import "TGCustomAlertView.h"
+#import "TGCrashReportCenter.h"
 
 @interface TGNetworkOverridesController () {
     TGCollectionMultilineInputItem *_tcpPrefixItem;
@@ -89,6 +90,7 @@
         
         [[NSUserDefaults standardUserDefaults] synchronize];
         TGDispatchAfter(1.0, dispatch_get_main_queue(), ^{
+            [TGCrashReportCenter prepareForExpectedTermination];
             _exit(0);
         });
     }

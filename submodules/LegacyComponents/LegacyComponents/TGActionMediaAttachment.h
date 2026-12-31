@@ -51,8 +51,30 @@ typedef enum {
     TGMessageActionGroupCallScheduled = 43,
     TGMessageActionPollAnswerAdded = 44,
     TGMessageActionPollAnswerRemoved = 45,
+    TGMessageActionCopyProtectionToggle = 46,
+    TGMessageActionCopyProtectionRequest = 47,
+    TGMessageActionSuggestedPhoto = 48,
+    TGMessageActionTodoCompletions = 49,
+    TGMessageActionTodoTasksAppended = 50,
+    TGMessageActionGiveawayLaunched = 51,
+    TGMessageActionGiveawayFinished = 52,
+    TGMessageActionChatThemeChanged = 53,
+    TGMessageActionChatWallpaperChanged = 54,
+    TGMessageActionSuggestedPostApproval = 55,
+    TGMessageActionSuggestedPostSuccess = 56,
+    TGMessageActionSuggestedPostRefund = 57,
     TGMessageActionCustom = 1000
 } TGMessageAction;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool TGMessageActionIsStructured(TGMessageAction actionType);
+
+#ifdef __cplusplus
+}
+#endif
 
 @interface TGActionMediaAttachment : TGMediaAttachment <TGMediaAttachmentParser>
 

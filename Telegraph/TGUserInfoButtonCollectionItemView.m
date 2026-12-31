@@ -94,6 +94,9 @@
 
 - (void)updateTelegramAppearance
 {
+    if (self.presentation == nil)
+        return;
+    
     bool telegramStyle = [TGPresentation classicTelegramStyle];
     _titleLabel.highlightedTextColor = telegramStyle ? [UIColor whiteColor] : nil;
     if (!telegramStyle)

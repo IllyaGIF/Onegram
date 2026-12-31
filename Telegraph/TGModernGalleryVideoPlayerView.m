@@ -428,7 +428,7 @@
 - (void)_setupSystemPIP
 {
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90000
-    if (_systemPIPController != nil)
+    if (_systemPIPController != nil || !TGIsPad() || ![TGEmbedPIPController isSystemPictureInPictureAvailable])
         return;
     
     AVPictureInPictureController *controller = [[AVPictureInPictureController alloc] initWithPlayerLayer:_videoView.playerLayer];

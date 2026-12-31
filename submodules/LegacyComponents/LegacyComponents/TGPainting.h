@@ -32,6 +32,7 @@
 - (void)performAsynchronouslyInContext:(void (^)(void))block;
 
 - (void)paintStroke:(TGPaintPath *)path clearBuffer:(bool)clearBuffer completion:(void (^)(void))completion;
+- (void)setBlurredImage:(UIImage *)image;
 - (void)commitStrokeWithColor:(UIColor *)color erase:(bool)erase;
 
 - (void)renderWithProjection:(GLfloat *)projection;

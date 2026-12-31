@@ -665,7 +665,9 @@ static void CreateAddressBookAsync(TGAddressBookCreated createdBlock)
     dispatch_once(&onceToken, ^
     {
         addressBookQueue = dispatch_queue_create("ph.telegra.addressbook", 0);
+#if !defined(ONEGRAM_ARMV6)
         dispatch_set_target_queue(addressBookQueue, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
+#endif
         dispatch_queue_set_specific(addressBookQueue, addressBookQueueSpecific, (void *)addressBookQueueSpecific, NULL);
     });
     

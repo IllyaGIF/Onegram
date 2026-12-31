@@ -7,6 +7,7 @@
 #import "TGColor.h"
 #import "TGFont.h"
 #import <QuartzCore/QuartzCore.h>
+#import "../../../OnegramPlatform/OGPlatformMaterial.h"
 #import "../../../OnegramPlatform/OGPlatformUIKit.h"
 
 typedef enum {
@@ -700,6 +701,21 @@ const NSInteger TGMessageImageViewOverlayParticlesCount = 40;
             } else {
                 pathLineWidth = 2.5f;
                 pathDiameter = diameter - pathLineWidth * 2.0 - 1.5f;
+            }
+            
+            id<LegacyComponentsGlobalsProvider> provider = [LegacyComponentsGlobals provider];
+            if ([provider respondsToSelector:@selector(prefersMaterialProgress)] && [provider prefersMaterialProgress])
+            {
+                UIColor *ringColor = TGAccentColor();
+                if (_overlayStyle == TGMessageImageViewOverlayStyleDefault)
+                    ringColor = [UIColor whiteColor];
+                else if (_overlayStyle == TGMessageImageViewOverlayStyleIncoming)
+                    ringColor = incomingIconColor;
+                else if (_overlayStyle == TGMessageImageViewOverlayStyleOutgoing)
+                    ringColor = outgoingIconColor;
+                CGFloat ringLineWidth = _overlayStyle == TGMessageImageViewOverlayStyleList ? 2.0f : 3.0f;
+                OGPlatformDrawMaterialProgressRing(context, CGPointMake(diameter / 2.0f, diameter / 2.0f), pathDiameter / 2.0f, ringLineWidth, _progress, ringColor);
+                break;
             }
             
             UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(diameter / 2.0f, diameter / 2.0f) radius:pathDiameter / 2.0f startAngle:start_angle endAngle:end_angle clockwise:true];

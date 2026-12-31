@@ -25,6 +25,8 @@ typedef enum {
 @property (nonatomic) bool drawsBubble;
 @property (nonatomic) bool outlined;
 
++ (bool)usesTallCornersForHeight:(CGFloat)height;
+
 - (instancetype)initWithType:(TGTextMessageBackgroundType)type context:(TGModernViewContext *)context;
 - (void)setPartialMode:(bool)partialMode;
 - (void)setMergedTop:(bool)mergedTop;

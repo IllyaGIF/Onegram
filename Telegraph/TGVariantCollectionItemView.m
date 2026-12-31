@@ -235,8 +235,10 @@
     bool hasDescription = _descriptionLabel != nil && !_descriptionLabel.hidden;
     CGFloat classicInset = TGCollectionItemDescriptionHorizontalInset();
     CGFloat descriptionX = ((_iconView.image != nil) ? 59.0f : 15.0f) + classicInset + self.safeAreaInset.left;
-    CGFloat descriptionWidth = MAX(0.0f, bounds.size.width - descriptionX - 15.0f - classicInset - self.safeAreaInset.right);
+    bool descriptionBesideArrow = !_disclosureIndicator.hidden && _variantLabel.text.length == 0;
+    CGFloat descriptionWidth = TGCollectionItemVariantDescriptionWidth(bounds.size.width - self.safeAreaInset.left - self.safeAreaInset.right, _iconView.image != nil, descriptionBesideArrow);
     CGFloat descriptionHeight = hasDescription ? TGCollectionItemDescriptionTextHeight(_descriptionLabel.text, descriptionWidth) : 0.0f;
+    CGFloat rowHeight = bounds.size.height;
     if (hasDescription)
         bounds.size.height = MAX(44.0f, bounds.size.height - descriptionHeight - TGCollectionItemDescriptionBottom - TGCollectionItemDescriptionVariantTop + OGInterfaceMetric(44.0f));
     CGFloat width = bounds.size.width - self.safeAreaInset.left - self.safeAreaInset.right - classicInset * 2.0f;
@@ -249,7 +251,7 @@
         variantSize.height = CGCeil(variantSize.height);
     }
     
-    _disclosureIndicator.frame = CGRectMake(bounds.size.width - _disclosureIndicator.frame.size.width - 15 - classicInset - self.safeAreaInset.right, CGFloor((bounds.size.height - _disclosureIndicator.frame.size.height) / 2), _disclosureIndicator.frame.size.width, _disclosureIndicator.frame.size.height);
+    _disclosureIndicator.frame = CGRectMake(bounds.size.width - _disclosureIndicator.frame.size.width - 15 - classicInset - self.safeAreaInset.right, CGFloor(((descriptionBesideArrow ? rowHeight : bounds.size.height) - _disclosureIndicator.frame.size.height) / 2), _disclosureIndicator.frame.size.width, _disclosureIndicator.frame.size.height);
     
     
     CGFloat startingX = (_iconView.image != nil) ? 59.0f : 15.0f;
@@ -315,7 +317,7 @@
     {
         CGSize iconSize = _iconView.image.size;
         CGFloat iconCenterX = 29.0f + classicInset + self.safeAreaInset.left;
-        _iconView.frame = CGRectMake(CGFloor(iconCenterX - iconSize.width / 2.0f), CGFloor((bounds.size.height - iconSize.height) / 2.0f), iconSize.width, iconSize.height);
+        _iconView.frame = CGRectMake(CGFloor(iconCenterX - iconSize.width / 2.0f), CGFloor((rowHeight - iconSize.height) / 2.0f), iconSize.width, iconSize.height);
     }
     
     if (_variantIconView.image != nil) {

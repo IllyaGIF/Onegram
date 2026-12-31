@@ -9,7 +9,7 @@
 {
     CGSize _embedSize;
     UIWebView *_webView;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     
     id<SDisposable> _currentAudioSession;
 }
@@ -32,7 +32,7 @@
         
         _embedSize = TGFitSize(CGSizeMake(webPage.embedSize.width, webPage.embedSize.height), CGSizeMake(screenWidth, CGFloor(screenWidth * 1.2f)));
         
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.hidden = true;
         
         _webView = [[UIWebView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, _embedSize.width, _embedSize.height)];

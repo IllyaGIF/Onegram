@@ -87,6 +87,66 @@ NSString *TGMaterialPlayerGlyphClose(void)
     return @"M6 6l12 12M18 6L6 18";
 }
 
+NSString *TGMaterialPlayerGlyphShuffle(void)
+{
+    return @"M16 4h4v4M4 20L20 4M20 16v4h-4M14.5 14.5L20 20M4 4l5 5";
+}
+
+NSString *TGMaterialPlayerGlyphRepeat(void)
+{
+    return @"M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4";
+}
+
+NSString *TGMaterialPlayerGlyphRepeatOne(void)
+{
+    return [TGMaterialPlayerGlyphRepeat() stringByAppendingString:@"M10.8 10.4L12.4 9.4V14.6"];
+}
+
+NSString *TGMaterialPlayerGlyphOnce(void)
+{
+    return @"M9 2h6M12 9v4l3 2M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0";
+}
+
+NSString *TGMaterialPlayerGlyphReverse(void)
+{
+    return @"M7 4v16M3 16l4 4 4-4M13 6h8M13 11h6M13 16h4";
+}
+
+NSString *TGMaterialPlayerGlyphSearch(void)
+{
+    return [TGMaterialPlayerGlyphCircle(10.5f, 10.5f, 6.5f) stringByAppendingString:@"M15.3 15.3L20.5 20.5"];
+}
+
+NSString *TGMaterialPlayerGlyphDrag(void)
+{
+    return @"M5 9.5h14M5 14.5h14";
+}
+
+NSString *TGMaterialPlayerGlyphArrowUp(void)
+{
+    return @"M12 19.5v-15M5.5 11L12 4.5L18.5 11";
+}
+
+NSString *TGMaterialPlayerGlyphArrowDown(void)
+{
+    return @"M12 4.5v15M5.5 13L12 19.5L18.5 13";
+}
+
+NSString *TGMaterialPlayerGlyphCheck(void)
+{
+    return @"M4.8 12.6L9.6 17.4L19.2 7.2";
+}
+
+NSString *TGMaterialPlayerGlyphEye(void)
+{
+    return [@"M2.4 12C4.7 7.9 8 5.8 12 5.8C16 5.8 19.3 7.9 21.6 12C19.3 16.1 16 18.2 12 18.2C8 18.2 4.7 16.1 2.4 12z" stringByAppendingString:TGMaterialPlayerGlyphCircle(12.0f, 12.0f, 3.0f)];
+}
+
+NSString *TGMaterialPlayerGlyphEyeCrossed(void)
+{
+    return [TGMaterialPlayerGlyphEye() stringByAppendingString:@"M4.5 4.5L19.5 19.5"];
+}
+
 NSString *TGMaterialPlayerGlyphNote(void)
 {
     return [[@"M9 17V5l11-2v12" stringByAppendingString:TGMaterialPlayerGlyphCircle(6.5f, 17.0f, 2.5f)] stringByAppendingString:TGMaterialPlayerGlyphCircle(17.5f, 15.0f, 2.5f)];

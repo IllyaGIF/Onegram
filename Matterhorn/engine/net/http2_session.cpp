@@ -99,6 +99,8 @@ struct Http2Callbacks {
             memcpy(buffer, entry->body, count);
         entry->body += count;
         entry->bodyRemaining -= count;
+        if (count && entry->client)
+            entry->client->onStreamBodySent(count);
         if (!entry->bodyRemaining)
             *flags |= NGHTTP2_DATA_FLAG_EOF;
         return static_cast<nghttp2_ssize>(count);

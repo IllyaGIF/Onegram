@@ -13,11 +13,13 @@
 #import "TGInterfaceAssets.h"
 
 #import "TGNotificationWindow.h"
+#import "TGStoryMediaAttachment.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGLetteredAvatarView.h"
 
 #import "TGNotificationMessageLabel.h"
 #import "TGPollMediaAttachment.h"
+#import "TGStructuredMediaAttachment.h"
 
 @interface TGMessageNotificationView ()
 
@@ -128,6 +130,12 @@
                             messageText = [[NSString alloc] initWithFormat:TGLocalized(@"Notification.ChangedGroupPhoto"), user.displayName];
                         attachmentFound = true;
                         
+                        break;
+                    }
+                    case TGMessageActionSuggestedPhoto:
+                    {
+                        messageText = TGLocalized(@"Notification.SuggestedProfilePhoto");
+                        attachmentFound = true;
                         break;
                     }
                     case TGMessageActionUserChangedPhoto:
@@ -252,6 +260,18 @@
             else if (attachment.type == TGContactMediaAttachmentType)
             {
                 messageText = TGLocalized(@"Message.Contact");
+                attachmentFound = true;
+                break;
+            }
+            else if (attachment.type == TGStoryMediaAttachmentType)
+            {
+                messageText = TGLocalized(@"Message.Story");
+                attachmentFound = true;
+                break;
+            }
+            else if ([attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+            {
+                messageText = [(TGStructuredMediaAttachment *)attachment previewText];
                 attachmentFound = true;
                 break;
             }

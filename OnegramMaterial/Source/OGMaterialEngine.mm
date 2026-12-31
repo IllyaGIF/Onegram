@@ -1,4 +1,5 @@
 #include "OGMaterialEngine.h"
+#include "OGMaterialFrameClock.h"
 #include "OGMaterialImageProvider.h"
 #include "OGMaterialPlayerCovers.h"
 
@@ -95,6 +96,7 @@ OGMaterialEngine *OGMaterialEngine::instance()
 
 OGMaterialEngine::OGMaterialEngine()
     : m_engine(nullptr)
+    , m_frameClock(nullptr)
 {
     OGMaterialLog("engine.begin");
     qInstallMessageHandler(OGMaterialMessageHandler);
@@ -110,6 +112,8 @@ OGMaterialEngine::OGMaterialEngine()
     QGuiApplication::setApplicationName(QStringLiteral("Onegram"));
     QGuiApplication *application = new QGuiApplication(argc, argv);
     OGMaterialLog("application.created");
+    m_frameClock = new OGMaterialFrameClock(application);
+    m_frameClock->install();
     for (const char *face : OGMaterialFontFaces) {
         QFontDatabase::addApplicationFont(QStringLiteral(":/Onegram/Material/Fonts/Roboto-%1.ttf").arg(QLatin1StringView(face)));
         OGMaterialLog(face);
@@ -123,6 +127,7 @@ OGMaterialEngine::OGMaterialEngine()
     qml_register_types_Onegram_Material();
 
     m_engine = new QQmlEngine(application);
+    m_engine->setIncubationController(m_frameClock);
     m_engine->addImportPath(QStringLiteral("qrc:/"));
     m_engine->setPluginPathList(QStringList());
     m_engine->addImageProvider(QStringLiteral("onegram"), new OGMaterialImageProvider());
@@ -133,6 +138,11 @@ OGMaterialEngine::OGMaterialEngine()
 QQmlEngine *OGMaterialEngine::qmlEngine() const
 {
     return m_engine;
+}
+
+void OGMaterialEngine::setContentMoving(bool moving)
+{
+    m_frameClock->setContentMoving(moving);
 }
 
 void OGMaterialEngine::prepareComponent(const QString &name, void (^completion)(void))

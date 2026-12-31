@@ -21,6 +21,8 @@
 
 #import "TGLegacyWallpaperController.h"
 #import "TGOnegramChatWallpapers.h"
+#import "TGOwnGradientWallpaper.h"
+#import "TGGradientWallpaperController.h"
 
 #import "TGAppearanceController.h"
 
@@ -39,6 +41,7 @@
     NSArray *_remoteWallpaperItems;
     
     TGDisclosureActionCollectionItem *_photoLibraryItem;
+    TGDisclosureActionCollectionItem *_colorItem;
 }
 
 @end
@@ -56,6 +59,8 @@
         
         _photoLibraryItem = [[TGDisclosureActionCollectionItem alloc] initWithTitle:TGLocalized(@"Wallpaper.PhotoLibrary") action:@selector(photoLibraryPressed)];
         _photoLibraryItem.deselectAutomatically = TGIsPad();
+        
+        _colorItem = [[TGDisclosureActionCollectionItem alloc] initWithTitle:TGLocalized(@"Wallpaper.SetColor") action:@selector(colorPressed)];
         
         TGPresentation *presentation = TGPresentation.current;
         NSMutableArray *wallpaperItems = [[NSMutableArray alloc] init];
@@ -76,6 +81,7 @@
             else
                 [wallpaperItems addObject:[[TGColorWallpaperInfo alloc] initWithColor:rgb]];
         }
+        [wallpaperItems addObjectsFromArray:[TGOwnGradientWallpaperInfo recentWallpapers]];
         [wallpaperItems addObjectsFromArray:[[TGWallpaperManager instance] builtinWallpaperList]];
         _remoteWallpaperItems = [TGModernRemoteWallpaperListActor cachedList];
         [wallpaperItems addObjectsFromArray:_remoteWallpaperItems];
@@ -100,6 +106,7 @@
 {
     _presentation = presentation;
     _photoLibraryItem.presentation = presentation;
+    _colorItem.presentation = presentation;
 }
 
 - (void)loadView
@@ -178,7 +185,7 @@
 - (CGSize)collectionView:(PSUICollectionView *)collectionView layout:(PSUICollectionViewLayout *)__unused collectionViewLayout sizeForItemAtIndexPath:(NSIndexPath *)indexPath
 {
     if (indexPath.section == 0)
-        return CGSizeMake(collectionView.frame.size.width, 44.0f);
+        return CGSizeMake(collectionView.frame.size.width, [TGPresentation materialStyle] ? 56.0f : 44.0f);
     
     if (TGIsPad())
         return [self og_compat_padLayoutWidthForCollectionView:collectionView] > 320.0f + FLT_EPSILON ? CGSizeMake(110.0f, 146.0f) : CGSizeMake(91.0f, 121.0f);
@@ -209,14 +216,14 @@
 - (UIEdgeInsets)collectionView:(PSUICollectionView *)__unused collectionView layout:(PSUICollectionViewLayout *)__unused collectionViewLayout insetForSectionAtIndex:(NSInteger)section
 {
     if (section == 0)
-        return UIEdgeInsetsMake(32.0f, 0.0f, 0.0f, 0.0f);
+        return UIEdgeInsetsMake([TGPresentation materialStyle] ? 16.0f : 32.0f, 0.0f, 0.0f, 0.0f);
     
     UIInterfaceOrientation orientation = UIInterfaceOrientationPortrait;
     if (collectionView.frame.size.width > collectionView.frame.size.height)
         orientation = UIInterfaceOrientationLandscapeLeft;
     
     UIEdgeInsets safeAreaInset = [self calculatedSafeAreaInset];
-    return UIEdgeInsetsMake(32.0f + 15.0f, 15.0f + safeAreaInset.left, 15.0f + 32.0f, 15.0f + safeAreaInset.left);
+    return UIEdgeInsetsMake([TGPresentation materialStyle] ? 24.0f : 32.0f + 15.0f, 15.0f + safeAreaInset.left, 15.0f + 32.0f, 15.0f + safeAreaInset.left);
 }
 
 - (CGFloat)collectionView:(PSUICollectionView *)__unused collectionView layout:(PSUICollectionViewLayout *)__unused collectionViewLayout minimumLineSpacingForSectionAtIndex:(NSInteger)section
@@ -246,19 +253,28 @@
 - (NSInteger)collectionView:(PSUICollectionView *)__unused collectionView numberOfItemsInSection:(NSInteger)section
 {
     if (section == 0)
-        return 1;
+        return (NSInteger)[self actionItems].count;
     
     return _wallpaperItems.count;
+}
+
+- (NSArray *)actionItems
+{
+    return @[_photoLibraryItem, _colorItem];
 }
 
 - (PSUICollectionViewCell *)collectionView:(PSUICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath
 {
     if (indexPath.section == 0)
     {
-        TGCollectionItemView *itemView = [_photoLibraryItem dequeueItemView:collectionView registeredIdentifiers:_collectionRegisteredItemIdentifiers forIndexPath:indexPath];
-        [itemView setItemPosition:TGCollectionItemViewPositionFirstInBlock | TGCollectionItemViewPositionLastInBlock];
+        NSArray *actionItems = [self actionItems];
+        TGCollectionItem *item = actionItems[(NSUInteger)indexPath.item];
+        TGCollectionItemView *itemView = [item dequeueItemView:collectionView registeredIdentifiers:_collectionRegisteredItemIdentifiers forIndexPath:indexPath];
+        if (itemView.boundItem != nil)
+            [(TGCollectionItem *)itemView.boundItem unbindView];
+        [itemView setItemPosition:indexPath.item == 0 ? TGCollectionItemViewPositionFirstInBlock : TGCollectionItemViewPositionLastInBlock];
         itemView.safeAreaInset = self.controllerSafeAreaInset;
-        [_photoLibraryItem bindView:itemView];
+        [item bindView:itemView];
         
         return itemView;
     }
@@ -282,7 +298,7 @@
 {
     if (indexPath.section == 0)
     {
-        TGCollectionItem *item = _photoLibraryItem;
+        TGCollectionItem *item = [self actionItems][(NSUInteger)indexPath.item];
         
         if (item != nil)
         {
@@ -294,6 +310,13 @@
     }
     else
     {
+        TGWallpaperInfo *selectedInfo = _wallpaperItems[indexPath.item];
+        if ([selectedInfo isKindOfClass:[TGOwnGradientWallpaperInfo class]])
+        {
+            [self openGradientEditorWithWallpaper:(TGOwnGradientWallpaperInfo *)selectedInfo];
+            return;
+        }
+        
         TGWallpaperItemCell *wallpaperCell = (TGWallpaperItemCell *)[collectionView cellForItemAtIndexPath:indexPath];
         UIImage *currentImage = [wallpaperCell currentImage];
         if (currentImage)
@@ -312,6 +335,14 @@
 
 - (void)wallpaperController:(TGLegacyWallpaperController *)__unused wallpaperController didSelectWallpaperWithInfo:(TGWallpaperInfo *)wallpaperInfo
 {
+    [self applyWallpaperInfo:wallpaperInfo];
+    if (wallpaperInfo != nil)
+        [self dismissViewControllerAnimated:true completion:nil];
+    [self returnToAppearance];
+}
+
+- (void)applyWallpaperInfo:(TGWallpaperInfo *)wallpaperInfo
+{
     if (wallpaperInfo != nil)
     {
         bool shouldReset = [TGPresentationPallete hasWallpaper] == [wallpaperInfo isKindOfClass:[TGColorWallpaperInfo class]];
@@ -326,10 +357,11 @@
                 [(TGWallpaperItemCell *)cell setIsSelected:[((TGWallpaperItemCell *)cell).wallpaperInfo isEqual:[[TGWallpaperManager instance] currentWallpaperInfo]]];
             }
         }
-        
-        [self dismissViewControllerAnimated:true completion:nil];
     }
-    
+}
+
+- (void)returnToAppearance
+{
     for (TGViewController *controller in self.navigationController.viewControllers)
     {
         if ([controller isKindOfClass:[TGAppearanceController class]])
@@ -338,6 +370,26 @@
             break;
         }
     }
+}
+
+- (void)colorPressed
+{
+    [self openGradientEditorWithWallpaper:nil];
+}
+
+- (void)openGradientEditorWithWallpaper:(TGOwnGradientWallpaperInfo *)wallpaper
+{
+    __weak TGWallpaperListController *weakSelf = self;
+    TGGradientWallpaperController *controller = [[TGGradientWallpaperController alloc] initWithWallpaper:wallpaper completion:^(TGOwnGradientWallpaperInfo *selectedWallpaper)
+    {
+        __strong TGWallpaperListController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf applyWallpaperInfo:selectedWallpaper];
+        [strongSelf returnToAppearance];
+    }];
+    controller.presentation = self.presentation;
+    [self.navigationController pushViewController:controller animated:true];
 }
 
 - (void)photoLibraryPressed

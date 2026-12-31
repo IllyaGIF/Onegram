@@ -4,9 +4,18 @@ namespace mh::css {
 
 namespace {
 
+Value noTime()
+{
+    Value value = Value::dimension(0, Unit::Ms);
+    value.detail = 1;
+    return value;
+}
+
 Value initialKeyword()
 {
-    return Value::keyword(Keyword::Initial);
+    Value value = Value::keyword(Keyword::Initial);
+    value.count = 2;
+    return value;
 }
 
 Keyword peekKeyword(ValueStream& stream)
@@ -816,6 +825,8 @@ bool parseListStyle(ValueStream& stream, const PropertyId* ids, PropertySink& si
             hasImage = true;
             continue;
         }
+        if (const Keyword repeated = peekKeyword(stream); repeated == Keyword::Inside || repeated == Keyword::Outside)
+            return false;
         if (!hasType && parseLonghand(ids[2], stream, item)) {
             type = item;
             hasType = true;
@@ -854,9 +865,9 @@ bool parseTransition(ValueStream& stream, const PropertyId* ids, PropertySink& s
     bool sawNone = false;
     do {
         Value property = Value::keyword(Keyword::All);
-        Value duration = Value::dimension(0, Unit::Ms);
+        Value duration = noTime();
         Value easing = Value::keyword(Keyword::Ease);
-        Value delay = Value::dimension(0, Unit::Ms);
+        Value delay = noTime();
         Value behavior = Value::keyword(Keyword::Normal);
         bool hasProperty = false;
         bool hasDuration = false;
@@ -924,9 +935,9 @@ bool parseAnimation(ValueStream& stream, const PropertyId* ids, u32 count, Prope
     ValueBuilder<kMax> lists[8];
     do {
         Value values[8] = {
-            Value::dimension(0, Unit::Ms),
+            noTime(),
             Value::keyword(Keyword::Ease),
-            Value::dimension(0, Unit::Ms),
+            noTime(),
             Value::numberValue(1),
             Value::keyword(Keyword::Normal),
             Value::keyword(Keyword::None),
@@ -1498,7 +1509,49 @@ Keyword cssWideKeyword(const TokenList& tokens, TokenRange range)
     }
 }
 
-bool parseProperty(PropertyId property, const TokenList& tokens, StringView source, TokenRange range, bool important, const PropertyParserContext& context, PropertySink& sink)
+static bool isInitialKeyword(PropertyId property, const Value& value)
+{
+    if (value.kind == ValueKind::List) {
+        for (u32 index = 0; index < value.count; ++index) {
+            if (!isInitialKeyword(property, value.items()[index]))
+                return false;
+        }
+        return value.count > 0;
+    }
+    return value.isOmitted() || (value.isKeyword() && keywordName(value.keywordValue()) == StringView::fromCString(propertyInfo(property).initial));
+}
+
+static bool namesAbsentValue(PropertyId property, const Value& value)
+{
+    if (value.kind == ValueKind::List) {
+        for (u32 index = 0; index < value.count; ++index) {
+            if (namesAbsentValue(property, value.items()[index]))
+                return true;
+        }
+        return false;
+    }
+    if (!value.isKeyword())
+        return false;
+    const Keyword keyword = value.keywordValue();
+    switch (property) {
+    case PropertyId::ImageRendering:
+        return keyword == Keyword::Pixelated || keyword == Keyword::CrispEdges;
+    case PropertyId::ImageOrientation:
+        return keyword == Keyword::None;
+    case PropertyId::TextDecorationLine:
+        return keyword == Keyword::SpellingError || keyword == Keyword::GrammarError;
+    case PropertyId::TextUnderlinePosition:
+        return keyword == Keyword::Under || keyword == Keyword::Left || keyword == Keyword::Right;
+    case PropertyId::TextTransform:
+        return keyword == Keyword::MathAuto;
+    case PropertyId::Appearance:
+        return keyword == Keyword::BaseSelect;
+    default:
+        return false;
+    }
+}
+
+static bool parseWritten(PropertyId property, const TokenList& tokens, StringView source, TokenRange range, bool important, const PropertyParserContext& context, PropertySink& sink)
 {
     u8 flags = important ? kDeclarationImportant : 0;
     u32 begin = range.begin;
@@ -1554,6 +1607,30 @@ bool parseProperty(PropertyId property, const TokenList& tokens, StringView sour
     }
     for (u32 index = start; index < sink.count; ++index)
         sink.items[index].flags = flags;
+    return true;
+}
+
+bool parseProperty(PropertyId property, const TokenList& tokens, StringView source, TokenRange range, bool important, const PropertyParserContext& context, PropertySink& sink)
+{
+    const u32 start = sink.count;
+    if (!parseWritten(property, tokens, source, range, important, context, sink))
+        return false;
+    u32 kept = start;
+    for (u32 index = start; index < sink.count; ++index) {
+        const Declaration& declaration = sink.items[index];
+        if (namesAbsentValue(declaration.property, declaration.value)) {
+            sink.count = start;
+            return false;
+        }
+        if (isAvailable(declaration.property)) {
+            if (kept != index)
+                sink.items[kept] = declaration;
+            ++kept;
+        } else if (!(declaration.flags & kDeclarationPending) && cssWideKeyword(tokens, range) == Keyword::Invalid) {
+            sink.asksForAbsent = sink.asksForAbsent || !isInitialKeyword(declaration.property, declaration.value);
+        }
+    }
+    sink.count = kept;
     return true;
 }
 

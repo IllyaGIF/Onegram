@@ -28,6 +28,7 @@ typedef enum
 
 FOUNDATION_EXPORT CGSize TGMediaAssetLegacyRepresentationDimensions(ALAssetRepresentation *representation);
 FOUNDATION_EXPORT NSString *TGMediaAssetLegacyRepresentationFileName(ALAssetRepresentation *representation);
+FOUNDATION_EXPORT CGImageRef TGMediaAssetLegacyThumbnail(ALAsset *asset);
 FOUNDATION_EXPORT UIImage *TGMediaAssetLegacyAspectRatioThumbnailImage(ALAsset *asset);
 
 @interface TGMediaAsset : NSObject <TGMediaSelectableItem>

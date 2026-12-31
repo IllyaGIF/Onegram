@@ -14,6 +14,7 @@ static Class OnegramNativeDisplayLinkClass = Nil;
 static Class OnegramNativeShapeLayerClass = Nil;
 static Class OnegramNativeGradientLayerClass = Nil;
 static Class OnegramNativePasteboardClass = Nil;
+static NSMutableDictionary *OnegramNamedPasteboards = nil;
 
 @interface OnegramNativeAnimationClasses : NSObject
 @end
@@ -529,6 +530,7 @@ static NSArray *OnegramPasteboardImageTypes(void)
 @implementation OnegramPasteboard
 
 @synthesize items = _items;
+@synthesize persistent = _persistent;
 
 + (OnegramPasteboard *)generalPasteboard
 {
@@ -541,6 +543,41 @@ static NSArray *OnegramPasteboardImageTypes(void)
             pasteboard = [[self alloc] init];
     }
     return pasteboard;
+}
+
++ (OnegramPasteboard *)pasteboardWithName:(NSString *)pasteboardName create:(BOOL)create
+{
+    if (OnegramNativePasteboardClass != Nil)
+        return [OnegramNativePasteboardClass pasteboardWithName:pasteboardName create:create];
+    if (pasteboardName.length == 0)
+        return nil;
+    @synchronized (self)
+    {
+        OnegramPasteboard *pasteboard = [OnegramNamedPasteboards objectForKey:pasteboardName];
+        if (pasteboard == nil && create)
+        {
+            if (OnegramNamedPasteboards == nil)
+                OnegramNamedPasteboards = [[NSMutableDictionary alloc] init];
+            pasteboard = [[[self alloc] init] autorelease];
+            [OnegramNamedPasteboards setObject:pasteboard forKey:pasteboardName];
+        }
+        return [[pasteboard retain] autorelease];
+    }
+}
+
++ (void)removePasteboardWithName:(NSString *)pasteboardName
+{
+    if (OnegramNativePasteboardClass != Nil)
+    {
+        [OnegramNativePasteboardClass removePasteboardWithName:pasteboardName];
+        return;
+    }
+    if (pasteboardName.length == 0)
+        return;
+    @synchronized (self)
+    {
+        [OnegramNamedPasteboards removeObjectForKey:pasteboardName];
+    }
 }
 
 - (void)dealloc
@@ -575,6 +612,11 @@ static NSArray *OnegramPasteboardImageTypes(void)
     if ([value isKindOfClass:[UIImage class]])
         return [pasteboardType isEqualToString:@"public.jpeg"] ? UIImageJPEGRepresentation(value, 0.9f) : UIImagePNGRepresentation(value);
     return nil;
+}
+
+- (void)setData:(NSData *)data forPasteboardType:(NSString *)pasteboardType
+{
+    self.items = data == nil || pasteboardType.length == 0 ? nil : [NSArray arrayWithObject:[NSDictionary dictionaryWithObject:[[data copy] autorelease] forKey:pasteboardType]];
 }
 
 - (NSString *)string

@@ -148,6 +148,9 @@ LXB_API lxb_status_t
 lxb_html_tokenizer_begin(lxb_html_tokenizer_t *tkz);
 
 LXB_API lxb_status_t
+lxb_html_tokenizer_flush_text(lxb_html_tokenizer_t *tkz);
+
+LXB_API lxb_status_t
 lxb_html_tokenizer_chunk(lxb_html_tokenizer_t *tkz,
                          const lxb_char_t *data, size_t size);
 

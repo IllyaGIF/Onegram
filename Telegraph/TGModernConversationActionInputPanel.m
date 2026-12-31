@@ -78,7 +78,7 @@ static TGBrandedIOS6ActionIcon TGModernConversationActionInputPanelBrandedIcon(T
     if ([TGPresentation brandedIOS6Style])
         return [TGPresentation brandedIOS6ConversationAppearance].actionPanelHeight;
     
-    if ([TGPresentation currentStyle])
+    if ([TGPresentation floatingStyle])
         return TGModernConversationActionInputPanelCurrentButtonHeight + TGModernConversationActionInputPanelCurrentVerticalInset * 2.0f;
     
     if ([TGPresentation classicTelegramStyle])
@@ -148,7 +148,7 @@ static TGBrandedIOS6ActionIcon TGModernConversationActionInputPanelBrandedIcon(T
         self.backgroundColor = presentation.pallete.barBackgroundColor;
     }
     
-    _current = !_branded && [TGPresentation currentStyle];
+    _current = !_branded && [TGPresentation floatingStyle];
     if (_current)
     {
         _stripeLayer.hidden = true;
@@ -162,8 +162,8 @@ static TGBrandedIOS6ActionIcon TGModernConversationActionInputPanelBrandedIcon(T
             _currentSecondaryGlass.userInteractionEnabled = false;
             [self insertSubview:_currentSecondaryGlass belowSubview:_secondaryButton];
         }
-        [TGCurrentStyle configureGlassView:_currentActionGlass dark:presentation.pallete.isDark];
-        [TGCurrentStyle configureGlassView:_currentSecondaryGlass dark:presentation.pallete.isDark];
+        [TGCurrentStyle configureGlassView:_currentActionGlass pallete:presentation.pallete];
+        [TGCurrentStyle configureGlassView:_currentSecondaryGlass pallete:presentation.pallete];
     }
     _currentActionGlass.hidden = !_current;
     

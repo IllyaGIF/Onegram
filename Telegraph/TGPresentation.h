@@ -88,6 +88,7 @@ typedef enum
 + (UIImage *)ghostIconWithColor:(UIColor *)color side:(CGFloat)side;
 + (void)refreshAssets;
 + (void)reloadCustomColors;
++ (instancetype)presentationWithPallete:(TGPresentationPallete *)pallete;
 + (instancetype)presentationWithPallete:(TGPresentationPallete *)pallete bubbleRadius:(NSInteger)bubbleRadius;
 + (TGPresentation *)current;
 + (SSignal *)signal;
@@ -99,6 +100,7 @@ typedef enum
 + (bool)materialStyleAvailable;
 + (bool)materialStyle;
 + (bool)currentStyle;
++ (bool)floatingStyle;
 + (bool)messagesStyle;
 + (bool)glossyMessagesStyle;
 + (bool)classicThemeStyleAvailable;
@@ -165,6 +167,7 @@ typedef enum
 + (UIImage *)brandedIOS6ActionIconTemplate:(TGBrandedIOS6ActionIcon)icon;
 + (UIImage *)brandedIOS6ActionIconImage:(TGBrandedIOS6ActionIcon)icon outsets:(UIEdgeInsets *)outsets;
 + (UIImage *)brandedIOS6ScrollButtonImageMentions:(bool)mentions;
++ (UIImage *)brandedIOS6ReactionsButtonImage;
 + (bool)brandedIOS6PinnedPanelAvailable;
 + (CGFloat)brandedIOS6PinnedPanelHeight;
 + (UIImage *)brandedIOS6PinnedPanelImageForSize:(CGSize)size outsets:(UIEdgeInsets *)outsets;

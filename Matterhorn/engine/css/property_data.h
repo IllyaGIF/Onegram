@@ -1379,6 +1379,7 @@ enum PropertyFlag : u8 {
     kPropertyInherited = 1,
     kPropertyQuirk = 2,
     kPropertyLogical = 4,
+    kPropertyAbsent = 8,
 };
 
 enum class LogicalKind : u8 {
@@ -1400,6 +1401,7 @@ struct PropertyInfo {
     bool inherited() const { return flags & kPropertyInherited; }
     bool quirk() const { return flags & kPropertyQuirk; }
     bool logical() const { return flags & kPropertyLogical; }
+    bool absent() const { return flags & kPropertyAbsent; }
 };
 
 struct LogicalGroup {
@@ -1420,6 +1422,7 @@ extern const LogicalGroup kLogicalGroups[16];
 
 Keyword lookupKeyword(StringView name);
 StringView keywordName(Keyword keyword);
+bool isAvailable(PropertyId id);
 PropertyId lookupProperty(StringView name);
 StringView propertyName(PropertyId id);
 

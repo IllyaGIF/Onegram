@@ -1420,8 +1420,11 @@ static NSDictionary *OGCompatSanitizedPackDictionary(id candidate)
                 NSMutableArray *resultingPackReferences = [[NSMutableArray alloc] init];
                 NSMutableArray *missingPackSignals = [[NSMutableArray alloc] init];
                 
-                for (TLStickerSet *resultPack in concreteResult.sets)
+                for (TLStickerSetCovered *resultPackCovered in concreteResult.sets)
                 {
+                    TLStickerSet *resultPack = resultPackCovered.set;
+                    if (resultPack == nil)
+                        continue;
                     TGStickerPackIdReference *resultPackReference = [[TGStickerPackIdReference alloc] initWithPackId:resultPack.n_id packAccessHash:resultPack.access_hash shortName:resultPack.short_name];
                     if (missingPackSignals.count < OGCompatPackInfoBatchSize)
                         [missingPackSignals addObject:[self stickerPackInfo:resultPackReference packHash:resultPack.n_hash]];

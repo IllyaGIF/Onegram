@@ -9,7 +9,6 @@ Item {
     required property var page
 
     readonly property bool selector: cell.trailing === "radio" || cell.trailing === "checkbox"
-    readonly property bool present: selector || cell.avatarVisible || cell.image.length > 0 || cell.icon.length > 0
     readonly property bool destructive: cell.tone === "error"
 
     implicitWidth: row.implicitWidth

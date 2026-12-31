@@ -16,6 +16,12 @@
 
 #import "TGPresentation.h"
 #import "TGCurrentStyle.h"
+#import "TGClassicPlayerStyle.h"
+#import "TGClassicPlayerStyleEditorView.h"
+#import "TGPlayerStyleEditorPresenter.h"
+#import "TGPlayerWaveView.h"
+#import "../OnegramMaterial/Public/OGMaterial.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGImageBlur.h"
 #import "TGNightPresentationPallete.h"
 #import "TGOnegramSettings.h"
 #import "TGOnegramLyricsController.h"
@@ -94,8 +100,26 @@ static const CGFloat TGMusicPlayerFullFlowAngle = 22.0f;
 static const CGFloat TGMusicPlayerFullFlowShrink = 0.14f;
 static const CGFloat TGMusicPlayerFullFlowAlpha = 0.55f;
 static const CGFloat TGMusicPlayerFullFlowPeek = 14.0f;
+static const CGFloat TGMusicPlayerFullFlowMaximumGap = 64.0f;
+static const CGFloat TGMusicPlayerFullTransportSpread = 0.2f;
 static const CGFloat TGMusicPlayerFullSwipeVelocity = 500.0f;
 static const CGFloat TGMusicPlayerFullSheetRadius = 12.0f;
+static const CGFloat TGMusicPlayerFullTrackCenter = 8.0f;
+static const CGFloat TGMusicPlayerFullProgressHeight = 30.0f;
+static const CGFloat TGMusicPlayerFullProgressSpacing = 6.0f;
+static const CGFloat TGMusicPlayerFullBlockSpacing = 2.0f;
+static const CGFloat TGMusicPlayerFullPlaySide = 60.0f;
+static const CGFloat TGMusicPlayerFullSkipSide = 52.0f;
+static const CGFloat TGMusicPlayerFullActionsHeight = 40.0f;
+static const CGFloat TGMusicPlayerFullGlassPanelInset = 8.0f;
+static const CGFloat TGMusicPlayerFullGlassPanelRadius = 28.0f;
+static const CGFloat TGMusicPlayerFullTopScrimHeight = 96.0f;
+static const CGFloat TGMusicPlayerFullDiscHoleScale = 0.2f;
+static const NSTimeInterval TGMusicPlayerFullDiscPeriod = 18.0;
+static const NSTimeInterval TGMusicPlayerFullStyleDuration = 0.25;
+static const int TGMusicPlayerFullBlurSide = 48;
+static const int TGMusicPlayerFullBlurPasses = 4;
+static NSString *const TGMusicPlayerFullSpinKey = @"spin";
 
 static CATransform3D TGMusicPlayerFullFlowTransform(CGFloat position, CGFloat scale)
 {
@@ -160,6 +184,16 @@ static UIImage *TGMusicPlayerFullCircleIcon(void (^glyph)(CGContextRef context))
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     return image;
+}
+
+static UIImage *TGMusicPlayerFullMoreIcon(void)
+{
+    return TGMusicPlayerFullCircleIcon(^(CGContextRef context)
+    {
+        CGContextSetFillColorWithColor(context, [UIColor whiteColor].CGColor);
+        for (int dot = 0; dot < 3; dot++)
+            CGContextFillEllipseInRect(context, CGRectMake(8.0f + dot * 5.5f, 13.5f, 3.0f, 3.0f));
+    });
 }
 
 static UIImage *TGMusicPlayerFullShareIcon(void)
@@ -261,6 +295,60 @@ static UIImage *TGMusicPlayerFullDot(CGFloat side, UIColor *color)
     return image;
 }
 
+static UIColor *TGMusicPlayerFullMixedColor(UIColor *first, UIColor *second)
+{
+    CGFloat components[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    unsigned char pixel[4] = {0, 0, 0, 0};
+    CGContextRef context = CGBitmapContextCreate(pixel, 1, 1, 8, 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (context == NULL)
+        return first;
+    CGContextSetFillColorWithColor(context, first.CGColor);
+    CGContextFillRect(context, CGRectMake(0.0f, 0.0f, 1.0f, 1.0f));
+    CGContextSetFillColorWithColor(context, [second colorWithAlphaComponent:0.5f].CGColor);
+    CGContextFillRect(context, CGRectMake(0.0f, 0.0f, 1.0f, 1.0f));
+    CGContextRelease(context);
+    for (int channel = 0; channel < 3; channel++)
+        components[channel] = pixel[channel] / 255.0f;
+    return [UIColor colorWithRed:components[0] green:components[1] blue:components[2] alpha:components[3]];
+}
+
+static UIImage *TGMusicPlayerFullBlurredImage(UIImage *source)
+{
+    if (source.CGImage == NULL)
+        return nil;
+    const int side = TGMusicPlayerFullBlurSide;
+    const int stride = side * 4;
+    void *pixels = calloc((size_t)(stride * side), 1);
+    if (pixels == NULL)
+        return nil;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, (size_t)side, (size_t)side, 8, (size_t)stride, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+    CGColorSpaceRelease(space);
+    if (context == NULL)
+    {
+        free(pixels);
+        return nil;
+    }
+    CGRect bounds = CGRectMake(0.0f, 0.0f, side, side);
+    CGContextSetFillColorWithColor(context, [UIColor blackColor].CGColor);
+    CGContextFillRect(context, bounds);
+    CGContextDrawImage(context, bounds, source.CGImage);
+    for (int pass = 0; pass < TGMusicPlayerFullBlurPasses; pass++)
+        telegramFastBlur(side, side, stride, pixels);
+    CGContextSetFillColorWithColor(context, [UIColor colorWithWhite:0.0f alpha:0.42f].CGColor);
+    CGContextFillRect(context, bounds);
+    CGImageRef blurred = CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    free(pixels);
+    if (blurred == NULL)
+        return nil;
+    UIImage *image = [UIImage imageWithCGImage:blurred];
+    CGImageRelease(blurred);
+    return image;
+}
+
 static NSArray *TGMusicPlayerFullDefaultPalette(void)
 {
     return @[UIColorRGB(0x3a3a3c), UIColorRGB(0x1c1c1e)];
@@ -285,9 +373,16 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 
 @interface TGMusicPlayerCoverView : UIView
 @property (nonatomic, strong, readonly) TGImageView *artwork;
+@property (nonatomic, assign) bool disc;
+@property (nonatomic, assign) bool spinning;
+@property (nonatomic, assign) bool fadesBottomEdge;
 @end
 
 @implementation TGMusicPlayerCoverView
+{
+    UIView *_holeView;
+    CAGradientLayer *_fadeLayer;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame
 {
@@ -297,10 +392,88 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         self.layer.cornerRadius = 10.0f;
         _artwork = [[TGImageView alloc] initWithFrame:self.bounds];
         _artwork.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.12f];
-        _artwork.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:_artwork];
+        _holeView = [[UIView alloc] init];
+        _holeView.backgroundColor = UIColorRGB(0x161617);
+        _holeView.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.25f].CGColor;
+        _holeView.layer.borderWidth = 3.0f;
+        _holeView.userInteractionEnabled = false;
+        _holeView.hidden = true;
+        [self addSubview:_holeView];
     }
     return self;
+}
+
+- (void)setBounds:(CGRect)bounds
+{
+    [super setBounds:bounds];
+    [self layoutArtwork];
+}
+
+- (void)layoutArtwork
+{
+    CGSize size = self.bounds.size;
+    CGFloat side = MAX(size.width, size.height);
+    CGPoint center = CGPointMake(size.width / 2.0f, size.height / 2.0f);
+    _artwork.bounds = CGRectMake(0.0f, 0.0f, side, side);
+    _artwork.center = center;
+    CGFloat holeSide = CGFloor(side * TGMusicPlayerFullDiscHoleScale);
+    _holeView.bounds = CGRectMake(0.0f, 0.0f, holeSide, holeSide);
+    _holeView.center = center;
+    _holeView.layer.cornerRadius = holeSide / 2.0f;
+    _fadeLayer.frame = CGRectMake(0.0f, 0.0f, size.width, size.height);
+}
+
+- (void)setDisc:(bool)disc
+{
+    _disc = disc;
+    _holeView.hidden = !disc;
+    if (!disc)
+    {
+        self.spinning = false;
+        _artwork.layer.transform = CATransform3DIdentity;
+    }
+}
+
+- (void)setSpinning:(bool)spinning
+{
+    if (_spinning == spinning)
+        return;
+    _spinning = spinning;
+    CALayer *layer = _artwork.layer;
+    if (!spinning)
+    {
+        CGFloat angle = [[(CALayer *)layer.presentationLayer valueForKeyPath:@"transform.rotation.z"] doubleValue];
+        [layer removeAnimationForKey:TGMusicPlayerFullSpinKey];
+        layer.transform = CATransform3DMakeRotation(angle, 0.0f, 0.0f, 1.0f);
+        return;
+    }
+    CGFloat angle = [[layer valueForKeyPath:@"transform.rotation.z"] doubleValue];
+    CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    animation.fromValue = @(angle);
+    animation.toValue = @(angle + 2.0 * M_PI);
+    animation.duration = TGMusicPlayerFullDiscPeriod;
+    animation.repeatCount = HUGE_VALF;
+    animation.removedOnCompletion = false;
+    [layer addAnimation:animation forKey:TGMusicPlayerFullSpinKey];
+}
+
+- (void)setFadesBottomEdge:(bool)fadesBottomEdge
+{
+    if (_fadesBottomEdge == fadesBottomEdge)
+        return;
+    _fadesBottomEdge = fadesBottomEdge;
+    if (!fadesBottomEdge)
+    {
+        self.layer.mask = nil;
+        _fadeLayer = nil;
+        return;
+    }
+    _fadeLayer = [CAGradientLayer layer];
+    _fadeLayer.colors = @[(id)[UIColor blackColor].CGColor, (id)[UIColor blackColor].CGColor, (id)[UIColor clearColor].CGColor];
+    _fadeLayer.locations = @[@0.0f, @0.7f, @1.0f];
+    _fadeLayer.frame = self.bounds;
+    self.layer.mask = _fadeLayer;
 }
 
 @end
@@ -310,6 +483,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     TGPresentation *_presentation;
     TGPresentation *_listPresentation;
     
+    UIView *_previewView;
     UIView *_dimView;
     
     UIView *_containerView;
@@ -414,6 +588,25 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     id<SDisposable> _artworkPaletteDisposable;
     NSString *_paletteKey;
     NSUInteger _themeGeneration;
+    
+    TGClassicPlayerStyle *_style;
+    TGPlayerStyleEditorPresenter *_editorPresenter;
+    bool _styleUpdateScheduled;
+    TGModernButton *_moreButton;
+    OGCurrentGlassView *_moreGlass;
+    OGCurrentGlassView *_controlsGlass;
+    UIView *_actionsIslandView;
+    TGPlayerWaveView *_waveView;
+    TGMusicPlayerGradientView *_coverScrimView;
+    UIImageView *_blurredBackgroundView;
+    SMetaDisposable *_blurredBackgroundDisposable;
+    id<NSObject, NSCopying> _blurredBackgroundKey;
+    CGRect _trackFrame;
+    CGRect _transportFrame;
+    CGRect _actionsFrame;
+    CGFloat _topBarBottom;
+    CGFloat _titleWidth;
+    CGFloat _performerWidth;
 }
 @end
 
@@ -426,11 +619,15 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     {
         _context = context;
         _presentation = presentation;
+        _style = [TGClassicPlayerStyle currentStyle];
+        
+        _previewView = [[UIView alloc] initWithFrame:self.bounds];
+        [self addSubview:_previewView];
         
         _dimView = [[UIView alloc] init];
         _dimView.alpha = 0.0f;
         _dimView.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.4f];
-        [self addSubview:_dimView];
+        [_previewView addSubview:_dimView];
         
         _listPresentation = [TGPresentation presentationWithPallete:[[TGNightPresentationPallete alloc] init] bubbleRadius:[TGOnegramSettings integerForKey:TGOnegramSettingMessagesBubbleRadius]];
         
@@ -439,12 +636,18 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         _containerView.clipsToBounds = true;
         _containerView.layer.cornerRadius = TGMusicPlayerFullSheetRadius;
         _containerView.hidden = true;
-        [self addSubview:_containerView];
+        [_previewView addSubview:_containerView];
         
         _swipeBackgroundView = [[TGMusicPlayerGradientView alloc] init];
         _swipeBackgroundView.userInteractionEnabled = false;
         _swipeBackgroundView.alpha = 0.0f;
         [_containerView insertSubview:_swipeBackgroundView atIndex:0];
+        _blurredBackgroundView = [[UIImageView alloc] init];
+        _blurredBackgroundView.contentMode = UIViewContentModeScaleAspectFill;
+        _blurredBackgroundView.clipsToBounds = true;
+        _blurredBackgroundView.hidden = true;
+        [_containerView insertSubview:_blurredBackgroundView aboveSubview:_swipeBackgroundView];
+        _blurredBackgroundDisposable = [[SMetaDisposable alloc] init];
         _backgroundLayer = [CAGradientLayer layer];
         [_containerView.layer insertSublayer:_backgroundLayer atIndex:0];
         [self applyPalette:TGMusicPlayerFullDefaultPalette()];
@@ -499,19 +702,25 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         _arrowView.frame = CGRectMake(0.0f, 0.0f, 60.0f, 20.0f);
         [_panelView addSubview:_arrowView];
         
-        UIImage *trackImage = TGMusicPlayerFullDot(4.0f, [UIColor whiteColor]);
-        UIEdgeInsets trackInsets = UIEdgeInsetsMake(0.0f, 2.0f, 0.0f, 2.0f);
+        _actionsIslandView = [[UIView alloc] init];
+        _actionsIslandView.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.12f];
+        _actionsIslandView.layer.cornerRadius = TGMusicPlayerFullActionsHeight / 2.0f;
+        _actionsIslandView.userInteractionEnabled = false;
+        [_controlsView addSubview:_actionsIslandView];
         
-        _scrubbingBackground = [[UIImageView alloc] initWithImage:[TGMusicPlayerFullDot(4.0f, [UIColor colorWithWhite:1.0f alpha:0.22f]) resizableImageWithCapInsets:trackInsets]];
+        _scrubbingBackground = [[UIImageView alloc] init];
         [_controlsView addSubview:_scrubbingBackground];
         
-        _downloadingScrubbingForeground = [[UIImageView alloc] initWithImage:[TGMusicPlayerFullDot(4.0f, [UIColor colorWithWhite:1.0f alpha:0.4f]) resizableImageWithCapInsets:trackInsets]];
+        _downloadingScrubbingForeground = [[UIImageView alloc] init];
         [_controlsView addSubview:_downloadingScrubbingForeground];
         
-        _playbackScrubbingForeground = [[UIImageView alloc] initWithImage:[trackImage resizableImageWithCapInsets:trackInsets]];
+        _playbackScrubbingForeground = [[UIImageView alloc] init];
         [_controlsView addSubview:_playbackScrubbingForeground];
         
-        _scrubbingHandle = [[UIImageView alloc] initWithImage:TGMusicPlayerFullDot(10.0f, [UIColor whiteColor])];
+        _waveView = [[TGPlayerWaveView alloc] initWithColor:[UIColor whiteColor]];
+        [_controlsView addSubview:_waveView];
+        
+        _scrubbingHandle = [[UIImageView alloc] init];
         [_controlsView addSubview:_scrubbingHandle];
         
         _scrubbingArea = [[TGMusicPlayerScrubbingArea alloc] init];
@@ -598,6 +807,14 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         _coverView = [[TGMusicPlayerCoverView alloc] initWithFrame:CGRectZero];
         [_panelView addSubview:_coverView];
         _coverScale = 1.0f;
+        
+        _coverScrimView = [[TGMusicPlayerGradientView alloc] init];
+        _coverScrimView.userInteractionEnabled = false;
+        [_panelView addSubview:_coverScrimView];
+        [_panelView bringSubviewToFront:_separator];
+        [_panelView bringSubviewToFront:_titleLabel];
+        [_panelView bringSubviewToFront:_performerLabel];
+        [_panelView bringSubviewToFront:_arrowView];
         
         if (iosMajorVersion() >= 11)
             _coverView.artwork.accessibilityIgnoresInvertColors = true;
@@ -690,6 +907,13 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         [_formatButton addTarget:self action:@selector(versionsButtonPressed) forControlEvents:UIControlEventTouchUpInside];
         [_panelView addSubview:_formatButton];
 
+        _moreButton = [[TGModernButton alloc] init];
+        _moreButton.adjustsImageWhenHighlighted = false;
+        _moreButton.accessibilityLabel = TGLocalized(@"Common.More");
+        [_moreButton setImage:TGMusicPlayerFullMoreIcon() forState:UIControlStateNormal];
+        [_moreButton addTarget:self action:@selector(moreButtonPressed) forControlEvents:UIControlEventTouchUpInside];
+        [_panelView addSubview:_moreButton];
+        
         _shareButton = [[TGModernButton alloc] init];
         _shareButton.adjustsImageWhenHighlighted = false;
         [_shareButton setImage:TGMusicPlayerFullShareIcon() forState:UIControlStateNormal];
@@ -717,6 +941,15 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         
         if ([TGPresentation currentStyle])
         {
+            _controlsGlass = [[OGCurrentGlassView alloc] init];
+            _controlsGlass.userInteractionEnabled = false;
+            _controlsGlass.cornerRadius = TGMusicPlayerFullGlassPanelRadius;
+            [TGCurrentStyle configureGlassView:_controlsGlass dark:true];
+            [_controlsView insertSubview:_controlsGlass atIndex:0];
+            _moreGlass = [[OGCurrentGlassView alloc] init];
+            _moreGlass.userInteractionEnabled = false;
+            [TGCurrentStyle configureGlassView:_moreGlass dark:true];
+            [_panelView insertSubview:_moreGlass belowSubview:_moreButton];
             _shareGlass = [[OGCurrentGlassView alloc] init];
             _shareGlass.userInteractionEnabled = false;
             [TGCurrentStyle configureGlassView:_shareGlass dark:true];
@@ -739,6 +972,9 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         _coverExpandProgress = 1.0f;
         
         _currentItemPosition = (TGMusicPlayerItemPosition){.index = 0, .count = -1};
+        
+        [self applyStyleAppearance];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(settingsChanged:) name:TGOnegramSettingsDidChangeNotification object:nil];
         
         _playerStatusDisposable = [[TGTelegraphInstance.musicPlayer playingStatus] startWithNext:^(TGMusicPlayerStatus *status)
         {
@@ -790,6 +1026,246 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     [_playlistDisposable dispose];
     [_previousPaletteDisposable dispose];
     [_nextPaletteDisposable dispose];
+    [_blurredBackgroundDisposable dispose];
+}
+
+- (void)settingsChanged:(NSNotification *)notification
+{
+    if (_styleUpdateScheduled || ![TGClassicPlayerStyle affectedByNotification:notification])
+        return;
+    _styleUpdateScheduled = true;
+    __weak TGMusicPlayerFullView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        [weakSelf applyStyle];
+    });
+}
+
+- (void)applyStyle
+{
+    _styleUpdateScheduled = false;
+    _style = [TGClassicPlayerStyle currentStyle];
+    [self applyStyleAppearance];
+    [UIView animateWithDuration:TGMusicPlayerFullStyleDuration delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^
+    {
+        [self layoutControls];
+        [self layoutScrubbingIndicator];
+    } completion:nil];
+    [self updateCoverScaleAnimated:true];
+}
+
+- (void)applyStyleAppearance
+{
+    CGFloat titleSizes[] = {17.0f, 20.0f, 24.0f};
+    CGFloat performerSizes[] = {15.0f, 17.0f, 19.0f};
+    _titleLabel.font = TGBoldSystemFontOfSize(titleSizes[_style.titleSize]);
+    _performerLabel.font = TGSystemFontOfSize(performerSizes[_style.titleSize]);
+    _updateLabelsLayout = true;
+
+    CGFloat trackHeight = [self progressHeight];
+    UIEdgeInsets trackInsets = UIEdgeInsetsMake(0.0f, trackHeight / 2.0f, 0.0f, trackHeight / 2.0f);
+    _scrubbingBackground.image = [TGMusicPlayerFullDot(trackHeight, [UIColor colorWithWhite:1.0f alpha:0.22f]) resizableImageWithCapInsets:trackInsets];
+    _downloadingScrubbingForeground.image = [TGMusicPlayerFullDot(trackHeight, [UIColor colorWithWhite:1.0f alpha:0.4f]) resizableImageWithCapInsets:trackInsets];
+    _playbackScrubbingForeground.image = [TGMusicPlayerFullDot(trackHeight, [UIColor whiteColor]) resizableImageWithCapInsets:trackInsets];
+    _scrubbingHandle.image = TGMusicPlayerFullDot([self handleSize].width, [UIColor whiteColor]);
+    _playbackScrubbingForeground.hidden = _style.wavy;
+    _waveView.hidden = !_style.wavy;
+    _waveView.lineWidth = trackHeight;
+
+    _controlShuffleButton.hidden = !_style.showModes;
+    _controlRepeatButton.hidden = !_style.showModes;
+    _lyricsButton.hidden = !_style.showLyrics;
+    _queueButton.hidden = !_style.showQueue;
+    _actionsIslandView.hidden = _style.actionsStyle == 0 || [self visibleActionButtons].count == 0;
+    _controlsGlass.hidden = !_style.glassPanel;
+
+    bool disc = _style.cover == TGClassicPlayerCoverDisc;
+    for (TGMusicPlayerCoverView *coverView in @[_coverView, _previousCoverView, _nextCoverView])
+    {
+        coverView.disc = disc;
+        coverView.fadesBottomEdge = _style.cover == TGClassicPlayerCoverWide && _style.coverFade;
+    }
+    [self applyCoverScrimColors];
+    _swipeBackgroundPalette = nil;
+    [self applyPalette:_currentPalette];
+    [self updateTopBar];
+    [self updateBlurredBackground];
+    [self updatePlaybackAppearance];
+}
+
+- (void)applyCoverScrimColors
+{
+    CAGradientLayer *layer = (CAGradientLayer *)_coverScrimView.layer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:true];
+    if (_style.cover == TGClassicPlayerCoverFull)
+    {
+        layer.colors = @[(id)[UIColor colorWithWhite:0.0f alpha:0.45f].CGColor, (id)[UIColor colorWithWhite:0.0f alpha:0.0f].CGColor, (id)[UIColor colorWithWhite:0.0f alpha:0.1f].CGColor, (id)[UIColor colorWithWhite:0.0f alpha:0.8f].CGColor];
+        layer.locations = @[@0.0f, @0.2f, @0.45f, @1.0f];
+    }
+    else
+    {
+        layer.colors = @[(id)[UIColor colorWithWhite:0.0f alpha:0.45f].CGColor, (id)[UIColor colorWithWhite:0.0f alpha:0.0f].CGColor];
+        layer.locations = nil;
+    }
+    [CATransaction commit];
+}
+
+- (void)updateTopBar
+{
+    _shareButton.hidden = !_style.showShare;
+    _searchButton.hidden = _musicTab || !_style.showSearch;
+    _likeButton.hidden = _likeTrack == nil || !_style.showLike;
+    _formatButton.hidden = [_formatButton titleForState:UIControlStateNormal].length == 0 || !_style.showFormat;
+    [self setNeedsLayout];
+}
+
+- (void)updatePlaybackAppearance
+{
+    bool playing = _currentStatus.item != nil && !_currentStatus.paused;
+    _coverView.spinning = playing && _coverView.disc && _style.discSpin;
+    _waveView.playing = playing && _style.wavy;
+    _scrubbingHandle.hidden = !_currentStatus.downloadedStatus.playable || !_style.handle;
+}
+
+- (void)updateBlurredBackground
+{
+    TGMusicPlayerItem *item = _style.background == TGClassicPlayerBackgroundBlur && !_currentStatus.item.isVoice ? _currentStatus.item : nil;
+    if (TGObjectCompare(item.key, _blurredBackgroundKey))
+        return;
+    _blurredBackgroundKey = item.key;
+    if (item == nil)
+    {
+        [_blurredBackgroundDisposable setDisposable:nil];
+        [self setBlurredBackgroundImage:nil];
+        return;
+    }
+    SSignal *artwork = [[TGMusicPlayerItemSignals albumArtForItem:item thumbnail:true] catch:^SSignal *(__unused id error)
+    {
+        return [SSignal single:[NSNull null]];
+    }];
+    SSignal *background = [artwork mapToSignal:^SSignal *(UIImage *image)
+    {
+        return [[SSignal defer:^SSignal *
+        {
+            UIImage *blurredImage = [image isKindOfClass:[UIImage class]] ? TGMusicPlayerFullBlurredImage(image) : nil;
+            return [SSignal single:blurredImage ?: [NSNull null]];
+        }] startOn:[SQueue concurrentDefaultQueue]];
+    }];
+    __weak TGMusicPlayerFullView *weakSelf = self;
+    [_blurredBackgroundDisposable setDisposable:[[background deliverOn:[SQueue mainQueue]] startWithNext:^(id image)
+    {
+        [weakSelf setBlurredBackgroundImage:[image isKindOfClass:[UIImage class]] ? image : nil];
+    }]];
+}
+
+- (void)setBlurredBackgroundImage:(UIImage *)image
+{
+    CATransition *transition = [CATransition animation];
+    transition.type = kCATransitionFade;
+    transition.duration = 0.4;
+    [_blurredBackgroundView.layer addAnimation:transition forKey:@"fade"];
+    _blurredBackgroundView.image = image;
+    _blurredBackgroundView.hidden = image == nil;
+}
+
+- (NSArray *)visibleActionButtons
+{
+    NSMutableArray *buttons = [[NSMutableArray alloc] init];
+    for (UIButton *button in @[_controlShuffleButton, _lyricsButton, _queueButton, _controlRepeatButton])
+    {
+        if (!button.hidden)
+            [buttons addObject:button];
+    }
+    return buttons;
+}
+
+- (bool)coverSpansWidth
+{
+    return _style.cover == TGClassicPlayerCoverWide || _style.cover == TGClassicPlayerCoverFull;
+}
+
+- (CGFloat)controlsScale
+{
+    CGFloat scales[] = {0.84f, 1.0f, 1.18f};
+    return scales[_style.controlsSize];
+}
+
+- (CGFloat)glassPanelInset
+{
+    return _controlsGlass != nil && _style.glassPanel ? TGMusicPlayerFullGlassPanelInset : 0.0f;
+}
+
+- (NSArray *)displayedPalette:(NSArray *)palette
+{
+    if (_style.colors == TGClassicPlayerColorsTheme && _presentation.pallete.accentColor != nil)
+    {
+        UIColor *accentColor = _presentation.pallete.accentColor;
+        palette = @[TGMusicPlayerFullMixedColor(accentColor, [UIColor blackColor]), TGMusicPlayerFullMixedColor(TGMusicPlayerFullMixedColor(accentColor, [UIColor blackColor]), [UIColor blackColor])];
+    }
+    if (_style.background == TGClassicPlayerBackgroundSolid && palette.count > 1)
+        return @[TGMusicPlayerFullMixedColor(palette.firstObject, palette.lastObject)];
+    return palette;
+}
+
+- (NSString *)elementAtPoint:(CGPoint)point
+{
+    CGPoint location = [_previewView convertPoint:point toView:_containerView];
+    if (location.y < _topBarBottom)
+        return TGClassicPlayerElementTopBar;
+    if (CGRectContainsPoint(_controlsView.frame, location))
+    {
+        CGFloat y = [_containerView convertPoint:location toView:_controlsView].y;
+        if (!CGRectIsEmpty(_actionsFrame) && y >= CGRectGetMinY(_actionsFrame) && y < CGRectGetMaxY(_actionsFrame))
+            return OGMaterialPlayerElementActions;
+        if (y >= CGRectGetMinY(_transportFrame) && y < CGRectGetMaxY(_transportFrame))
+            return OGMaterialPlayerElementControls;
+        return OGMaterialPlayerElementProgress;
+    }
+    CGPoint panelLocation = [_containerView convertPoint:location toView:_panelView];
+    if (CGRectContainsPoint(CGRectInset(CGRectUnion(_titleLabel.frame, _performerLabel.frame), -8.0f, -8.0f), panelLocation))
+        return OGMaterialPlayerElementTitle;
+    return CGRectContainsPoint(_coverView.frame, panelLocation) ? OGMaterialPlayerElementCover : nil;
+}
+
+- (void)presentStyleEditor
+{
+    if (_editorPresenter != nil || !_presented)
+        return;
+    if (TGIsPad() || self.frame.size.width <= self.frame.size.height)
+        [self showNowPlaying:true lyrics:_lyricsShown animated:true];
+    TGClassicPlayerStyleEditorView *editorView = [[TGClassicPlayerStyleEditorView alloc] initWithPresentation:_presentation];
+    _editorPresenter = [[TGPlayerStyleEditorPresenter alloc] initWithContainerView:self previewView:_previewView overlayView:nil editorView:editorView];
+    _editorPresenter.safeAreaInset = _safeAreaInset;
+    [_editorPresenter setBackdropColor:[TGClassicPlayerStyleEditorView backdropColor] borderColor:[TGClassicPlayerStyleEditorView borderColor]];
+    __weak TGMusicPlayerFullView *weakSelf = self;
+    _editorPresenter.elementAtPoint = ^NSString *(CGPoint point)
+    {
+        return [weakSelf elementAtPoint:point];
+    };
+    _editorPresenter.didDismiss = ^
+    {
+        __strong TGMusicPlayerFullView *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            strongSelf->_editorPresenter = nil;
+    };
+    [_editorPresenter present];
+}
+
+- (TGMusicPlayerItem *)currentItem
+{
+    return _currentStatus.item;
+}
+
+- (UIButton *)actionsButton
+{
+    return _moreButton;
+}
+
+- (void)moreButtonPressed
+{
+    if (self.actionsPressed != nil)
+        self.actionsPressed();
 }
 
 - (NSUInteger)queuePositionForItem:(TGMusicPlayerItem *)item
@@ -845,7 +1321,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 
 - (void)applyPalette:(NSArray *)colors animated:(bool)animated
 {
-    NSArray *layers = TGMusicPlayerFullGradientColors(colors);
+    NSArray *layers = TGMusicPlayerFullGradientColors([self displayedPalette:colors]);
     if (layers == nil)
         return;
     _currentPalette = colors;
@@ -1032,9 +1508,8 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     _currentStatus = status;
     if (status.item != previousStatus.item || status.duration != previousStatus.duration) {
         NSString *format = [TGMusicPlayer formatForStatus:status];
-        _formatButton.hidden = !format.length;
         [_formatButton setTitle:format.length ? [format stringByAppendingString:@"  ▾"] : nil forState:UIControlStateNormal];
-        [self setNeedsLayout];
+        [self updateTopBar];
     }
     
     if (_currentItemPosition.index != status.position.index || _currentItemPosition.count != status.position.count)
@@ -1093,6 +1568,10 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
             }
         }
     }
+    
+    if (itemDownloaded)
+        _blurredBackgroundKey = nil;
+    [self updateBlurredBackground];
     
     if (itemChanged || itemDownloaded)
     {
@@ -1170,6 +1649,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
                 break;
                 
             case TGMusicPlayerRepeatTypeOne:
+            case TGMusicPlayerRepeatTypeOnce:
                 [_controlRepeatButton setImage:TGTintedImage(TGImageNamed(@"MusicPlayerControlRepeatOne.png"), [self modeColor]) forState:UIControlStateNormal];
                 _controlRepeatButton.selected = true;
                 break;
@@ -1178,7 +1658,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     
     CGFloat disabledAlpha = 0.6f;
     
-    _scrubbingHandle.hidden = !status.downloadedStatus.playable;
+    [self updatePlaybackAppearance];
     _bitrateView.hidden = status == nil || status.downloadedStatus.downloaded;
     
     bool buttonsEnabled = status.downloadedStatus.playable;
@@ -1322,7 +1802,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
             animation.fromValue = @(status.offset);
             animation.toValue = @(1.0f);
             animation.beginTime = status.timestamp;
-            animation.duration = (1.0f - status.offset) * status.duration;
+            animation.duration = (1.0f - status.offset) * status.duration / MAX(0.1f, status.rate);
             [self pop_addAnimation:animation forKey:@"scrubbingIndicator"];
         }
     }
@@ -1377,7 +1857,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 
 - (bool)isGrabAreaPoint:(CGPoint)point
 {
-    return CGRectContainsPoint(_panelView.bounds, point) && (_formatButton.hidden || !CGRectContainsPoint(_formatButton.frame, point)) && !CGRectContainsPoint(_shareButton.frame, point) && !CGRectContainsPoint(_searchButton.frame, point) && !CGRectContainsPoint(_downloadButton.frame, point) && (_likeButton.hidden || !CGRectContainsPoint(_likeButton.frame, point));
+    return CGRectContainsPoint(_panelView.bounds, point) && (_formatButton.hidden || !CGRectContainsPoint(_formatButton.frame, point)) && !CGRectContainsPoint(_moreButton.frame, point) && !CGRectContainsPoint(_shareButton.frame, point) && !CGRectContainsPoint(_searchButton.frame, point) && !CGRectContainsPoint(_downloadButton.frame, point) && (_likeButton.hidden || !CGRectContainsPoint(_likeButton.frame, point));
 }
 
 - (void)controlPlay
@@ -1419,9 +1899,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 - (void)setMusicTab:(bool)musicTab
 {
     _musicTab = musicTab;
-    _searchButton.hidden = musicTab;
-    _searchGlass.hidden = musicTab;
-    [self setNeedsLayout];
+    [self updateTopBar];
 }
 
 - (void)updateDownload
@@ -1449,7 +1927,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 - (void)updateLike
 {
     _likeTrack = _currentStatus.item != nil ? [OGMusicCollection trackForItem:_currentStatus.item] : nil;
-    bool hidden = _likeTrack == nil;
+    bool hidden = _likeTrack == nil || !_style.showLike;
     [_likeButton setImage:TGMusicPlayerFullLikeIcon([OGMusicCollection isLiked:_likeTrack]) forState:UIControlStateNormal];
     if (_likeButton.hidden != hidden)
     {
@@ -1612,7 +2090,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 {
     CGPoint velocity = [(UIPanGestureRecognizer *)gestureRecognizer velocityInView:self];
     if (gestureRecognizer == _swipeRecognizer)
-        return [self nowPlayingShown] && (_nextItem != nil || _previousItem != nil) && fabs(velocity.x) > fabs(velocity.y);
+        return _style.coverSwipe && [self nowPlayingShown] && (_nextItem != nil || _previousItem != nil) && fabs(velocity.x) > fabs(velocity.y);
     return velocity.y > -FLT_EPSILON && fabs(velocity.y) >= fabs(velocity.x);
 }
 
@@ -1846,6 +2324,16 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         [self showNowPlaying:true lyrics:_lyricsShown animated:true];
 }
 
+- (void)toggleLyrics
+{
+    [self lyricsPressed];
+}
+
+- (void)toggleQueue
+{
+    [self queuePressed];
+}
+
 - (void)queuePressed
 {
     bool showQueue = [self nowPlayingShown] || _lyricsShown;
@@ -1860,18 +2348,23 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     [self showNowPlaying:!showLyrics lyrics:showLyrics || _lyricsShown animated:true];
 }
 
+- (CATransform3D)coverTransformForPosition:(CGFloat)position scale:(CGFloat)scale
+{
+    return [self coverSpansWidth] ? CATransform3DIdentity : TGMusicPlayerFullFlowTransform(position, scale);
+}
+
 - (void)applyCoverTransforms
 {
     CGFloat position = _flowDistance > FLT_EPSILON ? _swipeOffset / _flowDistance : 0.0f;
-    _coverView.layer.transform = TGMusicPlayerFullFlowTransform(position, _coverScale);
+    _coverView.layer.transform = [self coverTransformForPosition:position scale:_coverScale];
     _coverShadow.layer.transform = _coverView.layer.transform;
-    _previousCoverView.layer.transform = TGMusicPlayerFullFlowTransform(position - 1.0f, 1.0f);
-    _nextCoverView.layer.transform = TGMusicPlayerFullFlowTransform(position + 1.0f, 1.0f);
+    _previousCoverView.layer.transform = [self coverTransformForPosition:position - 1.0f scale:1.0f];
+    _nextCoverView.layer.transform = [self coverTransformForPosition:position + 1.0f scale:1.0f];
 }
 
 - (void)updateCoverScaleAnimated:(bool)animated
 {
-    CGFloat scale = _currentStatus.paused && [self nowPlayingShown] ? TGMusicPlayerFullPausedScale : 1.0f;
+    CGFloat scale = _style.coverShrink && _currentStatus.paused && [self nowPlayingShown] ? TGMusicPlayerFullPausedScale : 1.0f;
     void (^change)(void) = ^
     {
         _coverScale = scale;
@@ -1997,12 +2490,14 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 
 - (CGFloat)progressHeight
 {
-    return 4.0f;
+    CGFloat heights[] = {2.0f, 4.0f, 8.0f};
+    return heights[_style.trackSize];
 }
 
 - (CGSize)handleSize
 {
-    return CGSizeMake(10.0f, 10.0f);
+    CGFloat sides[] = {8.0f, 10.0f, 16.0f};
+    return CGSizeMake(sides[_style.trackSize], sides[_style.trackSize]);
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)__unused scrollView
@@ -2014,6 +2509,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
 {
     _safeAreaInset = safeAreaInset;
     [self layoutSubviews];
+    _editorPresenter.safeAreaInset = safeAreaInset;
 }
 
 - (void)layoutScrubbingIndicator
@@ -2021,15 +2517,26 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     CGFloat displayOffset = _scrubbing ? _scrubbingOffset : _playbackOffset;
     
     CGFloat progressHeight = [self progressHeight];
-    CGSize handleSize = [self handleSize];
+    CGSize handleSize = _style.handle ? [self handleSize] : CGSizeZero;
     
-    CGFloat padding = TGMusicPlayerFullMargin;
-    CGFloat side = MAX(0.0f, _controlsView.bounds.size.width - padding * 2.0f);
+    CGFloat padding = CGRectGetMinX(_trackFrame);
+    CGFloat side = _trackFrame.size.width;
     CGFloat handleOriginX = TGScreenPixelFloor((side - handleSize.width) * displayOffset);
-    CGFloat trackY = _scrubbingBackground.frame.origin.y;
-    _playbackScrubbingForeground.frame = CGRectMake(padding, trackY, MAX(progressHeight, handleOriginX + handleSize.width / 2.0f), progressHeight);
+    CGFloat trackY = CGRectGetMinY(_trackFrame);
+    CGFloat trackCenterY = CGRectGetMidY(_trackFrame);
+    CGFloat playedWidth = handleOriginX + handleSize.width / 2.0f;
+    if (_style.wavy)
+    {
+        CGFloat waveHeight = [TGPlayerWaveView heightForLineWidth:progressHeight];
+        _waveView.frame = CGRectMake(padding, trackCenterY - waveHeight / 2.0f, playedWidth, waveHeight);
+        _scrubbingBackground.frame = CGRectMake(padding + playedWidth, trackY, MAX(0.0f, side - playedWidth), progressHeight);
+    }
+    else
+        _scrubbingBackground.frame = _trackFrame;
+    _playbackScrubbingForeground.frame = CGRectMake(padding, trackY, MAX(progressHeight, playedWidth), progressHeight);
     _downloadingScrubbingForeground.frame = CGRectMake(padding, trackY, MAX(progressHeight, _downloadProgress * side), progressHeight);
-    _scrubbingHandle.frame = CGRectMake(padding + handleOriginX, trackY + (progressHeight - handleSize.height) / 2.0f, handleSize.width, handleSize.height);
+    _scrubbingHandle.frame = CGRectMake(padding + handleOriginX, trackCenterY - handleSize.height / 2.0f, handleSize.width, handleSize.height);
+    CGFloat timeY = trackCenterY + 10.0f;
     
     int positionLabelValue = (int)(displayOffset * _currentStatus.duration);
     int durationLabelValue = (int)(_currentStatus.duration) - positionLabelValue;
@@ -2048,7 +2555,7 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         }
         [_positionLabel sizeToFit];
     }
-    _positionLabel.frame = CGRectMake(padding, trackY + 12.0f, _positionLabel.frame.size.width, _positionLabel.frame.size.height);
+    _positionLabel.frame = CGRectMake(padding, timeY, _positionLabel.frame.size.width, _positionLabel.frame.size.height);
     
     if (_durationLabelValue != durationLabelValue)
     {
@@ -2064,11 +2571,95 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         }
         [_durationLabel sizeToFit];
     }
-    _durationLabel.frame = CGRectMake(padding + side - _durationLabel.frame.size.width, trackY + 12.0f, _durationLabel.frame.size.width, _durationLabel.frame.size.height);
+    _durationLabel.frame = CGRectMake(padding + side - _durationLabel.frame.size.width, timeY, _durationLabel.frame.size.width, _durationLabel.frame.size.height);
     
     CGFloat center = padding + side / 2.0f;
     CGFloat bitrateWidth = MAX(0.0f, 2.0f * MIN(center - CGRectGetMaxX(_positionLabel.frame) - 6.0f, CGRectGetMinX(_durationLabel.frame) - center - 6.0f));
     _bitrateView.frame = CGRectMake(CGFloor(center - bitrateWidth / 2.0f), _durationLabel.frame.origin.y, bitrateWidth, _durationLabel.frame.size.height);
+}
+
+- (void)layoutTransportButton:(UIButton *)button center:(CGPoint)center side:(CGFloat)side
+{
+    CGFloat scale = [self controlsScale];
+    button.bounds = CGRectMake(0.0f, 0.0f, side, side);
+    button.center = center;
+    button.transform = CGAffineTransformMakeScale(scale, scale);
+}
+
+- (void)layoutTransportWithWidth:(CGFloat)width top:(CGFloat)top
+{
+    CGFloat scale = [self controlsScale];
+    CGFloat playSide = TGMusicPlayerFullPlaySide * scale;
+    CGFloat skipSide = TGMusicPlayerFullSkipSide * scale;
+    CGFloat centerY = top + playSide / 2.0f;
+    CGFloat spread = MIN(MAX(110.0f * scale, width * TGMusicPlayerFullTransportSpread), (width - playSide) / 2.0f - skipSide / 2.0f - 8.0f);
+    CGFloat playX = CGFloor((width - TGMusicPlayerFullPlaySide) / 2.0f) + TGMusicPlayerFullPlaySide / 2.0f;
+    [self layoutTransportButton:_controlPlayButton center:CGPointMake(playX, centerY) side:TGMusicPlayerFullPlaySide];
+    [self layoutTransportButton:_controlPauseButton center:CGPointMake(playX, centerY) side:TGMusicPlayerFullPlaySide];
+    CGFloat halfSkip = TGMusicPlayerFullSkipSide / 2.0f;
+    [self layoutTransportButton:_controlBackButton center:CGPointMake(CGFloor(width / 2.0f - spread - halfSkip) + halfSkip, centerY) side:TGMusicPlayerFullSkipSide];
+    [self layoutTransportButton:_controlForwardButton center:CGPointMake(CGFloor(width / 2.0f + spread - halfSkip) + halfSkip, centerY) side:TGMusicPlayerFullSkipSide];
+}
+
+- (void)layoutActionButtons:(NSArray *)buttons width:(CGFloat)width top:(CGFloat)top
+{
+    CGFloat margin = TGMusicPlayerFullMargin;
+    _actionsIslandView.frame = CGRectMake(margin, top, width - margin * 2.0f, TGMusicPlayerFullActionsHeight);
+    CGFloat edge = _style.actionsStyle != 0 ? margin + 28.0f : margin;
+    CGFloat span = width - edge * 2.0f;
+    for (NSUInteger i = 0; i < buttons.count; i++)
+    {
+        CGFloat fraction = _style.showModes ? (CGFloat)i / (buttons.count - 1) : (i + 0.5f) / buttons.count;
+        CGFloat center = MAX(22.0f, MIN(width - 22.0f, edge + span * fraction));
+        [buttons[i] setFrame:CGRectMake(CGFloor(center - 22.0f), top, 44.0f, TGMusicPlayerFullActionsHeight)];
+    }
+}
+
+- (CGFloat)layoutControlBlocksWithWidth:(CGFloat)width
+{
+    CGFloat margin = TGMusicPlayerFullMargin;
+    NSArray *actionButtons = [self visibleActionButtons];
+    CGFloat y = 0.0f;
+    NSNumber *previousBlock = nil;
+    _actionsFrame = CGRectZero;
+    for (NSNumber *block in _style.blockOrder)
+    {
+        TGClassicPlayerBlock kind = (TGClassicPlayerBlock)[block intValue];
+        if (kind == TGClassicPlayerBlockActions && actionButtons.count == 0)
+            continue;
+        if (previousBlock != nil)
+            y += kind == TGClassicPlayerBlockProgress || [previousBlock intValue] == TGClassicPlayerBlockProgress ? TGMusicPlayerFullProgressSpacing : TGMusicPlayerFullBlockSpacing;
+        previousBlock = block;
+        switch (kind)
+        {
+            case TGClassicPlayerBlockProgress:
+            {
+                CGFloat progressHeight = [self progressHeight];
+                CGFloat centerY = y + TGMusicPlayerFullTrackCenter;
+                _trackFrame = CGRectMake(margin, centerY - progressHeight / 2.0f, MAX(0.0f, width - margin * 2.0f), progressHeight);
+                _waveView.trackWidth = _trackFrame.size.width;
+                _scrubbingArea.frame = CGRectMake(0.0f, centerY - 20.0f, width, 40.0f);
+                y += TGMusicPlayerFullProgressHeight;
+                break;
+            }
+            case TGClassicPlayerBlockControls:
+            {
+                CGFloat transportHeight = TGMusicPlayerFullPlaySide * [self controlsScale];
+                _transportFrame = CGRectMake(0.0f, y, width, transportHeight);
+                [self layoutTransportWithWidth:width top:y];
+                y += transportHeight;
+                break;
+            }
+            case TGClassicPlayerBlockActions:
+            {
+                _actionsFrame = CGRectMake(0.0f, y, width, TGMusicPlayerFullActionsHeight);
+                [self layoutActionButtons:actionButtons width:width top:y];
+                y += TGMusicPlayerFullActionsHeight;
+                break;
+            }
+        }
+    }
+    return CGCeil(y);
 }
 
 - (void)layoutControls
@@ -2080,45 +2671,24 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     CGFloat progress = _coverExpandProgress;
     CGFloat margin = TGMusicPlayerFullMargin;
     CGFloat small = TGMusicPlayerFullSmallCover;
+    bool spansWidth = [self coverSpansWidth];
     
-    CGFloat bottom = height - _safeAreaInset.bottom - 4.0f;
-    CGFloat modeHeight = 40.0f;
-    CGFloat playSize = 60.0f;
-    CGFloat skipSize = 52.0f;
-    CGFloat scrubberHeight = 30.0f;
-    CGFloat transportTop = bottom - modeHeight - 2.0f - playSize;
-    CGFloat controlsTop = transportTop - 6.0f - scrubberHeight;
-    _controlsView.frame = CGRectMake(0.0f, controlsTop, width, bottom - controlsTop);
-    
-    CGFloat progressHeight = [self progressHeight];
-    CGFloat trackY = 6.0f;
-    _scrubbingBackground.frame = CGRectMake(margin, trackY, width - margin * 2.0f, progressHeight);
-    _scrubbingArea.frame = CGRectMake(0.0f, trackY + progressHeight / 2.0f - 20.0f, width, 40.0f);
-    
-    CGFloat buttonsY = transportTop - controlsTop;
-    CGFloat spread = MIN(110.0f, (width - playSize) / 2.0f - skipSize / 2.0f - 8.0f);
-    _controlPauseButton.frame = _controlPlayButton.frame = CGRectMake(CGFloor((width - playSize) / 2.0f), buttonsY, playSize, playSize);
-    CGFloat skipY = buttonsY + (playSize - skipSize) / 2.0f;
-    _controlBackButton.frame = CGRectMake(CGFloor(width / 2.0f - spread - skipSize / 2.0f), skipY, skipSize, skipSize);
-    _controlForwardButton.frame = CGRectMake(CGFloor(width / 2.0f + spread - skipSize / 2.0f), skipY, skipSize, skipSize);
-    
-    CGFloat modeY = _controlsView.bounds.size.height - modeHeight;
-    NSArray *modeButtons = @[_controlShuffleButton, _lyricsButton, _queueButton, _controlRepeatButton];
-    CGFloat modeSpan = width - margin * 2.0f;
-    for (NSUInteger i = 0; i < modeButtons.count; i++)
-    {
-        CGFloat center = margin + modeSpan * i / (modeButtons.count - 1);
-        center = MAX(22.0f, MIN(width - 22.0f, center));
-        [modeButtons[i] setFrame:CGRectMake(CGFloor(center - 22.0f), modeY, 44.0f, modeHeight)];
-    }
+    CGFloat panelInset = [self glassPanelInset];
+    CGRect previousTrackFrame = _trackFrame;
+    CGFloat controlsHeight = [self layoutControlBlocksWithWidth:width];
+    CGFloat controlsTop = height - _safeAreaInset.bottom - 4.0f - panelInset - controlsHeight;
+    _controlsView.frame = CGRectMake(0.0f, controlsTop, width, controlsHeight);
+    _controlsGlass.frame = CGRectMake(panelInset, -panelInset, width - panelInset * 2.0f, controlsHeight + panelInset * 2.0f);
+    if (!CGRectEqualToRect(previousTrackFrame, _trackFrame))
+        [self layoutScrubbingIndicator];
     
     CGFloat topBar = _safeAreaInset.top;
     _arrowView.frame = CGRectMake(CGFloor((width - _arrowView.frame.size.width) / 2.0f), topBar, _arrowView.frame.size.width, _arrowView.frame.size.height);
     CGFloat actionSide = 32.0f;
     CGFloat actionsTop = topBar + 16.0f;
-    _shareButton.frame = CGRectMake(width - 16.0f - actionSide, actionsTop, actionSide, actionSide);
-    CGFloat buttonsLeft = CGRectGetMinX(_shareButton.frame);
-    for (UIButton *button in @[_searchButton, _downloadButton, _likeButton])
+    _moreButton.frame = CGRectMake(width - 16.0f - actionSide, actionsTop, actionSide, actionSide);
+    CGFloat buttonsLeft = CGRectGetMinX(_moreButton.frame);
+    for (UIButton *button in @[_shareButton, _searchButton, _downloadButton, _likeButton])
     {
         if (button.hidden) {
             button.frame = CGRectZero;
@@ -2129,14 +2699,14 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     }
     CGFloat formatWidth = MIN(150.0f, MAX(0.0f, buttonsLeft - 26.0f));
     _formatButton.frame = CGRectMake(16, actionsTop, MIN(formatWidth, CGCeil([_formatButton sizeThatFits:CGSizeMake(200, actionSide)].width)), actionSide);
-    for (NSArray *pair in @[@[_shareButton, _shareGlass ?: [NSNull null]], @[_searchButton, _searchGlass ?: [NSNull null]], @[_downloadButton, _downloadGlass ?: [NSNull null]], @[_likeButton, _likeGlass ?: [NSNull null]]])
+    for (NSArray *pair in @[@[_moreButton, _moreGlass ?: [NSNull null]], @[_shareButton, _shareGlass ?: [NSNull null]], @[_searchButton, _searchGlass ?: [NSNull null]], @[_downloadButton, _downloadGlass ?: [NSNull null]], @[_likeButton, _likeGlass ?: [NSNull null]]])
     {
         if (pair[1] == [NSNull null])
             continue;
         OGCurrentGlassView *glass = pair[1];
         glass.frame = [pair[0] frame];
         glass.cornerRadius = actionSide / 2.0f;
-        glass.hidden = [pair[0] isHidden];
+        glass.hidden = [pair[0] isHidden] || !_style.glassButtons;
     }
     
     CGSize titleSize = _titleLabel.frame.size;
@@ -2146,42 +2716,69 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         _updateLabelsLayout = false;
         titleSize = CGSizeMake(0.0f, CGCeil(OGPlatformFontLineHeight(_titleLabel.font)));
         performerSize = CGSizeMake(0.0f, CGCeil(OGPlatformFontLineHeight(_performerLabel.font)));
+        _titleWidth = CGCeil([_titleLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, titleSize.height)].width);
+        _performerWidth = CGCeil([_performerLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, performerSize.height)].width);
     }
     CGFloat textHeight = titleSize.height + 2.0f + performerSize.height;
     
     CGFloat actionsBottom = actionsTop + actionSide;
-    CGFloat textTop = controlsTop - 10.0f - textHeight;
-    CGFloat coverTop = topBar + 28.0f;
-    CGFloat coverSpace = textTop - 14.0f - coverTop;
-    CGFloat big = MAX(small, CGFloor(MIN(MIN(width, 414.0f) - margin * 2.0f, coverSpace)));
+    _topBarBottom = actionsBottom + 6.0f;
+    bool titleAbove = _style.titleAbove && !spansWidth;
+    CGFloat contentBottom = controlsTop - 10.0f - panelInset;
+    CGFloat textTop = titleAbove ? actionsBottom + 8.0f : contentBottom - textHeight;
+    CGFloat coverBottom = titleAbove ? contentBottom : textTop - 14.0f;
+    CGFloat coverTop = titleAbove ? textTop + textHeight + 14.0f : topBar + 28.0f;
+    CGFloat coverSpace = coverBottom - coverTop;
+    CGFloat big = MAX(small, CGFloor(MIN(width - margin * 2.0f, coverSpace)));
     CGFloat bigX = CGFloor((width - big) / 2.0f);
     CGFloat bigY = coverTop + MAX(0.0f, CGFloor((coverSpace - big) / 2.0f));
-    if (((!_formatButton.hidden && bigX < CGRectGetMaxX(_formatButton.frame) + 8.0f) || bigX + big > buttonsLeft - 8.0f) && bigY < actionsBottom + 10.0f)
+    if (!titleAbove && ((!_formatButton.hidden && bigX < CGRectGetMaxX(_formatButton.frame) + 8.0f) || bigX + big > buttonsLeft - 8.0f) && bigY < actionsBottom + 10.0f)
     {
         coverTop = actionsBottom + 10.0f;
-        coverSpace = textTop - 14.0f - coverTop;
-        big = MAX(small, CGFloor(MIN(MIN(width, 414.0f) - margin * 2.0f, coverSpace)));
+        coverSpace = coverBottom - coverTop;
+        big = MAX(small, CGFloor(MIN(width - margin * 2.0f, coverSpace)));
         bigX = CGFloor((width - big) / 2.0f);
         bigY = coverTop + MAX(0.0f, CGFloor((coverSpace - big) / 2.0f));
     }
+    CGFloat textAreaX = spansWidth ? margin : bigX;
+    CGFloat textAreaWidth = spansWidth ? width - margin * 2.0f : big;
+    
+    CGRect expandedFrame;
+    if (spansWidth)
+        expandedFrame = CGRectMake(0.0f, 0.0f, width, _style.cover == TGClassicPlayerCoverFull ? height : MAX(small, MIN(width, textTop - 8.0f)));
+    else
+    {
+        CGFloat side = MAX(small, CGFloor(big * _style.coverSize / 100.0f));
+        CGFloat inset = CGFloor((big - side) / 2.0f);
+        expandedFrame = CGRectMake(bigX + inset, bigY + inset, side, side);
+    }
     
     CGFloat headerTop = actionsBottom + 8.0f;
-    CGFloat coverSide = small + (big - small) * progress;
-    CGFloat coverX = margin + (bigX - margin) * progress;
-    CGFloat coverY = headerTop + (bigY - headerTop) * progress;
-    CGPoint coverCenter = CGPointMake(coverX + coverSide / 2.0f, coverY + coverSide / 2.0f);
-    CGFloat restingHalfWidth = big * 0.5f * (1.0f - TGMusicPlayerFullFlowShrink) * (CGFloat)cos(TGMusicPlayerFullFlowAngle * M_PI / 180.0);
-    _flowDistance = CGFloor(MAX(big * 0.5f + restingHalfWidth + 12.0f, width / 2.0f - TGMusicPlayerFullFlowPeek + restingHalfWidth));
+    CGFloat coverWidth = small + (expandedFrame.size.width - small) * progress;
+    CGFloat coverHeight = small + (expandedFrame.size.height - small) * progress;
+    CGFloat coverX = margin + (expandedFrame.origin.x - margin) * progress;
+    CGFloat coverY = headerTop + (expandedFrame.origin.y - headerTop) * progress;
+    CGPoint coverCenter = CGPointMake(coverX + coverWidth / 2.0f, coverY + coverHeight / 2.0f);
+    CGFloat expandedSide = expandedFrame.size.width;
+    CGFloat restingHalfWidth = expandedSide * 0.5f * (1.0f - TGMusicPlayerFullFlowShrink) * (CGFloat)cos(TGMusicPlayerFullFlowAngle * M_PI / 180.0);
+    CGFloat flowGap = MAX(12.0f, MIN(TGMusicPlayerFullFlowMaximumGap, (width - expandedSide) / 2.0f - TGMusicPlayerFullFlowPeek));
+    _flowDistance = spansWidth ? width : CGFloor(expandedSide * 0.5f + flowGap + restingHalfWidth);
     CGFloat swipe = progress > 1.0f - FLT_EPSILON ? _swipeOffset : 0.0f;
-    CGRect coverBounds = CGRectMake(0.0f, 0.0f, coverSide, coverSide);
+    CGRect coverBounds = CGRectMake(0.0f, 0.0f, coverWidth, coverHeight);
+    CGFloat coverRadius = 6.0f + ((spansWidth ? 0.0f : _style.coverRadius) - 6.0f) * progress;
+    if (_style.cover == TGClassicPlayerCoverDisc)
+        coverRadius = coverWidth / 2.0f;
+    coverRadius = MIN(coverRadius, MIN(coverWidth, coverHeight) / 2.0f);
     _coverView.bounds = coverBounds;
     _coverView.center = CGPointMake(coverCenter.x + swipe, coverCenter.y);
-    _coverView.layer.cornerRadius = 6.0f + 4.0f * progress;
+    _coverView.layer.cornerRadius = coverRadius;
     _coverShadow.bounds = coverBounds;
     _coverShadow.center = _coverView.center;
-    _coverShadow.layer.cornerRadius = _coverView.layer.cornerRadius;
-    _coverShadow.alpha = progress;
+    _coverShadow.layer.cornerRadius = coverRadius;
+    _coverShadow.alpha = spansWidth ? 0.0f : progress;
     CGFloat position = swipe / MAX(1.0f, _flowDistance);
+    bool neighborsAtRest = _style.coverFlow && _style.coverSwipe && !spansWidth;
+    CGFloat neighborsAlpha = neighborsAtRest ? 1.0f : MIN(1.0f, (CGFloat)fabs(position) * (spansWidth ? 1000.0f : 5.0f));
     NSArray *flow = @[@[_previousCoverView, @(-1.0f), _previousItem ?: [NSNull null]], @[_nextCoverView, @(1.0f), _nextItem ?: [NSNull null]]];
     for (NSArray *entry in flow)
     {
@@ -2189,11 +2786,14 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         CGFloat slot = position + [entry[1] floatValue];
         view.bounds = coverBounds;
         view.center = CGPointMake(coverCenter.x + slot * _flowDistance, coverCenter.y);
+        view.layer.cornerRadius = coverRadius;
         bool present = entry[2] != [NSNull null];
-        CGFloat visibility = 1.0f - (1.0f - TGMusicPlayerFullFlowAlpha) * MIN(1.0f, (CGFloat)fabs(slot));
-        view.alpha = present ? visibility * progress : 0.0f;
+        CGFloat visibility = spansWidth ? 1.0f : 1.0f - (1.0f - TGMusicPlayerFullFlowAlpha) * MIN(1.0f, (CGFloat)fabs(slot));
+        view.alpha = present ? visibility * progress * neighborsAlpha : 0.0f;
     }
-    _coverView.alpha = 1.0f - (1.0f - TGMusicPlayerFullFlowAlpha) * MIN(1.0f, (CGFloat)fabs(position));
+    _coverView.alpha = spansWidth ? 1.0f : 1.0f - (1.0f - TGMusicPlayerFullFlowAlpha) * MIN(1.0f, (CGFloat)fabs(position));
+    _coverScrimView.frame = CGRectMake(0.0f, 0.0f, width, _style.cover == TGClassicPlayerCoverFull ? height + TGMusicPlayerFullSheetRadius : topBar + TGMusicPlayerFullTopScrimHeight);
+    _coverScrimView.alpha = spansWidth ? progress : 0.0f;
     [self applyCoverTransforms];
     NSArray *incomingPalette = position < 0.0f ? _nextPalette : (position > 0.0f ? _previousPalette : nil);
     if (incomingPalette != nil && incomingPalette != _swipeBackgroundPalette)
@@ -2201,33 +2801,44 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
         _swipeBackgroundPalette = incomingPalette;
         [CATransaction begin];
         [CATransaction setDisableActions:true];
-        ((CAGradientLayer *)_swipeBackgroundView.layer).colors = TGMusicPlayerFullGradientColors(incomingPalette);
+        ((CAGradientLayer *)_swipeBackgroundView.layer).colors = TGMusicPlayerFullGradientColors([self displayedPalette:incomingPalette]);
         [CATransaction commit];
     }
-    _swipeBackgroundView.alpha = incomingPalette != nil ? MIN(1.0f, (CGFloat)fabs(position)) : 0.0f;
+    bool backgroundFollowsSwipe = incomingPalette != nil && _style.colors == TGClassicPlayerColorsCover;
+    _swipeBackgroundView.alpha = backgroundFollowsSwipe ? MIN(1.0f, (CGFloat)fabs(position)) : 0.0f;
     
     CGFloat queueTextX = margin + small + 14.0f;
-    CGFloat textX = queueTextX + (bigX - queueTextX) * progress;
+    CGFloat queueTextRight = width - margin;
     CGFloat textY = (headerTop + CGFloor((small - textHeight) / 2.0f)) * (1.0f - progress) + textTop * progress;
-    CGFloat textRight = (width - margin) * (1.0f - progress) + (bigX + big) * progress;
-    CGFloat textWidth = MAX(0.0f, textRight - textX);
-    _titleLabel.frame = CGRectMake(textX, textY, textWidth, titleSize.height);
-    _performerLabel.frame = CGRectMake(textX, textY + titleSize.height + 2.0f, textWidth, performerSize.height);
+    CGRect textFrames[2];
+    CGFloat contentWidths[] = {_titleWidth, _performerWidth};
+    for (int line = 0; line < 2; line++)
+    {
+        CGFloat lineWidth = _style.titleAlign != 0 ? MIN(textAreaWidth, contentWidths[line]) : textAreaWidth;
+        CGFloat lineX = textAreaX + CGFloor((textAreaWidth - lineWidth) / 2.0f);
+        CGFloat x = queueTextX + (lineX - queueTextX) * progress;
+        CGFloat right = queueTextRight * (1.0f - progress) + (lineX + lineWidth) * progress;
+        textFrames[line] = CGRectMake(x, textY, MAX(0.0f, right - x), titleSize.height);
+    }
+    _titleLabel.frame = textFrames[0];
+    _performerLabel.frame = CGRectMake(textFrames[1].origin.x, textY + titleSize.height + 2.0f, textFrames[1].size.width, performerSize.height);
     
     if (_pluginLyricsContainer != nil)
     {
         _pluginLyricsContainer.hidden = progress < 0.7f;
-        _pluginLyricsContainer.frame = CGRectMake(coverX + 8.0f, coverY + coverSide - 72.0f, MAX(0.0f, coverSide - 16.0f), 64.0f);
+        _pluginLyricsContainer.frame = CGRectMake(coverX + 8.0f, MIN(coverY + coverHeight, spansWidth ? textTop - 4.0f : CGFLOAT_MAX) - 72.0f, MAX(0.0f, coverWidth - 16.0f), 64.0f);
         _pluginLyricsScene.frame = _pluginLyricsContainer.bounds;
         _pluginLyricsLabel.frame = _pluginLyricsContainer.bounds;
     }
     
     CGFloat queueHeaderHeight = headerTop + small + 12.0f;
     CGFloat panelHeight = MAX(queueHeaderHeight, CGRectGetMaxY(_performerLabel.frame) + 8.0f);
+    if (titleAbove)
+        panelHeight = MAX(panelHeight, coverY + coverHeight + 8.0f);
     _panelView.frame = CGRectMake(0.0f, 0.0f, width, panelHeight);
     _separator.frame = CGRectMake(0.0f, queueHeaderHeight - TGScreenPixel, width, TGScreenPixel);
     
-    CGRect contentFrame = CGRectMake(0.0f, queueHeaderHeight, width, MAX(0.0f, controlsTop - 4.0f - queueHeaderHeight));
+    CGRect contentFrame = CGRectMake(0.0f, queueHeaderHeight, width, MAX(0.0f, controlsTop - 4.0f - panelInset - queueHeaderHeight));
     if (!CGRectEqualToRect(_collectionView.frame, contentFrame))
         _collectionView.frame = contentFrame;
     if (!CGRectEqualToRect(_lyricsView.frame, contentFrame))
@@ -2248,12 +2859,17 @@ static NSArray *TGMusicPlayerFullDefaultPalette(void)
     if (!TGIsPad() && self.frame.size.width > self.frame.size.height && _coverExpandProgress > FLT_EPSILON)
         [self showNowPlaying:false lyrics:_lyricsShown animated:false];
     
-    _dimView.frame = self.bounds;
+    if (_editorPresenter != nil)
+        [_editorPresenter layout];
+    else
+        _previewView.frame = self.bounds;
+    _dimView.frame = _previewView.bounds;
     
-    CGFloat screenWidth = TGIsPad() ? 414.0f : (self.frame.size.width - _safeAreaInset.left - _safeAreaInset.right);
+    CGFloat screenWidth = self.frame.size.width - _safeAreaInset.left - _safeAreaInset.right;
     _containerView.frame = CGRectMake(floor((self.frame.size.width - screenWidth) / 2.0f), _containerView.frame.origin.y, screenWidth, self.frame.size.height + TGMusicPlayerFullSheetRadius);
     _backgroundLayer.frame = _containerView.bounds;
     _swipeBackgroundView.frame = _containerView.bounds;
+    _blurredBackgroundView.frame = _containerView.bounds;
     
     CGFloat collectonViewWidth = _collectionView.frame.size.width;
     [self layoutControls];

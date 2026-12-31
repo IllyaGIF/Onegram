@@ -70,6 +70,7 @@ else
 fi
 
 BUILD_LOG=""
+BUILD_STARTED=""
 BUILD_CACHE_LOG=""
 BUILD_REUSE_LOG=""
 SELECTED_BUILD_EDITION=""
@@ -476,6 +477,42 @@ friendly_device_name() {
     esac
 }
 
+format_duration() {
+    if [ "$1" -ge 3600 ]; then
+        printf "%dh %02dm %02ds" "$(($1 / 3600))" "$(($1 % 3600 / 60))" "$(($1 % 60))"
+    else
+        printf "%dm %02ds" "$(($1 / 60))" "$(($1 % 60))"
+    fi
+}
+
+v8_jobs() {
+    local jobs="$JOBS"
+    local available
+    if [ "$OS_NAME" = Linux ]; then
+        available="$(awk '/^MemAvailable:/ { print int($2 / 1048576); exit }' /proc/meminfo 2>/dev/null || true)"
+        [ "${available:-0}" -ge "$jobs" ] || jobs="${available:-0}"
+        [ "$jobs" -ge "$CORE_JOBS" ] || jobs="$CORE_JOBS"
+    fi
+    echo "$jobs"
+}
+
+show_ipa_summary() {
+    python3 - "$1" "$2" <<'PY'
+import os
+import plistlib
+import sys
+import zipfile
+
+path = sys.argv[1]
+with zipfile.ZipFile(path) as archive:
+    info = plistlib.loads(archive.read('Payload/Telegram.app/Info.plist'))
+    files = sum(not name.endswith('/') for name in archive.namelist())
+print('%s %s (%s)' % (sys.argv[2], info['CFBundleShortVersionString'], info['CFBundleVersion']))
+print('%.1f MB, %d files' % (os.path.getsize(path) / 1000000, files))
+print(path)
+PY
+}
+
 file_mtime() {
     python3 - "$1" <<'PY'
 import os
@@ -498,6 +535,9 @@ PY
 interrupt_build() {
     echo
     echo "Build interrupted."
+    if [ -n "$BUILD_STARTED" ]; then
+        echo "Build time: $(format_duration "$(($(date +%s) - BUILD_STARTED))")"
+    fi
 
     if [ -n "$BUILD_LOG" ] && [ -f "$BUILD_LOG" ]; then
         echo
@@ -711,17 +751,50 @@ architecture_matches() {
     esac
 }
 
+built_ipas_newest_first() {
+    local ipa
+    for ipa in "$BUILD_DIR/releases/Onegram.ipa" "$BUILD_DIR/releases/Onegram Classic.ipa" "$BUILD_DIR/releases/Onegram armv7.ipa"; do
+        [ -f "$ipa" ] || continue
+        printf '%s\t%s\n' "$(file_mtime "$ipa")" "$ipa"
+    done | LC_ALL=C sort -rn | cut -f2-
+}
+
+device_editions() {
+    local editions=()
+    device_can_run_ipa universal "$1" "$2" 7.0 && editions+=("Onegram")
+    device_can_run_ipa universal3 "$1" "$2" 2.0 && editions+=("Onegram Classic")
+    device_can_run_ipa armv7 "$1" "$2" 4.3 && editions+=("Onegram armv7")
+    [ "${#editions[@]}" -gt 0 ] || return 0
+    printf '%s' "${editions[0]}"
+    [ "${#editions[@]}" -eq 1 ] || printf ' or %s' "${editions[@]:1}"
+}
+
+describe_ipa() {
+    printf '%s, built %s' "$(basename "$1" .ipa)" "$(format_timestamp "$(file_mtime "$1")")"
+}
+
+report_selected_ipa() {
+    local ipa="$1"
+    local newest
+    newest="$(built_ipas_newest_first | sed -n 1p)"
+    echo "Build: $(describe_ipa "$ipa")"
+    if [ -n "$newest" ] && [ "$newest" != "$ipa" ]; then
+        echo "WARNING: this is not the latest build."
+        echo "The latest one ($(describe_ipa "$newest")) cannot run on $(friendly_device_name "$2"), iOS $3."
+        echo "To get the latest code on this device, build $(device_editions "$2" "$3")."
+    fi
+}
+
 find_device_ipa() {
     local ipa architecture minimum
-    for ipa in "$BUILD_DIR/releases/Onegram.ipa" "$BUILD_DIR/releases/Onegram Classic.ipa"; do
-        [ -f "$ipa" ] || continue
+    while IFS= read -r ipa; do
         architecture="$(get_ipa_architecture "$ipa")" || return 1
         minimum="$(ipa_minimum_ios "$ipa")" || return 1
         if device_can_run_ipa "$architecture" "$PRODUCT_TYPE" "$IOS_VERSION" "$minimum"; then
             printf '%s\n' "$ipa"
             return 0
         fi
-    done
+    done < <(built_ipas_newest_first)
     return 0
 }
 
@@ -921,11 +994,8 @@ run_build() {
         *) echo "ERROR: Unsupported edition $edition"; return 1 ;;
     esac
     local result=0
-    local start_time
-    local end_time
     local elapsed
-    local minutes
-    local seconds
+    local v8
     local cache=no
     local mode=Release
     local plugins=yes
@@ -943,11 +1013,12 @@ run_build() {
         2) mode="Launch profile" ;;
         1) mode="Diagnostics" ;;
     esac
-    echo "$(architecture_label "$edition") $CORE_JOBS/$JOBS ccache/$cache mode/$mode plugins/$plugins material/$material"
+    v8="$(v8_jobs)"
+    echo "$(architecture_label "$edition") $CORE_JOBS/$JOBS v8/$v8 ccache/$cache mode/$mode plugins/$plugins material/$material"
 
     BUILD_LOG="$(create_build_log onegram-build)" || return 1
     prepare_ccache_stats || return 1
-    start_time="$(date +%s)"
+    BUILD_STARTED="$(date +%s)"
 
     set +e
 
@@ -956,6 +1027,7 @@ run_build() {
         "$MAKE" \
         -j"$JOBS" \
         CORE_JOBS="$CORE_JOBS" \
+        V8_JOBS="$v8" \
         ONEGRAM_DIAGNOSTICS="$ONEGRAM_DIAGNOSTICS" \
         ONEGRAM_LAUNCH_PROFILE="$ONEGRAM_LAUNCH_PROFILE" \
         ONEGRAM_PLUGINS="$ONEGRAM_PLUGINS" \
@@ -968,15 +1040,12 @@ run_build() {
 
     set -e
 
-    end_time="$(date +%s)"
-    elapsed=$((end_time - start_time))
-    minutes=$((elapsed / 60))
-    seconds=$((elapsed % 60))
-
     if [ "$result" -ne 0 ]; then
+        elapsed=$(($(date +%s) - BUILD_STARTED))
+        BUILD_STARTED=""
         echo
         echo "BUILD FAILED"
-        printf "Build time: %dm %02ds\n" "$minutes" "$seconds"
+        echo "Build time: $(format_duration "$elapsed")"
         echo
         python3 "$PROJECT/scripts/build_diagnostics.py" "$BUILD_LOG" || tail -n 15 "$BUILD_LOG"
         show_ccache_stats
@@ -992,19 +1061,19 @@ run_build() {
         LAST_BUILT_IPA="$BUILD_DIR/releases/Onegram armv7.ipa"
         mkdir -p "$BUILD_DIR/releases"
         cp -f "$BUILD_DIR/Onegram.ipa" "$LAST_BUILT_IPA"
+        PYTHONPATH="$PROJECT/scripts" python3 -c 'import sys; from pathlib import Path; from package_universal import write_checksum; write_checksum(Path(sys.argv[1]))' "$LAST_BUILT_IPA"
     else
         LAST_BUILT_IPA="$BUILD_DIR/releases/$(architecture_label "$edition").ipa"
     fi
     verify_ipa "$LAST_BUILT_IPA" "$expected"
 
-    end_time="$(date +%s)"
-    elapsed=$((end_time - start_time))
-    minutes=$((elapsed / 60))
-    seconds=$((elapsed % 60))
+    elapsed=$(($(date +%s) - BUILD_STARTED))
+    BUILD_STARTED=""
 
     echo
     echo "Build complete"
-    printf "Build time: %dm %02ds\n" "$minutes" "$seconds"
+    show_ipa_summary "$LAST_BUILT_IPA" "$(architecture_label "$edition")"
+    echo "Build time: $(format_duration "$elapsed")"
 
     if [ "$ONEGRAM_LAUNCH_PROFILE" -eq 1 ]; then
         apply_build_mode 1
@@ -1220,6 +1289,8 @@ select_device() {
     local device_types=()
     local device_versions=()
     local device_options=()
+    local unsupported_devices=()
+    local editions
     local udid
     local product_type
     local ios_version
@@ -1238,6 +1309,8 @@ select_device() {
 
         if [ -n "$ipa_architecture" ] &&
            ! device_can_run_ipa "$ipa_architecture" "$product_type" "$ios_version" "${2:-}"; then
+            editions="$(device_editions "$product_type" "$ios_version")"
+            [ -z "$editions" ] || unsupported_devices+=("$(friendly_device_name "$product_type"), iOS $ios_version: build $editions")
             continue
         fi
 
@@ -1261,6 +1334,7 @@ select_device() {
         echo
         if [ -n "$ipa_architecture" ]; then
             echo "No USB device can run the $(architecture_label "$ipa_architecture") IPA."
+            [ "${#unsupported_devices[@]}" -eq 0 ] || printf '  %s\n' "${unsupported_devices[@]}"
         else
             echo "No iOS devices found."
         fi
@@ -1391,6 +1465,8 @@ install_build_over_usb() {
             return 1
         fi
         ipa_architecture="$(get_ipa_architecture "$ipa")"
+        echo
+        report_selected_ipa "$ipa" "$PRODUCT_TYPE" "$IOS_VERSION"
     fi
 
     echo
@@ -1565,6 +1641,7 @@ install_build_on_wifi_host() {
             close_device_connection
             return 1
         fi
+        report_selected_ipa "$ipa" "$PRODUCT_TYPE" "$IOS_VERSION"
     fi
 
     ipa_architecture="$(get_ipa_architecture "$ipa")"
@@ -1629,7 +1706,8 @@ install_build_over_wifi() {
 replace_app_files() {
     local status
 
-    if [ ! -f "$BUILD_DIR/releases/Onegram.ipa" ] && [ ! -f "$BUILD_DIR/releases/Onegram Classic.ipa" ]; then
+    if [ ! -f "$BUILD_DIR/releases/Onegram.ipa" ] && [ ! -f "$BUILD_DIR/releases/Onegram Classic.ipa" ] &&
+        [ ! -f "$BUILD_DIR/releases/Onegram armv7.ipa" ]; then
         echo
         echo "ERROR: No built IPA found. Build it first."
         return 1
@@ -1752,6 +1830,7 @@ install_onegram() {
     if [ -n "$ipa_time" ]; then
         echo "IPA modified:     $ipa_time"
     fi
+    [ -n "$requested_ipa" ] || report_selected_ipa "$IPA" "$PRODUCT_TYPE" "$IOS_VERSION"
 
     if [ "$required_arch" = armv6-compatible ]; then
         select_armv6_install_method || {
@@ -2023,6 +2102,10 @@ uicache_command() {
     fi
 }
 
+icon_owner_command() {
+    [ -n "$1" ] || echo "chown mobile:mobile /Applications/Onegram.app/LiveIcon /Applications/Onegram.app/Icon*.png"
+}
+
 make_app_deb() {
     local bundle="$1"
     local executable="$2"
@@ -2058,6 +2141,7 @@ make_app_deb() {
         cp "$launcher" "$application/$executable" || return 1
     fi
 
+    [ -n "$prefix" ] || mkdir "$application/LiveIcon"
     find "$data" -type d -exec chmod 755 {} +
     find "$data" -type f -exec chmod 644 {} +
     chmod 755 "$binary" "$application/$executable"
@@ -2097,6 +2181,7 @@ PRE
 
     cat > "$stage/DEBIAN/postinst" <<PI
 #!/bin/sh
+$(icon_owner_command "$prefix")
 $(uicache_command "$prefix" register)
 exit 0
 PI
@@ -2111,6 +2196,12 @@ exit 0
 PR
         chmod 755 "$stage/DEBIAN/prerm"
     else
+        cat > "$stage/DEBIAN/prerm" <<'PR'
+#!/bin/sh
+[ "$1" = remove ] && rm -f /Applications/Onegram.app/LiveIcon/*.png
+exit 0
+PR
+        chmod 755 "$stage/DEBIAN/prerm"
         cat > "$stage/DEBIAN/postrm" <<PR
 #!/bin/sh
 case "\$1" in

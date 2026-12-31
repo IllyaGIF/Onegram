@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 
+#import "../Core/OGPlayerDisplayColor.h"
+
 @class OGTheme;
 
 typedef enum {
@@ -14,6 +16,26 @@ typedef enum {
     OGMusicPlayerScreenRepeatOne = 2
 } OGMusicPlayerScreenRepeat;
 
+typedef enum {
+    OGMusicPlayerScreenElementNone = 0,
+    OGMusicPlayerScreenElementDisplay = 1,
+    OGMusicPlayerScreenElementCenter = 2,
+    OGMusicPlayerScreenElementControls = 3
+} OGMusicPlayerScreenElement;
+
+@interface OGMusicPlayerScreenStyle : NSObject
+@property (nonatomic) OGPlayerDisplayColor displayColor;
+@property (nonatomic) bool coverInDisplay;
+@property (nonatomic) bool coverInCenter;
+@property (nonatomic) bool titleLeading;
+@property (nonatomic) bool knobHidden;
+@property (nonatomic) bool modesHidden;
+@property (nonatomic) bool volumeHidden;
+@property (nonatomic) bool rowIconHidden;
+@property (nonatomic) bool rowDurationHidden;
+@property (nonatomic) CGFloat controlsScale;
+@end
+
 @interface OGMusicPlayerScreenRow : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *durationText;
@@ -22,6 +44,8 @@ typedef enum {
 @interface OGMusicPlayerScreenView : UIView
 
 @property (nonatomic) UIEdgeInsets contentInsets;
+@property (nonatomic, strong) OGMusicPlayerScreenStyle *style;
+@property (nonatomic, strong) UIImage *coverImage;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *backTitle;
 @property (nonatomic, copy) NSString *formatTitle;
@@ -54,5 +78,6 @@ typedef enum {
 - (instancetype)initWithFrame:(CGRect)frame theme:(OGTheme *)theme;
 - (void)setProgress:(CGFloat)progress knobVisible:(bool)knobVisible;
 - (void)scrollToRowAtIndex:(NSUInteger)index animated:(bool)animated;
+- (OGMusicPlayerScreenElement)elementAtPoint:(CGPoint)point;
 
 @end

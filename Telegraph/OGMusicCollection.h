@@ -14,9 +14,12 @@ extern NSString *const OGMusicTrackArtworkLoaded;
 @property (nonatomic, readonly) OGRuTrackerTopic *topic;
 @property (nonatomic, readonly) OGRuTrackerTrack *track;
 @property (nonatomic, readonly) NSString *key;
+@property (nonatomic, readonly) bool fromChat;
+@property (nonatomic, readonly) TGMusicPlayerItem *chatItem;
 @end
 
 @interface OGMusicCollection : NSObject
++ (void)observePlayback;
 + (void)noteTrack:(OGRuTrackerTrack *)track ofRelease:(OGRuTrackerTopic *)topic;
 + (void)noteRelease:(OGRuTrackerTopic *)topic;
 + (NSArray *)recentReleases;
@@ -29,6 +32,7 @@ extern NSString *const OGMusicTrackArtworkLoaded;
 + (NSString *)thumbnailKeyForItem:(TGMusicPlayerItem *)item;
 + (UIImage *)cachedThumbnailForKey:(NSString *)key;
 + (SSignal *)thumbnailForItem:(TGMusicPlayerItem *)item;
++ (void)reloadThumbnailForItem:(TGMusicPlayerItem *)item;
 + (SSignal *)thumbnailForKey:(NSString *)key source:(SSignal *)source;
 + (NSString *)keyOfItem:(TGMusicPlayerItem *)item;
 + (OGMusicCollectionTrack *)trackForItem:(TGMusicPlayerItem *)item;

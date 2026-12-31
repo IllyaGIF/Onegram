@@ -18,6 +18,9 @@
 #import "TGPreparedForwardedMessage.h"
 #import "TGPreparedContactMessage.h"
 #import "TGPreparedPollMessage.h"
+#import "TGPreparedStructuredMediaMessage.h"
+#import "TGStructuredMediaAttachment.h"
+#import "TGPreparedRichMessage.h"
 #import "TGPreparedLocalDocumentMessage.h"
 #import "TGPreparedRemoteDocumentMessage.h"
 #import "TGPreparedDownloadImageMessage.h"
@@ -425,7 +428,35 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
             TLMessageEntity$messageEntityPre *preEntity = [[TLMessageEntity$messageEntityPre alloc] init];
             preEntity.offset = (int32_t)entity.range.location;
             preEntity.length = (int32_t)entity.range.length;
+            preEntity.language = ((TGMessageEntityPre *)entity).language ?: @"";
             [result addObject:preEntity];
+        } else if ([entity isKindOfClass:[TGMessageEntityUnderline class]]) {
+            TLMessageEntity$messageEntityUnderline *underlineEntity = [[TLMessageEntity$messageEntityUnderline alloc] init];
+            underlineEntity.offset = (int32_t)entity.range.location;
+            underlineEntity.length = (int32_t)entity.range.length;
+            [result addObject:underlineEntity];
+        } else if ([entity isKindOfClass:[TGMessageEntityStrikethrough class]]) {
+            TLMessageEntity$messageEntityStrike *strikethroughEntity = [[TLMessageEntity$messageEntityStrike alloc] init];
+            strikethroughEntity.offset = (int32_t)entity.range.location;
+            strikethroughEntity.length = (int32_t)entity.range.length;
+            [result addObject:strikethroughEntity];
+        } else if ([entity isKindOfClass:[TGMessageEntitySpoiler class]]) {
+            TLMessageEntity$messageEntitySpoiler *spoilerEntity = [[TLMessageEntity$messageEntitySpoiler alloc] init];
+            spoilerEntity.offset = (int32_t)entity.range.location;
+            spoilerEntity.length = (int32_t)entity.range.length;
+            [result addObject:spoilerEntity];
+        } else if ([entity isKindOfClass:[TGMessageEntityBlockquote class]]) {
+            TLMessageEntity$messageEntityBlockquote *blockquoteEntity = [[TLMessageEntity$messageEntityBlockquote alloc] init];
+            blockquoteEntity.offset = (int32_t)entity.range.location;
+            blockquoteEntity.length = (int32_t)entity.range.length;
+            [result addObject:blockquoteEntity];
+        } else if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]]) {
+            TLMessageEntity$messageEntityFormattedDate *formattedDateEntity = [[TLMessageEntity$messageEntityFormattedDate alloc] init];
+            formattedDateEntity.flags = ((TGMessageEntityFormattedDate *)entity).formatFlags;
+            formattedDateEntity.offset = (int32_t)entity.range.location;
+            formattedDateEntity.length = (int32_t)entity.range.length;
+            formattedDateEntity.date = ((TGMessageEntityFormattedDate *)entity).date;
+            [result addObject:formattedDateEntity];
         } else if ([entity isKindOfClass:[TGMessageEntityTextUrl class]]) {
             TLMessageEntity$messageEntityTextUrl *textUrlEntity = [[TLMessageEntity$messageEntityTextUrl alloc] init];
             textUrlEntity.url = ((TGMessageEntityTextUrl *)entity).url;
@@ -511,6 +542,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                 remotePhoto.flags |= (1 << 0);
                 remotePhoto.ttl_seconds = remoteImageMessage.messageLifetime;
             }
+            if (remoteImageMessage.hasMediaSpoiler)
+                remotePhoto.flags |= (1 << 1);
             
             [self setupFailTimeout:[TGModernSendMessageActor defaultTimeoutInterval]];
             
@@ -560,6 +593,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                 remoteDocument.flags |= (1 << 0);
                 remoteDocument.ttl_seconds = remoteVideoMessage.messageLifetime;
             }
+            if (remoteVideoMessage.hasMediaSpoiler)
+                remoteDocument.flags |= (1 << 2);
             
             [self setupFailTimeout:[TGModernSendMessageActor defaultTimeoutInterval]];
             
@@ -676,6 +711,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                 remoteDocument.flags |= (1 << 0);
                 remoteDocument.ttl_seconds = remoteDocumentMessage.messageLifetime;
             }
+            if (remoteDocumentMessage.hasMediaSpoiler)
+                remoteDocument.flags |= (1 << 2);
             
             [self setupFailTimeout:[TGModernSendMessageActor defaultTimeoutInterval]];
             self.cancelToken = [TGTelegraphInstance doConversationSendMedia:_conversationId accessHash:_accessHash media:remoteDocument messageGuid:nil tmpId:remoteDocumentMessage.randomId messageText:remoteDocumentMessage.text entities:[TGModernSendCommonMessageActor convertEntities:remoteDocumentMessage.entities] replyMessageId:remoteDocumentMessage.replyMessageId postAsChannel:_postAsChannel notifyMembers:_notifyMembers actor:self];
@@ -710,6 +747,22 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
             inputContact.vcard = contactMessage.vcard ?: @"";
             
             self.cancelToken = [TGTelegraphInstance doConversationSendMedia:_conversationId accessHash:_accessHash media:inputContact messageGuid:nil tmpId:contactMessage.randomId messageText:nil entities:nil replyMessageId:contactMessage.replyMessageId postAsChannel:_postAsChannel notifyMembers:_notifyMembers actor:self];
+        }
+        else if ([self.preparedMessage isKindOfClass:[TGPreparedRichMessage class]])
+        {
+            if (self.preparedMessage.randomId != 0 && self.preparedMessage.mid != 0)
+                [TGDatabaseInstance() setTempIdForMessageId:self.preparedMessage.mid peerId:_conversationId tempId:self.preparedMessage.randomId];
+            [self setupFailTimeout:[TGModernSendCommonMessageActor defaultTimeoutInterval]];
+            _shouldPostAlmostDeliveredMessage = true;
+            self.cancelToken = [TGTelegraphInstance doConversationSendMessage:_conversationId accessHash:_accessHash messageText:@"" messageGuid:nil tmpId:self.preparedMessage.randomId replyMessageId:self.preparedMessage.replyMessageId disableLinkPreviews:false postAsChannel:_postAsChannel notifyMembers:_notifyMembers entities:nil actor:self];
+        }
+        else if ([self.preparedMessage isKindOfClass:[TGPreparedStructuredMediaMessage class]])
+        {
+            TGPreparedStructuredMediaMessage *structuredMessage = (TGPreparedStructuredMediaMessage *)self.preparedMessage;
+            
+            [self setupFailTimeout:[TGModernSendCommonMessageActor defaultTimeoutInterval]];
+            
+            self.cancelToken = [TGTelegraphInstance doConversationSendMedia:_conversationId accessHash:_accessHash media:[structuredMessage inputMedia] messageGuid:nil tmpId:structuredMessage.randomId messageText:nil entities:nil replyMessageId:structuredMessage.replyMessageId postAsChannel:_postAsChannel notifyMembers:_notifyMembers actor:self];
         }
         else if ([self.preparedMessage isKindOfClass:[TGPreparedPollMessage class]])
         {
@@ -880,6 +933,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                             inputMedia.flags |= (1 << 0);
                             inputMedia.ttl_seconds = externalImageMessage.messageLifetime;
                         }
+                        if (externalImageMessage.hasMediaSpoiler)
+                            inputMedia.flags |= (1 << 1);
                         
                         [strongSelf setupFailTimeout:[TGModernSendMessageActor defaultTimeoutInterval]];
                         strongSelf.cancelToken = [TGTelegraphInstance doConversationSendMedia:strongSelf->_conversationId accessHash:strongSelf->_accessHash media:inputMedia messageGuid:nil tmpId:externalImageMessage.randomId messageText:externalImageMessage.text entities:[TGModernSendCommonMessageActor convertEntities:externalImageMessage.entities] replyMessageId:externalImageMessage.replyMessageId postAsChannel:strongSelf->_postAsChannel notifyMembers:strongSelf->_notifyMembers actor:strongSelf];
@@ -990,6 +1045,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                             remotePhoto.flags |= (1 << 0);
                             remotePhoto.ttl_seconds = assetImageMessage.messageLifetime;
                         }
+                        if (assetImageMessage.hasMediaSpoiler)
+                            remotePhoto.flags |= (1 << 1);
                         
                         if (assetImageMessage.groupedId == 0)
                         {
@@ -1293,6 +1350,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                             inputMediaDocument.flags |= (1 << 0);
                             inputMediaDocument.ttl_seconds = assetVideoMessage.messageLifetime;
                         }
+                        if (assetVideoMessage.hasMediaSpoiler)
+                            inputMediaDocument.flags |= (1 << 2);
 
                         if (assetVideoMessage.groupedId == 0)
                         {
@@ -2027,6 +2086,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                 uploadedPhoto.flags |= (1 << 1);
                 uploadedPhoto.ttl_seconds = localImageMessage.messageLifetime;
             }
+            if (localImageMessage.hasMediaSpoiler)
+                uploadedPhoto.flags |= (1 << 2);
             
             if (localImageMessage.stickerDocuments.count != 0) {
                 NSMutableArray *inputStickers = [[NSMutableArray alloc] init];
@@ -2096,6 +2157,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                                 inputMedia.flags |= (1 << 0);
                                 inputMedia.ttl_seconds = localImageMessage.messageLifetime;
                             }
+                            if (localImageMessage.hasMediaSpoiler)
+                                inputMedia.flags |= (1 << 1);
                             
                             [localImageMessage.postingContext saveMessageMedia:inputMedia forPreparedMessage:localImageMessage];
                             [self maybeCommitGroupedMediaPosting:localImageMessage.groupedId postingContext:localImageMessage.postingContext];
@@ -2130,6 +2193,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                 uploadedDocument.flags |= (1 << 1);
                 uploadedDocument.ttl_seconds = localVideoMessage.messageLifetime;
             }
+            if (localVideoMessage.hasMediaSpoiler)
+                uploadedDocument.flags |= (1 << 5);
             uploadedDocument.flags |= (1 << 3);
             
             TLDocumentAttribute$documentAttributeVideo *video = [[TLDocumentAttribute$documentAttributeVideo alloc] init];
@@ -2236,6 +2301,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                     uploadedPhoto.flags |= (1 << 1);
                     uploadedPhoto.ttl_seconds = assetImageMessage.messageLifetime;
                 }
+                if (assetImageMessage.hasMediaSpoiler)
+                    uploadedPhoto.flags |= (1 << 2);
                 
                 if (assetImageMessage.groupedId == 0)
                 {
@@ -2279,6 +2346,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                                     inputMedia.flags |= (1 << 0);
                                     inputMedia.ttl_seconds = assetImageMessage.messageLifetime;
                                 }
+                                if (assetImageMessage.hasMediaSpoiler)
+                                    inputMedia.flags |= (1 << 1);
                                 
                                 [assetImageMessage.postingContext saveMessageMedia:inputMedia forPreparedMessage:assetImageMessage];
                                 [self maybeCommitGroupedMediaPosting:assetImageMessage.groupedId postingContext:assetImageMessage.postingContext];
@@ -2363,6 +2432,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                     uploadedDocument.flags |= (1 << 1);
                     uploadedDocument.ttl_seconds = assetVideoMessage.messageLifetime;
                 }
+                if (assetVideoMessage.hasMediaSpoiler)
+                    uploadedDocument.flags |= (1 << 5);
                 if (!assetVideoMessage.roundMessage)
                     uploadedDocument.flags |= (1 << 3);
                 
@@ -2444,6 +2515,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                                     inputMedia.flags |= (1 << 0);
                                     inputMedia.ttl_seconds = assetVideoMessage.messageLifetime;
                                 }
+                                if (assetVideoMessage.hasMediaSpoiler)
+                                    inputMedia.flags |= (1 << 2);
 
                                 [assetVideoMessage.postingContext saveMessageMedia:inputMedia forPreparedMessage:assetVideoMessage];
                                 [self maybeCommitGroupedMediaPosting:assetVideoMessage.groupedId postingContext:assetVideoMessage.postingContext];
@@ -2478,6 +2551,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                         thumbUploadedDocument.flags |= (1 << 1);
                         thumbUploadedDocument.ttl_seconds = assetVideoMessage.messageLifetime;
                     }
+                    if (assetVideoMessage.hasMediaSpoiler)
+                        thumbUploadedDocument.flags |= (1 << 5);
                     thumbUploadedDocument.flags |= (1 << 2);
                     thumbUploadedDocument.file = documentFileInfo[@"file"];
                     thumbUploadedDocument.attributes = [self attributesForNativeAttributes:assetVideoMessage.attributes];
@@ -2493,6 +2568,8 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                         plainUploadedDocument.flags |= (1 << 1);
                         plainUploadedDocument.ttl_seconds = assetVideoMessage.messageLifetime;
                     }
+                    if (assetVideoMessage.hasMediaSpoiler)
+                        plainUploadedDocument.flags |= (1 << 5);
                     plainUploadedDocument.file = documentFileInfo[@"file"];
                     plainUploadedDocument.attributes = [self attributesForNativeAttributes:assetVideoMessage.attributes];
                     plainUploadedDocument.mime_type = mimeType;
@@ -2749,6 +2826,21 @@ static SSignal *TGEncodedPhotoData(UIImage *image)
                         [attachments removeObject:attachment];
                         break;
                     }
+                }
+                [attachments addObjectsFromArray:[TGMessage parseTelegraphMedia:sentMessage.media mediaLifetime:nil cid:updatedMessage.cid mid:updatedMessage.mid]];
+                updatedMessage.mediaAttachments = attachments;
+            }
+        }
+        else if ([sentMessage.media isKindOfClass:[TLMessageMedia$messageMediaDynamic class]])
+        {
+            updatedMessage = [[TGDatabaseInstance() loadMessageWithMid:self.preparedMessage.mid peerId:_conversationId] copy];
+            if (updatedMessage != nil)
+            {
+                NSMutableArray *attachments = [[NSMutableArray alloc] init];
+                for (id attachment in updatedMessage.mediaAttachments)
+                {
+                    if (![attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+                        [attachments addObject:attachment];
                 }
                 [attachments addObjectsFromArray:[TGMessage parseTelegraphMedia:sentMessage.media mediaLifetime:nil cid:updatedMessage.cid mid:updatedMessage.mid]];
                 updatedMessage.mediaAttachments = attachments;

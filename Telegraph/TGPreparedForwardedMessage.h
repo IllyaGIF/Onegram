@@ -8,6 +8,8 @@
 
 #import "TGPreparedMessage.h"
 
+@class TGForwardOptions;
+
 @interface TGPreparedForwardedMessage : TGPreparedMessage
 
 @property (nonatomic, strong) TGMessage *innerMessage;
@@ -21,6 +23,7 @@
 @property (nonatomic) int64_t forwardSourcePeerId;
 
 @property (nonatomic, strong) NSString *forwardAuthorSignature;
+@property (nonatomic, strong) TGForwardOptions *forwardOptions;
 
 - (instancetype)initWithInnerMessage:(TGMessage *)innerMessage;
 - (instancetype)initWithInnerMessage:(TGMessage *)innerMessage keepForwarded:(bool)keepForwarded;

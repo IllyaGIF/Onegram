@@ -233,6 +233,7 @@ WebPYUV444Converter WebPYUV444Converters[MODE_LAST];
 
 extern VP8CPUInfo VP8GetCPUInfo;
 extern void WebPInitYUV444ConvertersMIPSdspR2(void);
+extern void WebPInitYUV444ConvertersNEON(void);
 extern void WebPInitYUV444ConvertersSSE2(void);
 extern void WebPInitYUV444ConvertersSSE41(void);
 
@@ -266,6 +267,13 @@ WEBP_DSP_INIT_FUNC(WebPInitYUV444Converters) {
     }
 #endif
   }
+
+#if defined(WEBP_HAVE_NEON)
+  if (WEBP_NEON_OMIT_C_CODE ||
+      (VP8GetCPUInfo != NULL && VP8GetCPUInfo(kNEON))) {
+    WebPInitYUV444ConvertersNEON();
+  }
+#endif
 }
 
 //------------------------------------------------------------------------------

@@ -81,6 +81,22 @@
             @"uniforms": @[ @"mvpMatrix", @"texture", @"mask", @"color" ]
         },
         
+        @"blitWithMaskBlur": @
+        {
+            @"vertex": @"Paint_Blit",
+            @"fragment": @"Paint_BlitWithMaskBlur",
+            @"attributes": @[ @"inPosition", @"inTexcoord" ],
+            @"uniforms": @[ @"mvpMatrix", @"texture", @"mask", @"blurred" ]
+        },
+        
+        @"compositeWithMaskBlur": @
+        {
+            @"vertex": @"Paint_Blit",
+            @"fragment": @"Paint_CompositeWithMaskBlur",
+            @"attributes": @[ @"inPosition", @"inTexcoord" ],
+            @"uniforms": @[ @"mvpMatrix", @"texture", @"mask", @"blurred" ]
+        },
+        
         @"compositeWithEraseMask": @
         {
             @"vertex": @"Paint_Blit",

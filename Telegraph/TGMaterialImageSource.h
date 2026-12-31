@@ -7,6 +7,7 @@
 + (TGMaterialImageSource *)sharedSource;
 
 - (NSString *)uriForMediaAttachment:(id)attachment;
+- (NSString *)uriForMediaAttachment:(id)attachment covered:(bool)covered;
 - (NSString *)uriForImage:(UIImage *)image side:(CGFloat)side;
 - (NSString *)uriForAvatarImage:(UIImage *)image side:(CGFloat)side;
 

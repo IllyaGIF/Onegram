@@ -8,165 +8,35 @@ const mh = global.__mh;
 delete global.__mh;
 const intrinsicGlobals = new Set(Object.getOwnPropertyNames(global));
 let homeWindow = global;
-let intlInstance = null;
-let canonicalLocales = null;
-let installIntlCore = null;
-let formatjsConstructor = null;
-let formatjsLocaleMethod = null;
-if (!("Intl" in global)) {
-    const intlRegistry = new Map();
-    const intlRegistryKey = description => {
-        description = String(description);
-        let key = intlRegistry.get(description);
-        if (key === undefined)
-            intlRegistry.set(description, key = mh.intlRegistryKey(description));
-        return key;
-    };
-    const defineIntlValue = (target, name, value) => Object.defineProperty(target, name, { value, configurable: true, writable: true });
-    const formatjsBundles = ["PluralRules", "NumberFormat", "DateTimeFormat", "RelativeTimeFormat", "ListFormat", "DisplayNames"];
-    const localeMethodTargets = {
-        NumberFormat: [[Number.prototype, "toLocaleString"], [BigInt.prototype, "toLocaleString"]],
-        DateTimeFormat: [[Date.prototype, "toLocaleString"], [Date.prototype, "toLocaleDateString"], [Date.prototype, "toLocaleTimeString"]]
-    };
-    const formatjsConstructors = new Map();
-    const formatjsMethods = [];
-    const lazyLocaleMethods = [];
-    let coreInstalling = false;
-    installIntlCore = () => {
-        if (canonicalLocales !== null)
-            return true;
-        if (coreInstalling)
-            return false;
-        if (intlInstance === null)
-            void global.Intl;
-        if (intlInstance === null)
-            throw new TypeError("Intl was replaced before it was initialized");
-        coreInstalling = true;
-        try {
-            mh.installIntl(0, intlRegistryKey);
-        } finally {
-            coreInstalling = false;
-        }
-        canonicalLocales = intlInstance.getCanonicalLocales;
-        return true;
-    };
-    formatjsLocaleMethod = (target, key) => formatjsMethods.find(entry => entry[0] === target && entry[1] === key)?.[2];
-    formatjsConstructor = name => {
-        let constructor = formatjsConstructors.get(name);
-        if (constructor !== undefined)
-            return constructor;
-        installIntlCore();
-        if (name === "DateTimeFormat" || name === "RelativeTimeFormat")
-            formatjsConstructor("NumberFormat");
-        if (name === "RelativeTimeFormat")
-            formatjsConstructor("PluralRules");
-        const intl = intlInstance;
-        const targets = localeMethodTargets[name] ?? [];
-        const preserved = nativeIntlConstructor(name) === undefined ? []
-            : [[intl, name], ...targets].map(([target, key]) => [target, key, Object.getOwnPropertyDescriptor(target, key)]);
-        try {
-            mh.installIntl(formatjsBundles.indexOf(name) + 1, intlRegistryKey);
-            constructor = Object.getOwnPropertyDescriptor(intl, name)?.value;
-            for (const [target, key] of targets)
-                formatjsMethods.push([target, key, Object.getOwnPropertyDescriptor(target, key)?.value]);
-            const zone = name === "DateTimeFormat" ? mh.timeZone() : null;
-            if (zone !== null) {
-                try {
-                    constructor.__setDefaultTimeZone(zone);
-                } catch (error) {
-                    if (!(error instanceof RangeError))
-                        throw error;
-                }
-            }
-        } finally {
-            for (const [target, key, descriptor] of preserved) {
-                if (descriptor)
-                    Object.defineProperty(target, key, descriptor);
-                else
-                    delete target[key];
-            }
-        }
-        formatjsConstructors.set(name, constructor);
-        return constructor;
-    };
-    const installNativeLocaleMethods = name => {
-        for (const [prototype, key, lazy, group] of lazyLocaleMethods) {
-            if (group === name && Object.getOwnPropertyDescriptor(prototype, key)?.value === lazy)
-                defineIntlValue(prototype, key, nativeLocaleMethod(prototype, key));
-        }
-    };
-    Object.defineProperty(global, "Intl", {
-        configurable: true,
-        get() {
-            const intl = {};
-            intlInstance = intl;
-            Object.defineProperty(intl, Symbol.toStringTag, { value: "Intl", configurable: true });
-            Object.defineProperty(intl, intlRegistryKey("@formatjs/intlHostDefaultLocale"), { value: navigatorLanguages[0], configurable: true });
-            defineIntlValue(global, "Intl", intl);
-            for (const name of ["getCanonicalLocales", "Locale"]) {
-                Object.defineProperty(intl, name, {
-                    configurable: true,
-                    get() {
-                        if (!installIntlCore())
-                            return undefined;
-                        const descriptor = Object.getOwnPropertyDescriptor(intl, name);
-                        return descriptor && "value" in descriptor ? descriptor.value : undefined;
-                    },
-                    set(value) { defineIntlValue(intl, name, value); }
-                });
-            }
-            if (collatorLocaleSet() !== null)
-                defineIntlValue(intl, "Collator", IntlCollator);
-            for (const name of formatjsBundles) {
-                let installing = false;
-                const descriptor = {
-                    configurable: true,
-                    get() {
-                        if (installing)
-                            return undefined;
-                        installing = true;
-                        try {
-                            const native = nativeIntlConstructor(name);
-                            if (native !== undefined) {
-                                defineIntlValue(intl, name, native);
-                                installNativeLocaleMethods(name);
-                                return native;
-                            }
-                            formatjsConstructor(name);
-                            return Object.getOwnPropertyDescriptor(intl, name)?.value;
-                        } catch (error) {
-                            if (Object.getOwnPropertyDescriptor(intl, name)?.configurable)
-                                Object.defineProperty(intl, name, descriptor);
-                            throw error;
-                        } finally {
-                            installing = false;
-                        }
-                    },
-                    set(value) { defineIntlValue(intl, name, value); }
-                };
-                Object.defineProperty(intl, name, descriptor);
-            }
-            for (const [group, targets] of Object.entries(localeMethodTargets)) {
-                for (const [prototype, name] of targets) {
-                    const original = prototype[name];
-                    const lazy = {
-                        [name](...args) {
-                            void intl[group];
-                            const method = prototype[name];
-                            return Reflect.apply(method === lazy ? original : method, this, args);
-                        }
-                    }[name];
-                    lazyLocaleMethods.push([prototype, name, lazy, group]);
-                    defineIntlValue(prototype, name, lazy);
-                }
-            }
-            return intl;
-        },
-        set(value) { defineIntlValue(global, "Intl", value); }
-    });
-}
-
-const listeners = new WeakMap();
+const listenersKey = mh.privateKey("listeners");
+const windowListeners = new WeakMap();
+const proxyTargets = new WeakSet();
+let proxiesListen = false;
+const listenThroughProxy = proxy => {
+    proxyTargets.add(proxy);
+    proxiesListen = true;
+};
+const listeners = {
+    get(target) {
+        if (target === global || target === undefined || target === null)
+            return windowListeners.get(target);
+        const types = target[listenersKey];
+        return types === undefined && proxiesListen ? windowListeners.get(target) : types;
+    },
+    set(target, types) {
+        if (target === global || proxiesListen && proxyTargets.has(target))
+            windowListeners.set(target, types);
+        else
+            target[listenersKey] = types;
+    },
+    delete(target) {
+        if (target === global || proxiesListen && proxyTargets.has(target))
+            windowListeners.delete(target);
+        else if (target[listenersKey] !== undefined)
+            target[listenersKey] = undefined;
+    },
+};
+const abortStates = new WeakMap();
 const animationStates = new WeakMap();
 const animationRetained = new Set();
 const refreshAnimationRetention = (animation, dispatched = false) => {
@@ -181,18 +51,6 @@ const refreshAnimationRetention = (animation, dispatched = false) => {
     if (listening && active) animationRetained.add(animation);
     else animationRetained.delete(animation);
 };
-const broadcastState = new WeakMap();
-const broadcastRetained = new Set();
-const refreshBroadcastRetention = target => {
-    const state = broadcastState.get(target);
-    if (!state)
-        return;
-    const listening = !state.closed && state.id && ["message", "messageerror"].some(type => listeners.get(target)?.get(type)?.length || handlers.get(target)?.has(type));
-    if (listening)
-        broadcastRetained.add(target);
-    else
-        broadcastRetained.delete(target);
-};
 const passiveByDefault = (target, type) => (type === "touchstart" || type === "touchmove" || type === "wheel" || type === "mousewheel")
     && (target === global || target === homeWindow || target === document || target === document?.body || target === document?.documentElement);
 const touchBlockers = new WeakSet();
@@ -200,8 +58,8 @@ const refreshTouchBlocking = (target, type) => {
     if (type !== "touchstart" && type !== "touchmove")
         return;
     const map = listeners.get(target);
-    const inline = handlers.get(target);
-    const blocking = ["touchstart", "touchmove"].some(name => map?.get(name)?.some(entry => !entry.passive) || (inline?.has(name) && !passiveByDefault(target, name)));
+    const blocking = ["touchstart", "touchmove"].some(name => map?.get(name)?.some(entry =>
+        entry.handler ? !passiveByDefault(target, name) : !entry.passive));
     if (blocking === touchBlockers.has(target))
         return;
     if (blocking)
@@ -213,37 +71,9 @@ const refreshTouchBlocking = (target, type) => {
     else if (target instanceof Node)
         mh.touchBlocking(target, blocking);
 };
-const dispatchingEvents = new WeakSet();
-const eventPaths = new WeakMap();
-const uninitializedEvents = new WeakSet();
-const passiveEvents = new WeakSet();
-const eventSlots = new WeakMap();
-const eventSlot = event => {
-    const state = eventSlots.get(event);
-    if (!state)
-        throw new TypeError("Illegal invocation");
-    return state;
-};
-const trustedAccessor = () => Object.getOwnPropertyDescriptor({ get isTrusted() { return eventSlot(this).trusted; } }, "isTrusted").get;
-const trustEvent = (event, timeStamp) => {
-    const state = eventSlot(event);
-    state.trusted = true;
-    if (timeStamp !== undefined)
-        eventSlot(state).timeStamp = timeStamp;
-    return event;
-};
-const eventFields = (constructor, names) => {
-    for (const name of names) {
-        const get = Object.getOwnPropertyDescriptor({ get [name]() {
-            const state = eventSlot(this);
-            if (!(name in state))
-                throw new TypeError("Illegal invocation");
-            return state[name];
-        } }, name).get;
-        Object.defineProperty(constructor.prototype, name, { get, enumerable: true, configurable: true });
-    }
-};
-const eventInit = (event, values) => Object.assign(eventSlot(event), values);
+)js"
+#include "script/base_prelude.inc"
+R"js(const visibleTarget = target => target === global ? homeWindow : target;
 const modifierState = (state, key) => {
     key = `${key}`;
     if (key === "Control") return state.ctrlKey;
@@ -252,1046 +82,34 @@ const modifierState = (state, key) => {
     if (key === "Meta") return state.metaKey;
     return !!state.modifiers?.[key];
 };
+const extendedModifiers = ["AltGraph", "CapsLock", "Fn", "FnLock", "Hyper", "NumLock", "ScrollLock", "Super", "Symbol", "SymbolLock"];
+const extendedModifierMembers = extendedModifiers.map(key => "modifier" + key);
+const extendedModifierInit = init => {
+    if (!(init.modifierAltGraph || init.modifierCapsLock || init.modifierFn || init.modifierFnLock || init.modifierHyper
+        || init.modifierNumLock || init.modifierScrollLock || init.modifierSuper || init.modifierSymbol || init.modifierSymbolLock))
+        return null;
+    let modifiers = null;
+    for (let index = 0; index < extendedModifiers.length; ++index) {
+        if (init[extendedModifierMembers[index]])
+            (modifiers ??= {})[extendedModifiers[index]] = true;
+    }
+    return modifiers;
+};
 const modifierInit = init => ({
     ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey, altKey: !!init.altKey, metaKey: !!init.metaKey,
-    modifiers: Object.fromEntries(["AltGraph", "CapsLock", "Fn", "FnLock", "Hyper", "NumLock", "ScrollLock", "Super", "Symbol", "SymbolLock"]
-        .map(key => [key, !!init["modifier" + key]])),
+    modifiers: extendedModifierInit(init),
 });
 const handlers = new WeakMap();
 const inlineHandlers = new WeakMap();
+const windowHandlerNames = new Set(["afterprint", "beforeprint", "beforeunload", "blur", "error", "focus", "hashchange", "languagechange", "load", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "resize", "scroll", "storage", "unhandledrejection", "unload"]);
+const deviceEventTypes = new Set(["devicemotion", "deviceorientation", "deviceorientationabsolute"]);
+const windowHandlerElements = new Map();
 const nodeState = new WeakMap();
 const shadowState = new WeakMap();
-const define = (target, name, descriptor) => Object.defineProperty(target, name, Object.assign({ configurable: true, enumerable: true }, descriptor));
-const getter = (target, name, get, set) => define(target, name, set ? { get, set } : { get });
-const method = (target, name, value) => Object.defineProperty(target, name, { configurable: true, writable: true, enumerable: false, value });
-const illegalInvocation = () => new TypeError("Illegal invocation");
-const windowSecureContext = /^(?:https:|http:\/\/(?:localhost|[a-z0-9.-]+\.localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?(?:[/?#]|$))/i.test(mh.href());
-let collatorLocales;
-const collatorLocaleSet = () => {
-    if (collatorLocales === undefined) {
-        const locales = mh.collatorLocales();
-        collatorLocales = locales === null ? null : new Set(locales.map(locale => locale.replace(/_/g, "-")));
-    }
-    return collatorLocales;
-};
-const unicodeExtension = tag => {
-    const privateUse = tag.indexOf("-x-");
-    const match = /-u((?:-[a-z0-9]{2,8})+)/.exec(privateUse < 0 ? tag : tag.slice(0, privateUse));
-    return match ? { start: match.index, text: match[0], subtags: match[1].slice(1).split("-") } : null;
-};
-const withoutUnicodeExtension = tag => {
-    const extension = unicodeExtension(tag);
-    return extension ? tag.slice(0, extension.start) + tag.slice(extension.start + extension.text.length) : tag;
-};
-const bestAvailableLocale = (available, tag) => {
-    let candidate = tag;
-    while (candidate) {
-        if (available.has(candidate))
-            return candidate;
-        let position = candidate.lastIndexOf("-");
-        if (position < 0)
-            return undefined;
-        if (position >= 2 && candidate[position - 2] === "-")
-            position -= 2;
-        candidate = candidate.slice(0, position);
-    }
-    return undefined;
-};
-const bestCollatorLocale = tag => bestAvailableLocale(collatorLocaleSet(), tag);
-const intlOption = (options, property, type, values, fallback) => {
-    let value = options[property];
-    if (value === undefined)
-        return fallback;
-    value = type === "boolean" ? Boolean(value) : String(value);
-    if (values !== undefined && !values.includes(value))
-        throw new RangeError(`Value ${value} out of range for Intl.Collator options property ${property}`);
-    return value;
-};
-const collatorState = new WeakMap();
-const collatorStrengths = { base: [0, 0], accent: [1, 0], case: [0, 1], variant: [2, 0] };
-const collatorCaseFirst = { false: 0, upper: 1, lower: 2 };
-const collatorHandle = (locale, usage, sensitivity, ignorePunctuation, numeric, caseFirst) => {
-    const icuLocale = withoutUnicodeExtension(locale).replace(/-/g, "_") + (usage === "search" ? "@collation=search" : "");
-    const [strength, caseLevel] = collatorStrengths[sensitivity];
-    const handle = mh.collator(icuLocale, strength, caseLevel, ignorePunctuation ? 1 : 0, numeric ? 1 : 0, collatorCaseFirst[caseFirst]);
-    if (handle === null)
-        throw new RangeError("Unable to create a collator for this locale");
-    return handle;
-};
-const collatorDefaultLocale = () => bestCollatorLocale(navigatorLanguages[0]) ?? bestCollatorLocale(navigatorLanguages[1]) ?? "en";
-const resolveCollatorLocale = requested => {
-    for (const tag of requested) {
-        const extension = unicodeExtension(tag);
-        const locale = bestCollatorLocale(extension ? withoutUnicodeExtension(tag) : tag);
-        if (locale !== undefined)
-            return { locale, extension };
-    }
-    return { locale: collatorDefaultLocale(), extension: null };
-};
-const extensionKeyword = (extension, key) => {
-    if (!extension)
-        return undefined;
-    const subtags = extension.subtags;
-    for (let index = 0; index < subtags.length; ++index) {
-        if (subtags[index].length !== 2)
-            continue;
-        if (subtags[index] === key) {
-            const values = [];
-            for (let next = index + 1; next < subtags.length && subtags[next].length > 2; ++next)
-                values.push(subtags[next]);
-            return values.length ? values.join("-") : "true";
-        }
-    }
-    return undefined;
-};
-const IntlCollator = function Collator(locales, options) {
-    if (new.target === undefined)
-        return new IntlCollator(locales, options);
-    const requested = canonicalizeLocaleList(locales);
-    if (options === undefined)
-        options = Object.create(null);
-    else if (options === null)
-        throw new TypeError("Cannot convert null to object");
-    else
-        options = Object(options);
-    const usage = intlOption(options, "usage", "string", ["sort", "search"], "sort");
-    intlOption(options, "localeMatcher", "string", ["lookup", "best fit"], "best fit");
-    const collation = intlOption(options, "collation", "string", undefined, undefined);
-    if (collation !== undefined && !/^[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*$/i.test(collation))
-        throw new RangeError(`Invalid collation: ${collation}`);
-    const numericOption = intlOption(options, "numeric", "boolean", undefined, undefined);
-    const caseFirstOption = intlOption(options, "caseFirst", "string", ["upper", "lower", "false"], undefined);
-    const { locale, extension } = resolveCollatorLocale(requested);
-    const keywords = [];
-    let numeric = false;
-    const numericKeyword = extensionKeyword(extension, "kn");
-    if (numericKeyword === "true" || numericKeyword === "false") {
-        numeric = numericKeyword === "true";
-        if (numericOption === undefined || numericOption === numeric)
-            keywords.push(numeric ? "kn" : "kn-false");
-    }
-    if (numericOption !== undefined)
-        numeric = numericOption;
-    let caseFirst = "false";
-    const caseFirstKeyword = extensionKeyword(extension, "kf");
-    if (caseFirstKeyword === "upper" || caseFirstKeyword === "lower" || caseFirstKeyword === "false") {
-        caseFirst = caseFirstKeyword;
-        if (caseFirstOption === undefined || caseFirstOption === caseFirst)
-            keywords.unshift(`kf-${caseFirst}`);
-    }
-    if (caseFirstOption !== undefined)
-        caseFirst = caseFirstOption;
-    const sensitivity = intlOption(options, "sensitivity", "string", ["base", "accent", "case", "variant"], "variant");
-    const ignorePunctuation = intlOption(options, "ignorePunctuation", "boolean", undefined, false);
-    const resolvedLocale = keywords.length ? `${locale}-u-${keywords.join("-")}` : locale;
-    collatorState.set(this, {
-        locale: resolvedLocale, usage, sensitivity, ignorePunctuation, numeric, caseFirst,
-        handle: collatorHandle(locale, usage, sensitivity, ignorePunctuation, numeric, caseFirst), compare: undefined
-    });
-};
-const collatorBrand = (value, name) => {
-    const state = collatorState.get(value);
-    if (!state)
-        throw new TypeError(`Method Intl.Collator.prototype.${name} called on incompatible receiver`);
-    return state;
-};
-Object.defineProperty(IntlCollator, "length", { value: 0 });
-Object.defineProperty(IntlCollator, "prototype", { writable: false });
-method(IntlCollator, "supportedLocalesOf", {
-    supportedLocalesOf(locales, options) {
-        const requested = canonicalizeLocaleList(locales);
-        if (options !== undefined) {
-            if (options === null)
-                throw new TypeError("Cannot convert null to object");
-            intlOption(Object(options), "localeMatcher", "string", ["lookup", "best fit"], "best fit");
-        }
-        return requested.filter(tag => bestCollatorLocale(withoutUnicodeExtension(tag)) !== undefined);
-    }
-}.supportedLocalesOf);
-Object.defineProperty(IntlCollator.prototype, "compare", {
-    configurable: true,
-    enumerable: false,
-    get: {
-        get compare() {
-            const state = collatorBrand(this, "compare");
-            if (!state.compare) {
-                const handle = state.handle;
-                state.compare = (x, y) => mh.collatorCompare(handle, String(x), String(y));
-            }
-            return state.compare;
-        }
-    }.__lookupGetter__("compare")
-});
-method(IntlCollator.prototype, "resolvedOptions", {
-    resolvedOptions() {
-        const state = collatorBrand(this, "resolvedOptions");
-        return {
-            locale: state.locale, usage: state.usage, sensitivity: state.sensitivity, ignorePunctuation: state.ignorePunctuation,
-            collation: "default", numeric: state.numeric, caseFirst: state.caseFirst
-        };
-    }
-}.resolvedOptions);
-Object.defineProperty(IntlCollator.prototype, Symbol.toStringTag, { value: "Intl.Collator", configurable: true });
-let defaultCollatorHandle;
-const nativeLocaleCompare = String.prototype.localeCompare;
-method(String.prototype, "localeCompare", {
-    localeCompare(that, locales = undefined, options = undefined) {
-        if (this === undefined || this === null)
-            throw new TypeError("String.prototype.localeCompare called on null or undefined");
-        if (collatorLocaleSet() === null)
-            return Reflect.apply(nativeLocaleCompare, this, [that]);
-        const string = String(this);
-        that = String(that);
-        if (locales !== undefined || options !== undefined)
-            return mh.collatorCompare(collatorState.get(new IntlCollator(locales, options)).handle, string, that);
-        if (defaultCollatorHandle === undefined)
-            defaultCollatorHandle = collatorHandle(collatorDefaultLocale(), "sort", "variant", false, false, "false");
-        return mh.collatorCompare(defaultCollatorHandle, string, that);
-    }
-}.localeCompare);
-const deprecatedLanguages = new Set(["bh", "in", "iw", "ji", "jw", "mo", "sh", "tl", "tw"]);
-const deprecatedRegions = new Set(["AN", "BU", "CS", "CT", "DD", "DY", "FQ", "FX", "HV", "JT", "MI", "NH", "NQ", "NT", "PC", "PU", "PZ", "QU", "RH", "SU", "TP", "UK", "VD", "WK", "YD", "YU", "ZR"]);
-const simpleLanguageTag = tag => {
-    const match = /^([a-z]{2})(?:-([a-z]{4}))?(?:-([a-z]{2}))?$/i.exec(tag);
-    if (!match)
-        return undefined;
-    const language = match[1].toLowerCase();
-    const script = match[2] === undefined ? undefined : match[2][0].toUpperCase() + match[2].slice(1).toLowerCase();
-    const region = match[3]?.toUpperCase();
-    if (deprecatedLanguages.has(language) || script === "Qaai" || region !== undefined && deprecatedRegions.has(region))
-        return undefined;
-    return language + (script === undefined ? "" : "-" + script) + (region === undefined ? "" : "-" + region);
-};
-const arrayLikeValues = locales => {
-    const object = Object(locales);
-    const length = Math.min(Math.max(Math.trunc(Number(object.length)) || 0, 0), Number.MAX_SAFE_INTEGER);
-    const values = [];
-    for (let index = 0; index < length; ++index) {
-        if (index in object)
-            values.push(object[index]);
-    }
-    return values;
-};
-const canonicalizeLocaleList = locales => {
-    if (locales === undefined)
-        return [];
-    if (typeof locales !== "string" && canonicalLocales !== null)
-        return Reflect.apply(canonicalLocales, undefined, [locales]);
-    if (locales === null)
-        throw new TypeError("Cannot convert null to object");
-    const values = typeof locales === "string" ? [locales] : arrayLikeValues(locales);
-    const result = [];
-    for (const value of values) {
-        const tag = typeof value === "string" ? simpleLanguageTag(value) : undefined;
-        if (tag === undefined) {
-            if (installIntlCore === null || !installIntlCore())
-                throw new TypeError("Intl locale canonicalization is unavailable");
-            return Reflect.apply(canonicalLocales, undefined, [values]);
-        }
-        if (!result.includes(tag))
-            result.push(tag);
-    }
-    return result;
-};
-const intlPrototype = (newTarget, fallback) => {
-    const prototype = newTarget.prototype;
-    return prototype !== null && (typeof prototype === "object" || typeof prototype === "function") ? prototype : fallback;
-};
-const intlOptionsObject = options => {
-    if (options === undefined)
-        return Object.create(null);
-    if (options === null)
-        throw new TypeError("Cannot convert null to object");
-    return Object(options);
-};
-const intlOptionReader = (options, owner) => {
-    const snapshot = Object.create(null);
-    const read = (property, type, values, fallback) => {
-        let value = options[property];
-        if (value === undefined)
-            return fallback;
-        value = type === "boolean" ? Boolean(value) : `${value}`;
-        if (values !== undefined && !values.includes(value))
-            throw new RangeError(`Value ${value} out of range for ${owner} options property ${property}`);
-        snapshot[property] = value;
-        return value;
-    };
-    const raw = property => {
-        const value = options[property];
-        if (value !== undefined)
-            snapshot[property] = value;
-        return value;
-    };
-    const number = (property, value, minimum, maximum, fallback) => {
-        if (value === undefined)
-            return fallback;
-        value = +value;
-        if (Number.isNaN(value) || value < minimum || value > maximum)
-            throw new RangeError(`${property} value is out of range`);
-        value = Math.floor(value);
-        snapshot[property] = value;
-        return value;
-    };
-    return { read, raw, number, snapshot };
-};
-const unicodeTypePattern = /^[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*$/i;
-const localeListSet = command => {
-    const locales = mh.intlData(command);
-    return locales === null ? null : new Set(locales.map(locale => locale.replace(/_/g, "-")));
-};
-let numberLocales;
-let dateLocales;
-const numberLocaleSet = () => numberLocales === undefined ? numberLocales = localeListSet(0) : numberLocales;
-const dateLocaleSet = () => dateLocales === undefined ? dateLocales = localeListSet(1) : dateLocales;
-let intlLibraryVersion;
-const intlVersion = () => intlLibraryVersion === undefined ? intlLibraryVersion = mh.intlData(7) : intlLibraryVersion;
-const lookupLocale = (available, requested) => {
-    for (const tag of requested) {
-        const locale = bestAvailableLocale(available, withoutUnicodeExtension(tag));
-        if (locale !== undefined)
-            return { locale, extension: unicodeExtension(tag) };
-    }
-    return { locale: bestAvailableLocale(available, navigatorLanguages[0]) ?? bestAvailableLocale(available, navigatorLanguages[1]) ?? "en", extension: null };
-};
-const supportedLocales = (available, locales, options) => {
-    const requested = canonicalizeLocaleList(locales);
-    if (options !== undefined) {
-        if (options === null)
-            throw new TypeError("Cannot convert null to object");
-        intlOption(Object(options), "localeMatcher", "string", ["lookup", "best fit"], "best fit");
-    }
-    return requested.filter(tag => bestAvailableLocale(available, withoutUnicodeExtension(tag)) !== undefined);
-};
-const icuLocaleId = locale => locale.replace(/-/g, "_");
-const localeNumberingSystems = new Map();
-const localeNumberingSystem = locale => {
-    let system = localeNumberingSystems.get(locale);
-    if (system === undefined)
-        localeNumberingSystems.set(locale, system = mh.intlData(2, icuLocaleId(locale)) ?? "latn");
-    return system;
-};
-const nativeIntlConstructor = name => {
-    if (name === "NumberFormat")
-        return numberLocaleSet() === null ? undefined : NativeNumberFormat;
-    if (name === "DateTimeFormat")
-        return dateLocaleSet() === null ? undefined : NativeDateTimeFormat;
-    return undefined;
-};
-const intlMethod = (target, name, value) => Object.defineProperty(target, name, { configurable: true, writable: true, enumerable: false, value });
-const sanctionedUnits = new Set(["acre", "bit", "byte", "celsius", "centimeter", "day", "degree", "fahrenheit", "fluid-ounce", "foot", "gallon",
-    "gigabit", "gigabyte", "gram", "hectare", "hour", "inch", "kilobit", "kilobyte", "kilogram", "kilometer", "liter", "megabit", "megabyte",
-    "meter", "microsecond", "mile", "mile-scandinavian", "milliliter", "millimeter", "millisecond", "minute", "month", "nanosecond", "ounce",
-    "percent", "petabyte", "pound", "second", "stone", "terabit", "terabyte", "week", "yard", "year"]);
-const wellFormedUnit = unit => {
-    if (sanctionedUnits.has(unit))
-        return true;
-    const separator = unit.indexOf("-per-");
-    return separator > 0 && sanctionedUnits.has(unit.slice(0, separator)) && sanctionedUnits.has(unit.slice(separator + 5));
-};
-const roundingModes = ["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"];
-const roundingIncrements = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
-const numberGroupings = ["auto", "always", "false", "min2"];
-const numberPartTypes = ["integer", "fraction", "decimal", "exponentSeparator", "exponentMinusSign", "exponentInteger", "group", "currency", "percentSign", "unknown", "minusSign"];
-const currencyStyles = { symbol: 2, code: 3, name: 4 };
-const numberFormatState = new WeakMap();
-const currencyFractionDigits = currency => {
-    const digits = mh.intlData(3, currency);
-    return digits >= 0 ? digits : 2;
-};
-const createNumberFormat = (locales, options) => {
-    const requested = canonicalizeLocaleList(locales);
-    const reader = intlOptionReader(intlOptionsObject(options), "Intl.NumberFormat");
-    const { read, raw, number } = reader;
-    read("localeMatcher", "string", ["lookup", "best fit"], "best fit");
-    const numberingSystem = read("numberingSystem", "string", undefined, undefined);
-    if (numberingSystem !== undefined && !unicodeTypePattern.test(numberingSystem))
-        throw new RangeError(`Invalid numberingSystem: ${numberingSystem}`);
-    const { locale, extension } = lookupLocale(numberLocaleSet(), requested);
-    const defaultSystem = localeNumberingSystem(locale);
-    const systemKeyword = extensionKeyword(extension, "nu");
-    let supported = (systemKeyword === undefined || systemKeyword === defaultSystem)
-        && (numberingSystem === undefined || numberingSystem.toLowerCase() === defaultSystem);
-    const style = read("style", "string", ["decimal", "percent", "currency", "unit"], "decimal");
-    let currency = read("currency", "string", undefined, undefined);
-    if (currency === undefined) {
-        if (style === "currency")
-            throw new TypeError("Currency code is required with currency style.");
-    } else if (!/^[a-z]{3}$/i.test(currency))
-        throw new RangeError(`Invalid currency code : ${currency}`);
-    const currencyDisplay = read("currencyDisplay", "string", ["code", "symbol", "narrowSymbol", "name"], "symbol");
-    const currencySign = read("currencySign", "string", ["standard", "accounting"], "standard");
-    const unit = read("unit", "string", undefined, undefined);
-    if (unit === undefined) {
-        if (style === "unit")
-            throw new TypeError("Unit is required with unit style.");
-    } else if (!wellFormedUnit(unit))
-        throw new RangeError(`Invalid unit argument for Intl.NumberFormat() '${unit}'`);
-    read("unitDisplay", "string", ["short", "narrow", "long"], "short");
-    if (style === "currency")
-        currency = currency.toUpperCase();
-    const notation = read("notation", "string", ["standard", "scientific", "engineering", "compact"], "standard");
-    let minimumFractionDefault = 0;
-    let maximumFractionDefault = style === "percent" ? 0 : 3;
-    if (style === "currency" && notation === "standard")
-        minimumFractionDefault = maximumFractionDefault = currencyFractionDigits(currency);
-    const minimumIntegerDigits = number("minimumIntegerDigits", raw("minimumIntegerDigits"), 1, 21, 1);
-    let minimumFractionDigits = raw("minimumFractionDigits");
-    let maximumFractionDigits = raw("maximumFractionDigits");
-    let minimumSignificantDigits = raw("minimumSignificantDigits");
-    let maximumSignificantDigits = raw("maximumSignificantDigits");
-    const roundingIncrement = number("roundingIncrement", raw("roundingIncrement"), 1, 5000, 1);
-    if (!roundingIncrements.includes(roundingIncrement))
-        throw new RangeError(`Invalid rounding increment ${roundingIncrement}`);
-    const roundingMode = read("roundingMode", "string", roundingModes, "halfExpand");
-    const roundingPriority = read("roundingPriority", "string", ["auto", "morePrecision", "lessPrecision"], "auto");
-    const trailingZeroDisplay = read("trailingZeroDisplay", "string", ["auto", "stripIfInteger"], "auto");
-    if (roundingIncrement !== 1)
-        maximumFractionDefault = minimumFractionDefault;
-    const hasSignificant = minimumSignificantDigits !== undefined || maximumSignificantDigits !== undefined;
-    const hasFraction = minimumFractionDigits !== undefined || maximumFractionDigits !== undefined;
-    let needSignificant = true;
-    let needFraction = true;
-    if (roundingPriority === "auto") {
-        needSignificant = hasSignificant;
-        if (needSignificant || !hasFraction && notation === "compact")
-            needFraction = false;
-    }
-    if (needSignificant) {
-        if (hasSignificant) {
-            minimumSignificantDigits = number("minimumSignificantDigits", minimumSignificantDigits, 1, 21, 1);
-            maximumSignificantDigits = number("maximumSignificantDigits", maximumSignificantDigits, minimumSignificantDigits, 21, 21);
-        } else {
-            minimumSignificantDigits = 1;
-            maximumSignificantDigits = 21;
-        }
-    }
-    if (needFraction) {
-        if (hasFraction) {
-            minimumFractionDigits = number("minimumFractionDigits", minimumFractionDigits, 0, 100, undefined);
-            maximumFractionDigits = number("maximumFractionDigits", maximumFractionDigits, 0, 100, undefined);
-            if (minimumFractionDigits === undefined)
-                minimumFractionDigits = Math.min(minimumFractionDefault, maximumFractionDigits);
-            else if (maximumFractionDigits === undefined)
-                maximumFractionDigits = Math.max(maximumFractionDefault, minimumFractionDigits);
-            else if (minimumFractionDigits > maximumFractionDigits)
-                throw new RangeError("maximumFractionDigits value is out of range");
-        } else {
-            minimumFractionDigits = minimumFractionDefault;
-            maximumFractionDigits = maximumFractionDefault;
-        }
-    }
-    let roundingType;
-    if (!needSignificant && !needFraction)
-        roundingType = "morePrecision";
-    else if (roundingPriority === "auto")
-        roundingType = needSignificant ? "significantDigits" : "fractionDigits";
-    else
-        roundingType = roundingPriority;
-    if (roundingIncrement !== 1) {
-        if (roundingType !== "fractionDigits")
-            throw new TypeError("roundingIncrement requires fraction digit rounding");
-        if (maximumFractionDigits !== minimumFractionDigits)
-            throw new RangeError("maximumFractionDigits must equal minimumFractionDigits with roundingIncrement");
-    }
-    read("compactDisplay", "string", ["short", "long"], "short");
-    let useGrouping = raw("useGrouping");
-    const defaultGrouping = notation === "compact" ? "min2" : "auto";
-    if (useGrouping === undefined)
-        useGrouping = defaultGrouping;
-    else if (useGrouping === true)
-        useGrouping = "always";
-    else if (!useGrouping)
-        useGrouping = false;
-    else {
-        useGrouping = `${useGrouping}`;
-        if (useGrouping === "true" || useGrouping === "false")
-            useGrouping = defaultGrouping;
-        else if (!["min2", "auto", "always"].includes(useGrouping))
-            throw new RangeError(`Value ${useGrouping} out of range for Intl.NumberFormat options property useGrouping`);
-    }
-    if (reader.snapshot.useGrouping !== undefined)
-        reader.snapshot.useGrouping = useGrouping;
-    const signDisplay = read("signDisplay", "string", ["auto", "never", "always", "exceptZero", "negative"], "auto");
-    const nativeStyle = style === "decimal" ? 0 : style === "percent" ? 1 : style !== "currency" ? -1
-        : currencySign === "accounting" ? (currencyDisplay === "symbol" ? 5 : -1) : currencyStyles[currencyDisplay] ?? -1;
-    supported = supported && nativeStyle >= 0 && notation === "standard" && roundingIncrement === 1 && trailingZeroDisplay === "auto"
-        && signDisplay === "auto" && (roundingType === "fractionDigits" || roundingType === "significantDigits");
-    const fractionRounding = roundingType === "fractionDigits";
-    const handle = supported ? mh.numberFormat(icuLocaleId(locale), nativeStyle, style === "currency" ? currency : undefined, minimumIntegerDigits,
-        fractionRounding ? minimumFractionDigits : 0, fractionRounding ? maximumFractionDigits : 0,
-        fractionRounding ? 0 : minimumSignificantDigits, fractionRounding ? 0 : maximumSignificantDigits,
-        numberGroupings.indexOf(String(useGrouping)), roundingModes.indexOf(roundingMode)) : null;
-    const resolved = { locale: systemKeyword === undefined ? locale : `${locale}-u-nu-${systemKeyword}`, numberingSystem: defaultSystem, style };
-    if (style === "currency")
-        Object.assign(resolved, { currency, currencyDisplay, currencySign });
-    resolved.minimumIntegerDigits = minimumIntegerDigits;
-    if (fractionRounding)
-        Object.assign(resolved, { minimumFractionDigits, maximumFractionDigits });
-    else
-        Object.assign(resolved, { minimumSignificantDigits, maximumSignificantDigits });
-    Object.assign(resolved, { useGrouping, notation, signDisplay, roundingIncrement, roundingMode, roundingPriority, trailingZeroDisplay });
-    return { requested, snapshot: reader.snapshot, handle, resolved, delegate: undefined, format: undefined };
-};
-const numberDelegate = state => {
-    if (state.delegate === undefined)
-        state.delegate = new (formatjsConstructor("NumberFormat"))(state.requested, state.snapshot);
-    return state.delegate;
-};
-const toNumericPrimitive = value => {
-    if (value === null || typeof value !== "object" && typeof value !== "function")
-        return value;
-    const exotic = value[Symbol.toPrimitive];
-    if (exotic !== undefined && exotic !== null) {
-        if (typeof exotic !== "function")
-            throw new TypeError("Symbol.toPrimitive is not a function");
-        const result = Reflect.apply(exotic, value, ["number"]);
-        if (result !== null && (typeof result === "object" || typeof result === "function"))
-            throw new TypeError("Cannot convert object to primitive value");
-        return result;
-    }
-    for (const name of ["valueOf", "toString"]) {
-        const method = value[name];
-        if (typeof method === "function") {
-            const result = Reflect.apply(method, value, []);
-            if (result === null || typeof result !== "object" && typeof result !== "function")
-                return result;
-        }
-    }
-    throw new TypeError("Cannot convert object to primitive value");
-};
-const decimalLiteralPattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-const intlMathematicalValue = value => {
-    const primitive = toNumericPrimitive(value);
-    if (typeof primitive === "bigint")
-        return String(primitive);
-    if (typeof primitive === "string") {
-        const text = primitive.trim();
-        return decimalLiteralPattern.test(text) ? text : Number(primitive);
-    }
-    return +primitive;
-};
-const numberParts = (result, integerType) => {
-    const text = result[0];
-    const spans = [];
-    for (let index = 1; index + 2 < result.length; index += 3)
-        spans.push([result[index], result[index + 1], result[index + 2]]);
-    const pieces = [];
-    for (const [field, begin, end] of spans) {
-        if (field === 6)
-            continue;
-        if (field !== 0 || integerType !== "integer") {
-            pieces.push([begin, end, field === 0 ? integerType : numberPartTypes[field]]);
-            continue;
-        }
-        let cursor = begin;
-        for (const [groupField, groupBegin, groupEnd] of spans) {
-            if (groupField !== 6 || groupBegin < cursor || groupEnd > end)
-                continue;
-            if (groupBegin > cursor)
-                pieces.push([cursor, groupBegin, "integer"]);
-            pieces.push([groupBegin, groupEnd, "group"]);
-            cursor = groupEnd;
-        }
-        if (cursor < end)
-            pieces.push([cursor, end, "integer"]);
-    }
-    pieces.sort((first, second) => first[0] - second[0]);
-    const parts = [];
-    let cursor = 0;
-    for (const [begin, end, type] of pieces) {
-        if (begin < cursor)
-            continue;
-        if (begin > cursor)
-            parts.push({ type: "literal", value: text.slice(cursor, begin) });
-        parts.push({ type, value: text.slice(begin, end) });
-        cursor = end;
-    }
-    if (cursor < text.length)
-        parts.push({ type: "literal", value: text.slice(cursor) });
-    return parts;
-};
-const formatNumberValue = (state, value, parts) => {
-    if (state.handle === null) {
-        const delegate = numberDelegate(state);
-        return parts ? delegate.formatToParts(value) : delegate.format(value);
-    }
-    const number = intlMathematicalValue(value);
-    const result = mh.formatNumber(state.handle, number, parts);
-    if (!parts)
-        return result;
-    return numberParts(result, typeof number !== "number" || Number.isFinite(number) ? "integer" : Number.isNaN(number) ? "nan" : "infinity");
-};
-const numberFormatBrand = (value, name) => {
-    const state = numberFormatState.get(value);
-    if (!state)
-        throw new TypeError(`Method Intl.NumberFormat.prototype.${name} called on incompatible receiver`);
-    return state;
-};
-const NativeNumberFormat = function NumberFormat(locales = undefined, options = undefined) {
-    const instance = Object.create(new.target === undefined ? NativeNumberFormat.prototype : intlPrototype(new.target, NativeNumberFormat.prototype));
-    numberFormatState.set(instance, createNumberFormat(locales, options));
-    return instance;
-};
-Object.defineProperty(NativeNumberFormat, "prototype", { writable: false });
-intlMethod(NativeNumberFormat, "supportedLocalesOf", {
-    supportedLocalesOf(locales, options) {
-        return supportedLocales(numberLocaleSet(), locales, options);
-    }
-}.supportedLocalesOf);
-Object.defineProperty(NativeNumberFormat.prototype, "format", {
-    configurable: true,
-    enumerable: false,
-    get: {
-        get format() {
-            const state = numberFormatBrand(this, "format");
-            if (state.format === undefined)
-                state.format = (0, value => formatNumberValue(state, value, false));
-            return state.format;
-        }
-    }.__lookupGetter__("format")
-});
-intlMethod(NativeNumberFormat.prototype, "formatToParts", {
-    formatToParts(value) {
-        return formatNumberValue(numberFormatBrand(this, "formatToParts"), value, true);
-    }
-}.formatToParts);
-for (const name of ["formatRange", "formatRangeToParts"]) {
-    intlMethod(NativeNumberFormat.prototype, name, {
-        [name](start, end) {
-            const delegate = numberDelegate(numberFormatBrand(this, name));
-            if (typeof delegate[name] !== "function")
-                throw new TypeError(`Intl.NumberFormat.prototype.${name} is not supported`);
-            return Reflect.apply(delegate[name], delegate, [start, end]);
-        }
-    }[name]);
-}
-intlMethod(NativeNumberFormat.prototype, "resolvedOptions", {
-    resolvedOptions() {
-        const state = numberFormatBrand(this, "resolvedOptions");
-        return state.handle === null ? numberDelegate(state).resolvedOptions() : { ...state.resolved };
-    }
-}.resolvedOptions);
-Object.defineProperty(NativeNumberFormat.prototype, Symbol.toStringTag, { value: "Intl.NumberFormat", configurable: true });
-let defaultNumberFormat;
-const numberLocaleString = (value, locales, options) => {
-    if (locales === undefined && options === undefined) {
-        if (defaultNumberFormat === undefined)
-            defaultNumberFormat = createNumberFormat(undefined, undefined);
-        return formatNumberValue(defaultNumberFormat, value, false);
-    }
-    return formatNumberValue(createNumberFormat(locales, options), value, false);
-};
-const numberValueOf = Number.prototype.valueOf;
-const bigintValueOf = BigInt.prototype.valueOf;
-const nativeNumberMethods = {
-    toLocaleString(locales = undefined, options = undefined) {
-        return numberLocaleString(Reflect.apply(numberValueOf, this, []), locales, options);
-    }
-};
-const nativeBigIntMethods = {
-    toLocaleString(locales = undefined, options = undefined) {
-        return numberLocaleString(Reflect.apply(bigintValueOf, this, []), locales, options);
-    }
-};
-const dateComponentOptions = [
-    ["weekday", ["narrow", "short", "long"]],
-    ["era", ["narrow", "short", "long"]],
-    ["year", ["2-digit", "numeric"]],
-    ["month", ["2-digit", "numeric", "narrow", "short", "long"]],
-    ["day", ["2-digit", "numeric"]],
-    ["dayPeriod", ["narrow", "short", "long"]],
-    ["hour", ["2-digit", "numeric"]],
-    ["minute", ["2-digit", "numeric"]],
-    ["second", ["2-digit", "numeric"]],
-    ["fractionalSecondDigits", null],
-    ["timeZoneName", ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"]]
-];
-const dateSkeletonFields = {
-    weekday: { narrow: "EEEEE", short: "EEE", long: "EEEE" },
-    era: { narrow: "GGGGG", short: "G", long: "GGGG" },
-    year: { "2-digit": "yy", numeric: "y" },
-    month: { "2-digit": "MM", numeric: "M", narrow: "MMMMM", short: "MMM", long: "MMMM" },
-    day: { "2-digit": "dd", numeric: "d" },
-    minute: { "2-digit": "mm", numeric: "m" },
-    second: { "2-digit": "ss", numeric: "s" },
-    timeZoneName: { short: "z", long: "zzzz", shortOffset: "O", longOffset: "OOOO", shortGeneric: "v", longGeneric: "vvvv" }
-};
-const hourCycleLetters = { h11: "K", h12: "h", h23: "H", h24: "k" };
-const dateStyles = ["full", "long", "medium", "short"];
-const datePartTypes = {
-    G: "era", y: "year", Y: "year", u: "year", U: "yearName", r: "relatedYear", M: "month", L: "month", d: "day", E: "weekday", c: "weekday",
-    e: "weekday", a: "dayPeriod", b: "dayPeriod", B: "dayPeriod", h: "hour", H: "hour", k: "hour", K: "hour", m: "minute", s: "second",
-    S: "fractionalSecond", z: "timeZoneName", Z: "timeZoneName", O: "timeZoneName", v: "timeZoneName", V: "timeZoneName", X: "timeZoneName",
-    x: "timeZoneName"
-};
-const dateFieldIds = {
-    G: 0, y: 1, M: 2, d: 3, k: 4, H: 5, m: 6, s: 7, S: 8, E: 9, a: 14, h: 15, K: 16, z: 17, Y: 18, e: 19, u: 20, Z: 23, v: 24, c: 25, L: 26,
-    V: 29, U: 30, O: 31, X: 32, x: 33, r: 34, b: 35, B: 36
-};
-const dateFieldTypes = Object.fromEntries(Object.entries(dateFieldIds).map(([letter, id]) => [id, datePartTypes[letter]]));
-const utcTimeZones = new Set(["etc/utc", "etc/gmt", "gmt", "utc", "etc/uct", "uct", "etc/universal", "universal", "etc/zulu", "zulu", "etc/gmt0",
-    "gmt0", "gmt+0", "gmt-0", "etc/gmt+0", "etc/gmt-0", "etc/greenwich", "greenwich"]);
-const timeZoneIdentifiers = new Map();
-const canonicalTimeZone = name => {
-    if (utcTimeZones.has(name.toLowerCase()))
-        return "UTC";
-    let identifier = timeZoneIdentifiers.get(name);
-    if (identifier === undefined)
-        timeZoneIdentifiers.set(name, identifier = mh.intlData(6, name));
-    return identifier;
-};
-let defaultTimeZoneName;
-const defaultTimeZone = () => {
-    if (defaultTimeZoneName === undefined) {
-        const zone = mh.timeZone();
-        defaultTimeZoneName = zone === null ? "UTC" : canonicalTimeZone(zone) ?? "UTC";
-    }
-    return defaultTimeZoneName;
-};
-const localeCalendars = new Map();
-const localeCalendar = locale => {
-    let calendar = localeCalendars.get(locale);
-    if (calendar === undefined) {
-        const type = mh.intlData(8, icuLocaleId(locale));
-        calendar = type === "gregorian" ? "gregory" : type === "ethiopic-amete-alem" ? "ethioaa" : type ?? "gregory";
-        localeCalendars.set(locale, calendar);
-    }
-    return calendar;
-};
-const datePatterns = new Map();
-const datePattern = (locale, key, produce) => {
-    const cacheKey = `${locale}\u0000${key}`;
-    let pattern = datePatterns.get(cacheKey);
-    if (pattern === undefined)
-        datePatterns.set(cacheKey, pattern = produce());
-    return pattern;
-};
-const patternFields = pattern => {
-    const fields = [];
-    for (let index = 0; index < pattern.length;) {
-        const character = pattern[index];
-        if (character === "'") {
-            const end = pattern.indexOf("'", index + 1);
-            index = end < 0 ? pattern.length : end + 1;
-            continue;
-        }
-        if (character >= "A" && character <= "Z" || character >= "a" && character <= "z") {
-            let end = index + 1;
-            while (pattern[end] === character)
-                ++end;
-            fields.push([character, end - index]);
-            index = end;
-            continue;
-        }
-        ++index;
-    }
-    return fields;
-};
-const patternComponents = fields => {
-    const components = {};
-    for (const [letter, count] of fields) {
-        switch (letter) {
-        case "G":
-            components.era = count === 4 ? "long" : count === 5 ? "narrow" : "short";
-            break;
-        case "y":
-        case "Y":
-        case "u":
-            components.year = count === 2 ? "2-digit" : "numeric";
-            break;
-        case "M":
-        case "L":
-            components.month = ["numeric", "2-digit", "short", "long", "narrow"][Math.min(count, 5) - 1];
-            break;
-        case "d":
-            components.day = count === 2 ? "2-digit" : "numeric";
-            break;
-        case "E":
-        case "c":
-        case "e":
-            if (letter === "E" || count >= 3)
-                components.weekday = count === 4 ? "long" : count === 5 ? "narrow" : "short";
-            break;
-        case "h":
-        case "H":
-        case "k":
-        case "K":
-            components.hour = count === 2 ? "2-digit" : "numeric";
-            components.hourCycle = { h: "h12", H: "h23", k: "h24", K: "h11" }[letter];
-            break;
-        case "m":
-            components.minute = count === 2 ? "2-digit" : "numeric";
-            break;
-        case "s":
-            components.second = count === 2 ? "2-digit" : "numeric";
-            break;
-        case "S":
-            components.fractionalSecondDigits = Math.min(count, 3);
-            break;
-        case "z":
-            components.timeZoneName = count === 4 ? "long" : "short";
-            break;
-        case "O":
-            components.timeZoneName = count === 4 ? "longOffset" : "shortOffset";
-            break;
-        case "v":
-            components.timeZoneName = count === 4 ? "longGeneric" : "shortGeneric";
-            break;
-        }
-    }
-    return components;
-};
-const dateTimeFormatState = new WeakMap();
-const createDateTimeFormat = (locales, options, required, defaults) => {
-    const requested = canonicalizeLocaleList(locales);
-    const reader = intlOptionReader(intlOptionsObject(options), "Intl.DateTimeFormat");
-    const { read, raw, number } = reader;
-    read("localeMatcher", "string", ["lookup", "best fit"], "best fit");
-    const calendar = read("calendar", "string", undefined, undefined);
-    if (calendar !== undefined && !unicodeTypePattern.test(calendar))
-        throw new RangeError(`Invalid calendar: ${calendar}`);
-    const numberingSystem = read("numberingSystem", "string", undefined, undefined);
-    if (numberingSystem !== undefined && !unicodeTypePattern.test(numberingSystem))
-        throw new RangeError(`Invalid numberingSystem: ${numberingSystem}`);
-    const hour12 = read("hour12", "boolean", undefined, undefined);
-    const hourCycle = read("hourCycle", "string", ["h11", "h12", "h23", "h24"], undefined);
-    const { locale, extension } = lookupLocale(dateLocaleSet(), requested);
-    const defaultSystem = localeNumberingSystem(locale);
-    const systemKeyword = extensionKeyword(extension, "nu");
-    const calendarKeyword = extensionKeyword(extension, "ca");
-    const resolvedCalendar = calendar?.toLowerCase() ?? calendarKeyword ?? localeCalendar(locale);
-    let supported = extensionKeyword(extension, "hc") === undefined && resolvedCalendar === "gregory"
-        && (calendarKeyword === undefined || calendarKeyword === "gregory")
-        && (systemKeyword === undefined || systemKeyword === defaultSystem)
-        && (numberingSystem === undefined || numberingSystem.toLowerCase() === defaultSystem);
-    let timeZone = raw("timeZone");
-    if (timeZone === undefined)
-        timeZone = defaultTimeZone();
-    else {
-        timeZone = `${timeZone}`;
-        reader.snapshot.timeZone = timeZone;
-        const identifier = canonicalTimeZone(timeZone);
-        if (identifier === null)
-            supported = false;
-        else
-            timeZone = identifier;
-    }
-    const components = {};
-    for (const [property, values] of dateComponentOptions)
-        components[property] = values === null ? number(property, raw(property), 1, 3, undefined) : read(property, "string", values, undefined);
-    read("formatMatcher", "string", ["basic", "best fit"], "best fit");
-    const dateStyle = read("dateStyle", "string", dateStyles, undefined);
-    const timeStyle = read("timeStyle", "string", dateStyles, undefined);
-    const dateLocale = `${icuLocaleId(locale)}@calendar=gregorian`;
-    let pattern = null;
-    if (dateStyle !== undefined || timeStyle !== undefined) {
-        const explicit = dateComponentOptions.find(([property]) => components[property] !== undefined);
-        if (explicit)
-            throw new TypeError(`Can't set option ${explicit[0]} when ${dateStyle !== undefined ? "dateStyle" : "timeStyle"} is used`);
-        if (required === "date" && timeStyle !== undefined)
-            throw new TypeError("Invalid option : timeStyle");
-        if (required === "time" && dateStyle !== undefined)
-            throw new TypeError("Invalid option : dateStyle");
-        supported = supported && hour12 === undefined && hourCycle === undefined;
-        if (supported) {
-            const dateIndex = dateStyle === undefined ? -1 : dateStyles.indexOf(dateStyle);
-            const timeIndex = timeStyle === undefined ? -1 : dateStyles.indexOf(timeStyle);
-            pattern = datePattern(dateLocale, `${dateIndex},${timeIndex}`, () => mh.intlData(5, dateLocale, dateIndex, timeIndex));
-        }
-    } else {
-        let needDefaults = true;
-        if (required === "date" || required === "any")
-            needDefaults = !["weekday", "year", "month", "day"].some(property => components[property] !== undefined);
-        if (needDefaults && (required === "time" || required === "any"))
-            needDefaults = !["dayPeriod", "hour", "minute", "second", "fractionalSecondDigits"].some(property => components[property] !== undefined);
-        if (needDefaults && (defaults === "date" || defaults === "all"))
-            components.year = components.month = components.day = "numeric";
-        if (needDefaults && (defaults === "time" || defaults === "all"))
-            components.hour = components.minute = components.second = "numeric";
-        const zoneName = components.timeZoneName;
-        supported = supported && components.dayPeriod === undefined && (zoneName === undefined || zoneName === "short" || zoneName === "long" || intlVersion() >= 51);
-        if (supported) {
-            let skeleton = "";
-            for (const property of ["era", "year", "month", "weekday", "day"]) {
-                if (components[property] !== undefined)
-                    skeleton += dateSkeletonFields[property][components[property]];
-            }
-            if (components.hour !== undefined) {
-                const letter = hour12 === true ? "h" : hour12 === false ? "H" : hourCycle !== undefined ? hourCycleLetters[hourCycle] : "j";
-                skeleton += components.hour === "2-digit" ? letter + letter : letter;
-            }
-            for (const property of ["minute", "second"]) {
-                if (components[property] !== undefined)
-                    skeleton += dateSkeletonFields[property][components[property]];
-            }
-            if (components.fractionalSecondDigits !== undefined)
-                skeleton += "S".repeat(components.fractionalSecondDigits);
-            if (zoneName !== undefined)
-                skeleton += dateSkeletonFields.timeZoneName[zoneName];
-            pattern = datePattern(dateLocale, skeleton, () => mh.intlData(4, dateLocale, skeleton));
-        }
-    }
-    const handle = pattern === null ? null : mh.dateFormat(dateLocale, pattern, timeZone);
-    if (handle === null)
-        return { requested, snapshot: reader.snapshot, handle, delegate: undefined, format: undefined };
-    const fields = patternFields(pattern);
-    const found = patternComponents(fields);
-    const keywords = [];
-    if (calendarKeyword !== undefined && (calendar === undefined || calendar.toLowerCase() === calendarKeyword))
-        keywords.push(`ca-${calendarKeyword}`);
-    if (systemKeyword !== undefined)
-        keywords.push(`nu-${systemKeyword}`);
-    const resolved = { locale: keywords.length ? `${locale}-u-${keywords.join("-")}` : locale, calendar: "gregory", numberingSystem: defaultSystem, timeZone };
-    if (found.hourCycle !== undefined)
-        Object.assign(resolved, { hourCycle: found.hourCycle, hour12: found.hourCycle === "h11" || found.hourCycle === "h12" });
-    if (dateStyle === undefined && timeStyle === undefined) {
-        for (const property of ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "fractionalSecondDigits", "timeZoneName"]) {
-            if (found[property] !== undefined)
-                resolved[property] = found[property];
-        }
-    } else {
-        if (dateStyle !== undefined)
-            resolved.dateStyle = dateStyle;
-        if (timeStyle !== undefined)
-            resolved.timeStyle = timeStyle;
-    }
-    const fieldIds = [...new Set(fields.map(([letter]) => dateFieldIds[letter]).filter(id => id !== undefined && dateFieldTypes[id] !== undefined))];
-    return { requested, snapshot: reader.snapshot, handle, resolved, fieldIds, delegate: undefined, format: undefined };
-};
-const dateDelegate = state => {
-    if (state.delegate === undefined)
-        state.delegate = new (formatjsConstructor("DateTimeFormat"))(state.requested, state.snapshot);
-    return state.delegate;
-};
-const timeClip = time => {
-    if (!Number.isFinite(time) || Math.abs(time) > 8.64e15)
-        throw new RangeError("Invalid time value");
-    return Math.trunc(time) + 0;
-};
-const datePartsFromResult = result => {
-    const text = result[0];
-    const pieces = [];
-    for (let index = 1; index + 2 < result.length; index += 3)
-        pieces.push([result[index + 1], result[index + 2], dateFieldTypes[result[index]]]);
-    pieces.sort((first, second) => first[0] - second[0]);
-    const parts = [];
-    let cursor = 0;
-    for (const [begin, end, type] of pieces) {
-        if (begin < cursor || type === undefined)
-            continue;
-        if (begin > cursor)
-            parts.push({ type: "literal", value: text.slice(cursor, begin) });
-        parts.push({ type, value: text.slice(begin, end) });
-        cursor = end;
-    }
-    if (cursor < text.length)
-        parts.push({ type: "literal", value: text.slice(cursor) });
-    return parts;
-};
-const formatDateValue = (state, date, parts) => {
-    if (state.handle === null) {
-        const delegate = dateDelegate(state);
-        return parts ? delegate.formatToParts(date) : delegate.format(date);
-    }
-    const time = timeClip(date === undefined ? Date.now() : +date);
-    if (!parts)
-        return mh.formatDate(state.handle, time);
-    return datePartsFromResult(mh.formatDate(state.handle, time, state.fieldIds));
-};
-const dateTimeFormatBrand = (value, name) => {
-    const state = dateTimeFormatState.get(value);
-    if (!state)
-        throw new TypeError(`Method Intl.DateTimeFormat.prototype.${name} called on incompatible receiver`);
-    return state;
-};
-const NativeDateTimeFormat = function DateTimeFormat(locales = undefined, options = undefined) {
-    const instance = Object.create(new.target === undefined ? NativeDateTimeFormat.prototype : intlPrototype(new.target, NativeDateTimeFormat.prototype));
-    dateTimeFormatState.set(instance, createDateTimeFormat(locales, options, "any", "date"));
-    return instance;
-};
-Object.defineProperty(NativeDateTimeFormat, "prototype", { writable: false });
-intlMethod(NativeDateTimeFormat, "supportedLocalesOf", {
-    supportedLocalesOf(locales, options) {
-        return supportedLocales(dateLocaleSet(), locales, options);
-    }
-}.supportedLocalesOf);
-Object.defineProperty(NativeDateTimeFormat.prototype, "format", {
-    configurable: true,
-    enumerable: false,
-    get: {
-        get format() {
-            const state = dateTimeFormatBrand(this, "format");
-            if (state.format === undefined)
-                state.format = (0, date => formatDateValue(state, date, false));
-            return state.format;
-        }
-    }.__lookupGetter__("format")
-});
-intlMethod(NativeDateTimeFormat.prototype, "formatToParts", {
-    formatToParts(date) {
-        return formatDateValue(dateTimeFormatBrand(this, "formatToParts"), date, true);
-    }
-}.formatToParts);
-for (const name of ["formatRange", "formatRangeToParts"]) {
-    intlMethod(NativeDateTimeFormat.prototype, name, {
-        [name](start, end) {
-            const delegate = dateDelegate(dateTimeFormatBrand(this, name));
-            if (typeof delegate[name] !== "function")
-                throw new TypeError(`Intl.DateTimeFormat.prototype.${name} is not supported`);
-            return Reflect.apply(delegate[name], delegate, [start, end]);
-        }
-    }[name]);
-}
-intlMethod(NativeDateTimeFormat.prototype, "resolvedOptions", {
-    resolvedOptions() {
-        const state = dateTimeFormatBrand(this, "resolvedOptions");
-        return state.handle === null ? dateDelegate(state).resolvedOptions() : { ...state.resolved };
-    }
-}.resolvedOptions);
-Object.defineProperty(NativeDateTimeFormat.prototype, Symbol.toStringTag, { value: "Intl.DateTimeFormat", configurable: true });
-const dateGetTime = Date.prototype.getTime;
-const defaultDateFormats = new Map();
-const dateLocaleString = (date, name, locales, options, required, defaults) => {
-    const time = Reflect.apply(dateGetTime, date, []);
-    if (Number.isNaN(time))
-        return "Invalid Date";
-    let state;
-    if (locales === undefined && options === undefined) {
-        state = defaultDateFormats.get(required);
-        if (state === undefined)
-            defaultDateFormats.set(required, state = createDateTimeFormat(undefined, undefined, required, defaults));
-    } else
-        state = createDateTimeFormat(locales, options, required, defaults);
-    if (state.handle === null) {
-        formatjsConstructor("DateTimeFormat");
-        return Reflect.apply(formatjsLocaleMethod(Date.prototype, name), date, [state.requested, state.snapshot]);
-    }
-    return formatDateValue(state, time, false);
-};
-const nativeDateMethods = {
-    toLocaleString(locales = undefined, options = undefined) {
-        return dateLocaleString(this, "toLocaleString", locales, options, "any", "all");
-    },
-    toLocaleDateString(locales = undefined, options = undefined) {
-        return dateLocaleString(this, "toLocaleDateString", locales, options, "date", "date");
-    },
-    toLocaleTimeString(locales = undefined, options = undefined) {
-        return dateLocaleString(this, "toLocaleTimeString", locales, options, "time", "time");
-    }
-};
-const nativeLocaleMethod = (prototype, name) => prototype === Number.prototype ? nativeNumberMethods[name]
-    : prototype === Date.prototype ? nativeDateMethods[name] : nativeBigIntMethods[name];
-const interfaceObject = (name, base) => {
-    const constructor = {
-        [name]: function () { throw new TypeError("Illegal constructor"); }
-    }[name];
-    if (base) {
-        Object.setPrototypeOf(constructor, base);
-        Object.setPrototypeOf(constructor.prototype, base.prototype);
-    }
-    Object.defineProperty(constructor, "prototype", { writable: false, enumerable: false, configurable: false });
-    return constructor;
-};
+const windowSecureContext = mh.secureContext();
+)js"
+#include "script/intl_prelude.inc"
+R"js(
 const state = (node) => {
     let value = nodeState.get(node);
     if (!value) {
@@ -1300,67 +118,140 @@ const state = (node) => {
     }
     return value;
 };
-const reportError = (error) => mh.log(2, [error]);
-const domException = (message, name) => new DOMException(message, name);
+let reportingError = false;
+const reportError = error => {
+    if (!reportingError) {
+        reportingError = true;
+        try {
+            const [message, filename, lineno, colno] = mh.errorSite(error);
+            const event = trustEvent(new ErrorEvent("error", { cancelable: true, message, filename, lineno, colno, error }));
+            if (!dispatch(global, event))
+                return;
+        } finally {
+            reportingError = false;
+        }
+    }
+    mh.log(2, [error]);
+};
+const legacyEventTypes = new Map([["animationstart", "webkitAnimationStart"], ["animationiteration", "webkitAnimationIteration"],
+    ["animationend", "webkitAnimationEnd"], ["transitionend", "webkitTransitionEnd"]]);
+const standardEventTypes = new Map(Array.from(legacyEventTypes, ([standard, legacy]) => [legacy, standard]));
+let legacyEventsObserved = false;
+const eventTypeNumbers = new Map();
+const eventTypeNumber = type => {
+    let number = eventTypeNumbers.get(type);
+    if (number === undefined) {
+        if (eventTypeNumbers.size >= 512)
+            return 0;
+        number = eventTypeNumbers.size + 1;
+        eventTypeNumbers.set(type, number);
+    }
+    return number;
+};
+const eventNumberBit = number => number === 0 ? 0xffff : 1 << (number - 1 & 15);
+const eventTypeBit = type => eventNumberBit(eventTypeNumber(type));
+const routeOptions = (type, composed, bubbles) =>
+    eventTypeNumber(type) << 3 | (bubbles ? 4 : 0) | (type === "load" ? 0 : 2) | (composed ? 1 : 0);
+let listenerChanges = 0;
+const announcedEventTypes = [];
+const noteListener = (target, type, capture) => {
+    ++listenerChanges;
+    const number = eventTypeNumber(type);
+    const bit = eventNumberBit(number);
+    const types = capture ? bit << 16 : bit;
+    const phase = capture ? 2 : 1;
+    const announced = announcedEventTypes[number] ?? 0;
+    let found;
+    if (announced & phase)
+        found = mh.noteListeners(target, types, number);
+    else {
+        found = mh.noteListeners(target, types, number, type);
+        if (number !== 0)
+            announcedEventTypes[number] = announced | phase;
+    }
+    const standard = standardEventTypes.get(type);
+    if (standard !== undefined) {
+        legacyEventsObserved = true;
+        noteListener(target, standard, capture);
+    }
+    return found;
+};
+const refreshListeners = (target, type) => {
+    if (!(target instanceof Node)) {
+        refreshBroadcastRetention(target);
+        refreshAnimationRetention(target);
+        refreshAbortRetention(target);
+        if (target === global && windowSecureContext && deviceEventTypes.has(type))
+            loadDevices().listenersChanged(type);
+    }
+    refreshTouchBlocking(target, type);
+};
+const forwardsHandlerToWindow = (target, type) => {
+    if (!windowHandlerNames.has(type) || !(target instanceof HTMLElement))
+        return false;
+    const name = mh.localName(target);
+    return (name === "body" || name === "frameset") && mh.isHtml(target);
+};
+const bindWindowHandler = (element, type) => {
+    windowHandlerElements.set(type, element);
+    handlers.get(global)?.delete(type);
+    registerHandler(global, type);
+};
+const adoptBodyHandler = type => {
+    if (!windowHandlerNames.has(type))
+        return;
+    const body = document?.body;
+    if (body && windowHandlerElements.get(type) !== body && mh.getAttribute(body, "on" + type) !== null)
+        bindWindowHandler(body, type);
+};
+const contentHandlerChanged = (element, attribute, value) => {
+    ++listenerChanges;
+    const type = attribute.slice(2).toLowerCase();
+    if (forwardsHandlerToWindow(element, type)) {
+        if (element.ownerDocument !== document)
+            return;
+        if (value !== null)
+            bindWindowHandler(element, type);
+        else {
+            windowHandlerElements.delete(type);
+            handlers.get(global)?.delete(type);
+            unregisterHandler(global, type);
+        }
+        return;
+    }
+    handlers.get(element)?.delete(type);
+    if (value === null)
+        unregisterHandler(element, type);
+    else if (listeners.get(element)?.has(type))
+        registerHandler(element, type);
+};
+const eventHandlerAttribute = /^on[a-z]/i;
 
-class EventTarget {
-    addEventListener(type, callback, options) {
-        type = String(type);
-        if (callback === null || callback === undefined)
-            return;
-        if (typeof callback !== "function" && typeof callback !== "object")
-            throw new TypeError("The listener must be an object");
-        const capture = typeof options === "boolean" ? options : !!(options && options.capture);
-        const once = !!(options && typeof options === "object" && options.once);
-        const signal = options && typeof options === "object" ? options.signal : null;
-        if (signal && signal.aborted)
-            return;
-        let map = listeners.get(this);
-        if (!map) {
-            map = new Map();
-            listeners.set(this, map);
-        }
-        let list = map.get(type);
-        if (!list) {
-            list = [];
-            map.set(type, list);
-        }
-        if (list.some((entry) => entry.callback === callback && entry.capture === capture))
-            return;
-        const passive = options && typeof options === "object" && Reflect.has(options, "passive") ? !!options.passive : passiveByDefault(this, type);
-        const entry = { callback, capture, once, passive, removed: false };
-        list.push(entry);
-        refreshBroadcastRetention(this);
-        refreshAnimationRetention(this);
-        refreshTouchBlocking(this, type);
-        if (signal)
-            signal.addEventListener("abort", () => this.removeEventListener(type, callback, capture));
+const eventReceiver = target => target === undefined || target === null || target === homeWindow ? global : target;
+const foreignReceiver = target => target instanceof Node || target instanceof EventTarget ? undefined
+    : mh.foreignRealm(target) ?? mh.windowTarget(target)?.[mh.realmKey];
+const isEventReceiver = target => target === global || target instanceof EventTarget;
+const prepareHandler = (target, type) => {
+    if (target === global)
+        adoptBodyHandler(type);
+};
+const activateEventTarget = (target, event) => {
+    if (eventSlot(event).type !== "click" || !("button" in eventSlot(event)) || !(target instanceof Node))
+        return undefined;
+    const element = target instanceof Element || !event.bubbles ? target : mh.parent(target);
+    if (!(element instanceof Element))
+        return undefined;
+    const outerPageScript = runsInsidePageScript;
+    runsInsidePageScript = true;
+    try {
+        return clickActivation(element, event, false, target);
+    } finally {
+        runsInsidePageScript = outerPageScript;
     }
-    removeEventListener(type, callback, options) {
-        const capture = typeof options === "boolean" ? options : !!(options && options.capture);
-        const map = listeners.get(this);
-        const list = map && map.get(String(type));
-        if (!list)
-            return;
-        const index = list.findIndex((entry) => entry.callback === callback && entry.capture === capture);
-        if (index >= 0) {
-            list[index].removed = true;
-            list.splice(index, 1);
-            refreshBroadcastRetention(this);
-            refreshAnimationRetention(this);
-            refreshTouchBlocking(this, String(type));
-        }
-    }
-    dispatchEvent(event) {
-        if (!(event instanceof Event))
-            throw new TypeError("parameter 1 is not of type 'Event'");
-        if (dispatchingEvents.has(event) || uninitializedEvents.has(event))
-            throw domException("The event is already being dispatched or has not been initialized.", "InvalidStateError");
-        eventSlot(event).trusted = false;
-        return dispatch(this, event);
-    }
-}
-
+};
+)js"
+#include "script/event_target_prelude.inc"
+R"js(const { addEventListener: addListener, removeEventListener: removeListener } = EventTarget.prototype;
 const performanceKey = Symbol();
 const entryState = new WeakMap();
 const entryListState = new WeakMap();
@@ -1521,10 +412,13 @@ class PerformanceNavigationTiming extends PerformanceResourceTiming {
     get duration() { return Math.max(0, mh.navigationTiming()[9]); }
     get type() { return ["navigate", "reload", "back_forward"][mh.navigationTiming()[10]]; }
     get redirectCount() { return mh.navigationTiming()[11]; }
-    get fetchStart() { return 0; }
+    get encodedBodySize() { return mh.navigationTiming()[14]; }
+    get decodedBodySize() { return mh.navigationTiming()[15]; }
+    get transferSize() { return mh.navigationTiming()[14] + 300; }
+    get nextHopProtocol() { return ["", "http/1.1", "h2"][mh.navigationTiming()[16]] ?? ""; }
     toJSON() {
         const result = super.toJSON();
-        for (const name of ["type", "redirectCount", "fetchStart", ...Object.keys(navigationFields)])
+        for (const name of ["type", "redirectCount", ...Object.keys(navigationFields)])
             result[name] = this[name];
         return result;
     }
@@ -1648,17 +542,20 @@ if (windowSecureContext) {
         return serverTimingFor(this, this instanceof PerformanceNavigationTiming ? mh.navigationServerTiming() : fields.serverTiming ?? "");
     });
 }
-const navigationFields = { responseStart: 2, responseEnd: 3, domInteractive: 4, domContentLoadedEventStart: 5, domContentLoadedEventEnd: 6, domComplete: 7, loadEventStart: 8, loadEventEnd: 9 };
+const navigationFields = { fetchStart: 12, requestStart: 13, responseStart: 2, responseEnd: 3, domInteractive: 4, domContentLoadedEventStart: 5, domContentLoadedEventEnd: 6, domComplete: 7, loadEventStart: 8, loadEventEnd: 9 };
 for (const [name, index] of Object.entries(navigationFields))
     getter(PerformanceNavigationTiming.prototype, name, () => Math.max(0, mh.navigationTiming()[index]));
 class PerformanceMark extends PerformanceEntry {
     constructor(name, options) {
         if (!arguments.length)
             throw new TypeError("A mark name is required.");
+        name = `${name}`;
+        if (legacyTimingFields.some(([field]) => field === name))
+            throw domException("The mark name is reserved for a navigation timestamp.", "SyntaxError");
         const start = options && options.startTime !== undefined ? Number(options.startTime) : mh.now();
         if (!Number.isFinite(start) || start < 0)
             throw new TypeError("Invalid mark start time.");
-        super(performanceKey, String(name), "mark", start, 0);
+        super(performanceKey, name, "mark", start, 0);
         this.detail = options && options.detail !== undefined ? global.structuredClone(options.detail) : null;
     }
     toJSON() { return { ...super.toJSON(), detail: this.detail }; }
@@ -1676,14 +573,11 @@ class Performance extends EventTarget {
         super();
         if (key !== performanceKey)
             throw new TypeError("Illegal constructor");
-        performanceState.set(this, { entries: [], resources: [], resourceLimit: 250, overflow: [], overflowTask: 0,
+        performanceState.set(this, { entries: [], latestMarkStart: new Map(), resources: [], resourceLimit: 250, overflow: [], overflowTask: 0,
             navigation: new PerformanceNavigationTiming(performanceKey, mh.href(), "navigation", 0, 0) });
-        const timing = {};
-        getter(timing, "navigationStart", () => this.timeOrigin);
-        for (const [name, index] of Object.entries(navigationFields))
-            getter(timing, name, () => { const data = mh.navigationTiming(); return data[index] < 0 ? 0 : data[0] + data[index]; });
-        Object.defineProperty(this, "timing", { value: timing, enumerable: true });
     }
+    get timing() { return legacyTiming; }
+    get navigation() { return legacyNavigation; }
     now() { return mh.now(); }
     get timeOrigin() { return mh.navigationTiming()[0]; }
     getEntries() {
@@ -1692,7 +586,14 @@ class Performance extends EventTarget {
     }
     getEntriesByType(type) { return matchingEntries(this.getEntries(), undefined, String(type)); }
     getEntriesByName(name, type) { return matchingEntries(this.getEntries(), String(name), type === undefined ? undefined : String(type)); }
-    clearMarks(name) { const state = performanceState.get(this); state.entries = state.entries.filter(entry => entry.entryType !== "mark" || name !== undefined && entry.name !== String(name)); }
+    clearMarks(name) {
+        const state = performanceState.get(this);
+        if (name === undefined)
+            state.latestMarkStart.clear();
+        else
+            state.latestMarkStart.delete(String(name));
+        state.entries = state.entries.filter(entry => entry.entryType !== "mark" || name !== undefined && entry.name !== String(name));
+    }
     clearMeasures(name) { const state = performanceState.get(this); state.entries = state.entries.filter(entry => entry.entryType !== "measure" || name !== undefined && entry.name !== String(name)); }
     clearResourceTimings() { performanceState.get(this).resources = []; }
     setResourceTimingBufferSize(size) {
@@ -1702,12 +603,19 @@ class Performance extends EventTarget {
     mark(name, options) {
         if (!arguments.length) throw new TypeError("A mark name is required");
         const entry = new PerformanceMark(name, options);
+        performanceState.get(this).latestMarkStart.set(entry.name, entry.startTime);
         addPerformanceEntry(entry);
         return entry;
     }
     measure(name, startOrOptions, endMark) {
         if (!arguments.length) throw new TypeError("A measure name is required");
-        const options = startOrOptions && typeof startOrOptions === "object" ? startOrOptions : null;
+        let options = null;
+        if (startOrOptions === null || typeof startOrOptions === "object" || typeof startOrOptions === "function") {
+            const { detail, duration, end, start } = startOrOptions ?? {};
+            if (detail !== undefined || duration !== undefined || end !== undefined || start !== undefined)
+                options = { detail, duration, end, start };
+            startOrOptions = undefined;
+        }
         const resolve = (value, fallback) => {
             if (value === undefined)
                 return fallback;
@@ -1725,20 +633,22 @@ class Performance extends EventTarget {
                     throw domException("The navigation timestamp is unavailable.", "InvalidAccessError");
                 return timestamp;
             }
-            const marks = performanceState.get(this).entries.filter(entry => entry.entryType === "mark" && entry.name === name);
-            if (!marks.length)
+            const start = performanceState.get(this).latestMarkStart.get(name);
+            if (start === undefined)
                 throw domException("The named mark does not exist.", "SyntaxError");
-            return marks[marks.length - 1].startTime;
+            return start;
         };
         if (options && endMark !== undefined)
             throw new TypeError("An end mark cannot be combined with options.");
+        if (options && options.start === undefined && options.end === undefined)
+            throw new TypeError("A measure needs a start or an end.");
         if (options && options.start !== undefined && options.end !== undefined && options.duration !== undefined)
             throw new TypeError("A measure cannot specify start, end and duration together.");
         let start = resolve(options ? options.start : startOrOptions, 0);
         let end = resolve(options ? options.end : endMark, this.now());
         if (options && options.duration !== undefined) {
             const duration = Number(options.duration);
-            if (!Number.isFinite(duration) || duration < 0 || options.start === undefined && options.end === undefined)
+            if (!Number.isFinite(duration) || duration < 0)
                 throw new TypeError("Invalid measure duration.");
             if (options.start !== undefined)
                 end = start + duration;
@@ -1748,10 +658,45 @@ class Performance extends EventTarget {
         const entry = new PerformanceMeasure(performanceKey, String(name), "measure", start, end - start);
         entry.detail = options && options.detail !== undefined ? global.structuredClone(options.detail) : null;
         addPerformanceEntry(entry);
+        mh.traceMeasure(entry.name, start, end - start);
         return entry;
     }
-    toJSON() { return { timeOrigin: this.timeOrigin }; }
+    toJSON() { return { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation }; }
 }
+class PerformanceTiming {
+    constructor(key) {
+        if (key !== performanceKey)
+            throw new TypeError("Illegal constructor");
+    }
+    toJSON() { return Object.fromEntries(legacyTimingFields.map(([name]) => [name, this[name]])); }
+}
+const legacyTimingFields = [["navigationStart", 0], ["unloadEventStart"], ["unloadEventEnd"], ["redirectStart"], ["redirectEnd"], ["fetchStart", 12],
+    ["domainLookupStart", 12], ["domainLookupEnd", 12], ["connectStart", 12], ["connectEnd", 12], ["secureConnectionStart"], ["requestStart", 13],
+    ["responseStart", 2], ["responseEnd", 3], ["domLoading", 2], ["domInteractive", 4], ["domContentLoadedEventStart", 5], ["domContentLoadedEventEnd", 6],
+    ["domComplete", 7], ["loadEventStart", 8], ["loadEventEnd", 9]];
+for (const [name, index] of legacyTimingFields) {
+    getter(PerformanceTiming.prototype, name, () => {
+        const data = mh.navigationTiming();
+        return index === undefined || (index && data[index] < 0) ? 0 : Math.floor(data[0] + (index ? data[index] : 0));
+    });
+}
+class PerformanceNavigation {
+    constructor(key) {
+        if (key !== performanceKey)
+            throw new TypeError("Illegal constructor");
+    }
+    get type() { return mh.navigationTiming()[10]; }
+    get redirectCount() { return mh.navigationTiming()[11]; }
+    toJSON() { return { type: this.type, redirectCount: this.redirectCount }; }
+}
+for (const [index, name] of ["TYPE_NAVIGATE", "TYPE_RELOAD", "TYPE_BACK_FORWARD"].entries()) {
+    for (const target of [PerformanceNavigation, PerformanceNavigation.prototype])
+        Object.defineProperty(target, name, { value: index, enumerable: true });
+}
+Object.defineProperty(PerformanceNavigation, "TYPE_RESERVED", { value: 255, enumerable: true });
+Object.defineProperty(PerformanceNavigation.prototype, "TYPE_RESERVED", { value: 255, enumerable: true });
+const legacyTiming = new PerformanceTiming(performanceKey);
+const legacyNavigation = new PerformanceNavigation(performanceKey);
 const performance = new Performance(performanceKey);
 const storeResourceTiming = (entry) => {
     const state = performanceState.get(performance);
@@ -1802,65 +747,83 @@ Object.defineProperty(Window.prototype, Symbol.toStringTag, { configurable: true
 Object.setPrototypeOf(global, Window.prototype);
 Object.defineProperty(global, Symbol.toStringTag, { configurable: true, value: "Window" });
 
-class Event {
-    constructor(type, init) {
-        if (arguments.length === 0)
-            throw new TypeError("Failed to construct 'Event': 1 argument required");
-        init = init || {};
-        eventSlots.set(this, {
-            type: String(type), bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
-            defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, trusted: false,
-            timeStamp: performance.now(), stopped: false, immediate: false,
-        });
-        Object.defineProperty(this, "isTrusted", { get: trustedAccessor(), enumerable: true, configurable: false });
+const visiblePath = (path, current) => {
+    const visible = current && path.some((node) => node instanceof ShadowRoot)
+        ? path.filter((node) => !shadowHidden(node, current))
+        : path;
+    return visible.map(visibleTarget);
+};
+)js"
+#include "script/event_prelude.inc"
+R"js(const mouseState = (type, init) => ({
+    type: String(type), bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
+    defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, trusted: false,
+    timeStamp: mh.now(), stopped: false, immediate: false,
+    dispatching: false, uninitialized: false, passive: false, path: null,
+    view: init.view || null, detail: init.detail | 0,
+    screenX: Number(init.screenX) || 0, screenY: Number(init.screenY) || 0,
+    clientX: Number(init.clientX) || 0, clientY: Number(init.clientY) || 0,
+    movementX: Number(init.movementX) || 0, movementY: Number(init.movementY) || 0,
+    button: init.button << 16 >> 16, buttons: init.buttons & 0xffff,
+    relatedTarget: init.relatedTarget || null,
+    ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey, altKey: !!init.altKey, metaKey: !!init.metaKey,
+    modifiers: extendedModifierInit(init),
+});
+const tiltToSpherical = (tiltX, tiltY) => {
+    const radians = Math.PI / 180;
+    let azimuth = 0;
+    if (tiltX === 0)
+        azimuth = tiltY > 0 ? Math.PI / 2 : tiltY < 0 ? 3 * Math.PI / 2 : 0;
+    else if (tiltY === 0)
+        azimuth = tiltX < 0 ? Math.PI : 0;
+    else if (Math.abs(tiltX) !== 90 && Math.abs(tiltY) !== 90) {
+        azimuth = Math.atan2(Math.tan(tiltY * radians), Math.tan(tiltX * radians));
+        if (azimuth < 0)
+            azimuth += 2 * Math.PI;
     }
-    get type() { return eventSlot(this).type; }
-    get target() { return eventSlot(this).target; }
-    get currentTarget() { return eventSlot(this).currentTarget; }
-    get eventPhase() { return eventSlot(this).eventPhase; }
-    get bubbles() { return eventSlot(this).bubbles; }
-    get cancelable() { return eventSlot(this).cancelable; }
-    get defaultPrevented() { return eventSlot(this).defaultPrevented; }
-    get composed() { return eventSlot(this).composed; }
-    get timeStamp() { return eventSlot(this).timeStamp; }
-    get srcElement() { return eventSlot(this).target; }
-    get returnValue() { return !eventSlot(this).defaultPrevented; }
-    set returnValue(value) { if (!value) this.preventDefault(); }
-    get cancelBubble() { return eventSlot(this).stopped; }
-    set cancelBubble(value) { if (value) eventSlot(this).stopped = true; }
-    preventDefault() {
-        const state = eventSlot(this);
-        if (state.cancelable && !passiveEvents.has(this))
-            state.defaultPrevented = true;
+    let altitude = 0;
+    if (Math.abs(tiltX) !== 90 && Math.abs(tiltY) !== 90) {
+        if (tiltX === 0)
+            altitude = Math.PI / 2 - Math.abs(tiltY * radians);
+        else if (tiltY === 0)
+            altitude = Math.PI / 2 - Math.abs(tiltX * radians);
+        else
+            altitude = Math.atan(1 / Math.hypot(Math.tan(tiltX * radians), Math.tan(tiltY * radians)));
     }
-    stopPropagation() { eventSlot(this).stopped = true; }
-    stopImmediatePropagation() {
-        const state = eventSlot(this);
-        state.stopped = true;
-        state.immediate = true;
-    }
-    composedPath() {
-        const path = eventPaths.get(this);
-        const current = eventSlot(this).currentTarget;
-        if (!path)
-            return [];
-        return current && path.some((node) => node instanceof ShadowRoot)
-            ? path.filter((node) => !shadowHidden(node, current))
-            : path.slice();
-    }
-    initEvent(type, bubbles, cancelable) {
-        if (!arguments.length)
-            throw new TypeError("An event type is required");
-        const name = String(type);
-        if (!dispatchingEvents.has(this))
-            initializeEvent(this, name, bubbles, cancelable);
-    }
-}
-for (const [name, value] of [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]]) {
-    const descriptor = { value, enumerable: true };
-    Object.defineProperty(Event, name, descriptor);
-    Object.defineProperty(Event.prototype, name, descriptor);
-}
+    return [azimuth, altitude];
+};
+const sphericalToTilt = (azimuth, altitude) => {
+    const cosine = Math.cos(azimuth), sine = Math.sin(azimuth), small = 1e-9;
+    if (altitude === 0)
+        return [Math.abs(cosine) < small ? 0 : cosine > 0 ? 90 : -90, Math.abs(sine) < small ? 0 : sine > 0 ? 90 : -90];
+    const slope = Math.tan(altitude);
+    return [Math.round(Math.atan(cosine / slope) * 180 / Math.PI) || 0, Math.round(Math.atan(sine / slope) * 180 / Math.PI) || 0];
+};
+const pointerAngles = init => {
+    const tilted = init.tiltX !== undefined || init.tiltY !== undefined;
+    const spherical = init.altitudeAngle !== undefined || init.azimuthAngle !== undefined;
+    let tiltX = init.tiltX === undefined ? 0 : Number(init.tiltX), tiltY = init.tiltY === undefined ? 0 : Number(init.tiltY);
+    let altitudeAngle = init.altitudeAngle === undefined ? Math.PI / 2 : Number(init.altitudeAngle);
+    let azimuthAngle = init.azimuthAngle === undefined ? 0 : Number(init.azimuthAngle);
+    if (tilted && !spherical)
+        [azimuthAngle, altitudeAngle] = tiltToSpherical(tiltX, tiltY);
+    else if (spherical && !tilted)
+        [tiltX, tiltY] = sphericalToTilt(azimuthAngle, altitudeAngle);
+    return { tiltX, tiltY, altitudeAngle, azimuthAngle };
+};
+const pointerState = (type, init) => ({
+    ...mouseState(type, init),
+    pointerId: init.pointerId === undefined ? 0 : Number(init.pointerId),
+    width: init.width === undefined ? 1 : Number(init.width),
+    height: init.height === undefined ? 1 : Number(init.height),
+    pressure: init.pressure === undefined ? 0 : Number(init.pressure),
+    tangentialPressure: init.tangentialPressure === undefined ? 0 : Number(init.tangentialPressure),
+    ...pointerAngles(init),
+    twist: init.twist === undefined ? 0 : Number(init.twist),
+    persistentDeviceId: init.persistentDeviceId === undefined ? 0 : Number(init.persistentDeviceId),
+    pointerType: init.pointerType === undefined ? "" : `${init.pointerType}`,
+    isPrimary: !!init.isPrimary,
+});
 
 class SubmitEvent extends Event {
     constructor(type, init) {
@@ -1873,14 +836,17 @@ class SubmitEvent extends Event {
     }
 }
 eventFields(SubmitEvent, ["submitter"]);
-
-const initializeEvent = (event, type, bubbles, cancelable) => {
-    uninitializedEvents.delete(event);
-    eventInit(event, {
-        type, bubbles: !!bubbles, cancelable: !!cancelable, defaultPrevented: false, trusted: false,
-        target: null, stopped: false, immediate: false,
-    });
-};
+class ToggleEvent extends Event {
+    constructor(type, init) {
+        if (!arguments.length) throw new TypeError("An event type is required.");
+        const source = init?.source ?? null;
+        if (source !== null && !(source instanceof Element))
+            throw new TypeError("The source must be an element.");
+        super(type, init);
+        eventInit(this, { oldState: `${init?.oldState === undefined ? "" : init.oldState}`, newState: `${init?.newState === undefined ? "" : init.newState}`, source, toggleSource: source });
+    }
+}
+eventFields(ToggleEvent, ["oldState", "newState", "source"]);
 
 const animationEventState = new WeakMap();
 class AnimationEvent extends Event {
@@ -1931,9 +897,9 @@ class TransitionEvent extends Event {
 
 const beforeUnloadKey = Symbol();
 class BeforeUnloadEvent extends Event {
-    constructor(key) {
+    constructor(key, type = "beforeunload") {
         if (key !== beforeUnloadKey) throw new TypeError("Illegal constructor.");
-        super("beforeunload", {cancelable: true});
+        super(type, { cancelable: type !== "" });
         eventInit(this, { returnText: "" });
     }
     get returnValue() { return eventSlot(this).returnText; }
@@ -1973,48 +939,14 @@ class GamepadEvent extends Event {
 }
 eventFields(GamepadEvent, ["gamepad"]);
 
-class CustomEvent extends Event {
-    constructor(type, init) {
-        super(type, init);
-        eventInit(this, { detail: init && init.detail !== undefined ? init.detail : null });
-    }
-    initCustomEvent(type, bubbles, cancelable, detail = null) {
-        if (!arguments.length)
-            throw new TypeError("An event type is required");
-        const name = String(type);
-        if (dispatchingEvents.has(this))
-            return;
-        initializeEvent(this, name, bubbles, cancelable);
-        eventSlot(this).detail = detail;
-    }
-}
-eventFields(CustomEvent, ["detail"]);
-class MessageEvent extends Event {
-    constructor(type, init) {
-        super(type, init);
-        init = init || {};
-        eventInit(this, {
-            data: init.data === undefined ? null : init.data,
-            origin: init.origin === undefined ? "" : String(init.origin),
-            lastEventId: init.lastEventId === undefined ? "" : String(init.lastEventId),
-            source: init.source || null,
-            ports: Object.freeze(init.ports ? Array.from(init.ports) : []),
-        });
-    }
-    initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = "", lastEventId = "", source = null, ports = []) {
-        if (!arguments.length)
-            throw new TypeError("An event type is required");
-        if (dispatchingEvents.has(this))
-            return;
-        initializeEvent(this, String(type), bubbles, cancelable);
-        eventInit(this, { data, origin: `${origin}`, lastEventId: `${lastEventId}`, source, ports: Object.freeze(Array.from(ports || [])) });
-    }
-}
-eventFields(MessageEvent, ["data", "origin", "lastEventId", "source", "ports"]);
 class UIEvent extends Event {
-    constructor(type, init) {
-        super(type, init);
-        eventInit(this, { view: (init && init.view) || null, detail: (init && init.detail) | 0 });
+    constructor(type, init, state = null) {
+        super(type, init, state);
+        if (this[eventKey] === state)
+            return;
+        const fields = this[eventKey];
+        fields.view = (init && init.view) || null;
+        fields.detail = (init && init.detail) | 0;
     }
     get which() {
         const state = eventSlot(this);
@@ -2027,7 +959,7 @@ class UIEvent extends Event {
     initUIEvent(type, bubbles = false, cancelable = false, view = null, detail = 0) {
         if (!arguments.length)
             throw new TypeError("An event type is required");
-        if (dispatchingEvents.has(this))
+        if (eventSlot(this).dispatching)
             return;
         initializeEvent(this, String(type), bubbles, cancelable);
         eventInit(this, { view, detail: detail | 0 });
@@ -2048,16 +980,10 @@ const layerElement = element => {
     return null;
 };
 class MouseEvent extends UIEvent {
-    constructor(type, init) {
-        super(type, init);
-        init = init || {};
-        eventInit(this, {
-            screenX: Number(init.screenX) || 0, screenY: Number(init.screenY) || 0,
-            clientX: Number(init.clientX) || 0, clientY: Number(init.clientY) || 0,
-            movementX: Number(init.movementX) || 0, movementY: Number(init.movementY) || 0,
-            button: init.button << 16 >> 16, buttons: init.buttons & 0xffff,
-            relatedTarget: init.relatedTarget || null, ...modifierInit(init),
-        });
+    constructor(type, init, state = null) {
+        if (state === null || state !== preparedState)
+            state = preparedState = mouseState(type, init || {});
+        super(type, init, state);
     }
     get button() {
         const value = eventSlot(this).button;
@@ -2102,7 +1028,7 @@ class MouseEvent extends UIEvent {
         ctrlKey = false, altKey = false, shiftKey = false, metaKey = false, button = 0, relatedTarget = null) {
         if (!arguments.length)
             throw new TypeError("An event type is required");
-        if (dispatchingEvents.has(this))
+        if (eventSlot(this).dispatching)
             return;
         initializeEvent(this, String(type), bubbles, cancelable);
         eventInit(this, {
@@ -2117,29 +1043,26 @@ eventFields(MouseEvent, ["screenX", "screenY", "clientX", "clientY", "ctrlKey", 
 const mousePagePosition = new WeakMap();
 const pointerFields = ["pointerId", "width", "height", "pressure", "tangentialPressure", "tiltX", "tiltY", "twist", "altitudeAngle", "azimuthAngle", "persistentDeviceId"];
 class PointerEvent extends MouseEvent {
-    constructor(type, init = {}) {
-        super(type, init);
+    constructor(type, init = {}, state = null) {
         init ||= {};
-        const defaults = {
-            pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0,
-            tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, persistentDeviceId: 0,
-        };
-        const values = {};
-        for (const name of pointerFields)
-            values[name] = init[name] === undefined ? defaults[name] : Number(init[name]);
-        values.pointerType = init.pointerType === undefined ? "" : `${init.pointerType}`;
-        values.isPrimary = !!init.isPrimary;
-        if (init.button === undefined)
-            values.button = 0;
-        eventInit(this, values);
-        pointerSequences.set(this, [Array.from(init.coalescedEvents || []), Array.from(init.predictedEvents || [])]);
+        if (state === null || state !== preparedState)
+            state = preparedState = pointerState(type, init);
+        super(type, init, state);
+        const coalesced = init.coalescedEvents, predicted = init.predictedEvents;
+        if (coalesced || predicted)
+            pointerSequences.set(this, [Array.from(coalesced || []), Array.from(predicted || [])]);
     }
-    getCoalescedEvents() { return pointerSequences.get(this)[0].slice(); }
-    getPredictedEvents() { return pointerSequences.get(this)[1].slice(); }
+    getCoalescedEvents() { return pointerSequence(this, 0); }
+    getPredictedEvents() { return pointerSequence(this, 1); }
 }
 eventFields(PointerEvent, [...pointerFields, "pointerType", "isPrimary"]);
 const pointerSequences = new WeakMap();
-const trustedPointerSamples = new WeakMap();
+const pointerSequence = (event, index) => {
+    const sequences = pointerSequences.get(event);
+    if (!sequences && eventSlot(event).pointerId === undefined)
+        throw illegalInvocation();
+    return sequences ? sequences[index].slice() : [];
+};
 const touchState = new WeakMap();
 const touchData = new WeakMap();
 const touchFields = ["identifier", "screenX", "screenY", "clientX", "clientY", "pageX", "pageY", "radiusX", "radiusY", "rotationAngle", "force"];
@@ -2178,7 +1101,6 @@ class TouchList {
     }
     [Symbol.iterator]() { return Array.prototype.values.call(this); }
 }
-const touchEventLists = new WeakMap();
 class TouchEvent extends UIEvent {
     constructor(type, init = {}) {
         super(type, init);
@@ -2189,12 +1111,12 @@ class TouchEvent extends UIEvent {
                 throw new TypeError("Touch lists require Touch objects.");
             return new TouchList(touchListKey, values);
         });
-        touchEventLists.set(this, { original: lists, visible: lists });
         eventInit(this, modifierInit(init));
+        eventSlot(this).touchLists = { original: lists, visible: lists };
     }
-    get touches() { return touchEventLists.get(this).visible[0]; }
-    get targetTouches() { return touchEventLists.get(this).visible[1]; }
-    get changedTouches() { return touchEventLists.get(this).visible[2]; }
+    get touches() { return eventSlot(this).touchLists.visible[0]; }
+    get targetTouches() { return eventSlot(this).touchLists.visible[1]; }
+    get changedTouches() { return eventSlot(this).touchLists.visible[2]; }
 }
 eventFields(TouchEvent, ["altKey", "ctrlKey", "metaKey", "shiftKey"]);
 Object.defineProperty(Touch.prototype, Symbol.toStringTag, { value: "Touch", configurable: true });
@@ -2210,7 +1132,7 @@ const requireTouchPointer = identifier => {
 class FocusEvent extends UIEvent {
     constructor(type, init) {
         super(type, init);
-        eventInit(this, { relatedTarget: (init && init.relatedTarget) || null });
+        this[eventKey].relatedTarget = (init && init.relatedTarget) || null;
     }
 }
 eventFields(FocusEvent, ["relatedTarget"]);
@@ -2218,11 +1140,19 @@ class KeyboardEvent extends UIEvent {
     constructor(type, init) {
         super(type, init);
         init = init || {};
-        eventInit(this, {
-            key: init.key === undefined ? "" : `${init.key}`, code: init.code === undefined ? "" : `${init.code}`,
-            location: init.location >>> 0, repeat: !!init.repeat, isComposing: !!init.isComposing,
-            keyCode: init.keyCode >>> 0, charCode: init.charCode >>> 0, ...modifierInit(init),
-        });
+        const fields = this[eventKey];
+        fields.key = init.key === undefined ? "" : `${init.key}`;
+        fields.code = init.code === undefined ? "" : `${init.code}`;
+        fields.location = init.location >>> 0;
+        fields.repeat = !!init.repeat;
+        fields.isComposing = !!init.isComposing;
+        fields.keyCode = init.keyCode >>> 0;
+        fields.charCode = init.charCode >>> 0;
+        fields.ctrlKey = !!init.ctrlKey;
+        fields.shiftKey = !!init.shiftKey;
+        fields.altKey = !!init.altKey;
+        fields.metaKey = !!init.metaKey;
+        fields.modifiers = extendedModifierInit(init);
     }
     getModifierState(key) {
         if (!arguments.length)
@@ -2232,7 +1162,7 @@ class KeyboardEvent extends UIEvent {
     initKeyboardEvent(type, bubbles = false, cancelable = false, view = null, key = "", location = 0, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false) {
         if (!arguments.length)
             throw new TypeError("An event type is required");
-        if (dispatchingEvents.has(this))
+        if (eventSlot(this).dispatching)
             return;
         initializeEvent(this, String(type), bubbles, cancelable);
         eventInit(this, { view, key: `${key}`, location: location >>> 0, ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, metaKey: !!metaKey });
@@ -2247,24 +1177,30 @@ for (const [name, value] of [["DOM_KEY_LOCATION_STANDARD", 0], ["DOM_KEY_LOCATIO
 class InputEvent extends UIEvent {
     constructor(type, init) {
         super(type, init);
-        eventInit(this, {
-            data: init && init.data != null ? `${init.data}` : null,
-            inputType: init && init.inputType !== undefined ? `${init.inputType}` : "",
-            isComposing: !!(init && init.isComposing),
-            dataTransfer: (init && init.dataTransfer) || null,
-        });
+        const fields = this[eventKey];
+        fields.data = init && init.data != null ? `${init.data}` : null;
+        fields.inputType = init && init.inputType !== undefined ? `${init.inputType}` : "";
+        fields.isComposing = !!(init && init.isComposing);
+        fields.dataTransfer = (init && init.dataTransfer) || null;
     }
     getTargetRanges() { eventSlot(this); return []; }
 }
 eventFields(InputEvent, ["data", "inputType", "isComposing", "dataTransfer"]);
-class ProgressEvent extends Event {
+class CompositionEvent extends UIEvent {
     constructor(type, init) {
         super(type, init);
-        init = init || {};
-        eventInit(this, { lengthComputable: !!init.lengthComputable, loaded: Number(init.loaded) || 0, total: Number(init.total) || 0 });
+        eventInit(this, { data: init?.data === undefined ? "" : `${init.data}` });
+    }
+    initCompositionEvent(type, bubbles = false, cancelable = false, view = null, data = "") {
+        if (!arguments.length)
+            throw new TypeError("An event type is required");
+        if (eventSlot(this).dispatching)
+            return;
+        initializeEvent(this, `${type}`, bubbles, cancelable);
+        eventInit(this, { view, data: `${data}` });
     }
 }
-eventFields(ProgressEvent, ["lengthComputable", "loaded", "total"]);
+eventFields(CompositionEvent, ["data"]);
 class PopStateEvent extends Event {
     constructor(type, init) {
         super(type, init);
@@ -2272,15 +1208,6 @@ class PopStateEvent extends Event {
     }
 }
 eventFields(PopStateEvent, ["state", "hasUAVisualTransition"]);
-class PromiseRejectionEvent extends Event {
-    constructor(type, init) {
-        super(type, init);
-        if (!init || !init.promise || typeof init.promise.then !== "function")
-            throw new TypeError("Expected a promise.");
-        eventInit(this, { promise: init.promise, reason: init.reason });
-    }
-}
-eventFields(PromiseRejectionEvent, ["promise", "reason"]);
 class MediaQueryListEvent extends Event {
     constructor(type, init) {
         super(type, init);
@@ -2318,39 +1245,21 @@ for (const [name, value] of [["DOM_DELTA_PIXEL", 0], ["DOM_DELTA_LINE", 1], ["DO
     Object.defineProperty(WheelEvent.prototype, name, descriptor);
 }
 const notifiedRejections = new WeakSet();
+mh.registerErrorReporter(error => {
+    runsInsidePageScript = false;
+    reportError(error);
+});
 mh.registerRejection((promise, reason, handled) => {
     if (handled && !notifiedRejections.delete(promise)) return;
     if (!handled) notifiedRejections.add(promise);
     const event = new PromiseRejectionEvent(handled ? "rejectionhandled" : "unhandledrejection", { promise, reason, cancelable: !handled });
     trustEvent(event);
-    if (dispatch(global, event) && !handled) reportError(reason);
+    if (dispatch(global, event) && !handled) mh.log(2, [reason]);
 });
-
-class ErrorEvent extends Event {
-    constructor(type, init) {
-        super(type, init);
-        init = init || {};
-        eventInit(this, {
-            message: init.message === undefined ? "" : `${init.message}`,
-            filename: init.filename === undefined ? "" : `${init.filename}`,
-            lineno: init.lineno >>> 0, colno: init.colno >>> 0,
-            error: init.error === undefined ? null : init.error,
-        });
-    }
-}
-eventFields(ErrorEvent, ["message", "filename", "lineno", "colno", "error"]);
-
-const parentTarget = (target, event, originRoot) => {
-    if (!(target instanceof Node))
-        return event.type === "error" || event.type === "abort" ? idbEvents.get(target) || null : null;
-    if (target instanceof ShadowRoot)
-        return event.composed || target !== originRoot ? target.host : null;
-    return mh.assignedSlot(target) || mh.parent(target) || (target === document ? global : null);
-};
 
 const withinShadow = (target, root) => {
     for (let current = target; current instanceof Node;) {
-        const tree = Node.prototype.getRootNode.call(current);
+        const tree = mh.composedRoot(current, false);
         if (tree === root)
             return true;
         current = tree instanceof ShadowRoot ? tree.host : null;
@@ -2360,12 +1269,31 @@ const withinShadow = (target, root) => {
 
 const retarget = (target, against) => {
     while (target instanceof Node) {
-        const root = Node.prototype.getRootNode.call(target);
+        const root = mh.composedRoot(target, false);
         if (!(root instanceof ShadowRoot) || withinShadow(against, root))
             break;
         target = root.host;
     }
     return target;
+};
+
+const pointArguments = coordinates => {
+    if (coordinates.length < 2)
+        throw new TypeError("Two coordinates are required.");
+    const point = [+coordinates[0], +coordinates[1]];
+    if (!point.every(Number.isFinite))
+        throw new TypeError("The coordinate is not finite.");
+    return point;
+};
+const elementAtPoint = (scope, coordinates) => {
+    const point = pointArguments(coordinates);
+    return scope.getRootNode({ composed: true }) === document ? retarget(mh.elementFromPoint(...point), scope) : null;
+};
+const elementsAtPoint = (scope, coordinates) => {
+    const point = pointArguments(coordinates);
+    if (scope.getRootNode({ composed: true }) !== document)
+        return [];
+    return Array.from(new Set(mh.elementsFromPoint(...point).map(element => retarget(element, scope))));
 };
 
 const adjustTouchLists = (lists, against) => {
@@ -2384,7 +1312,7 @@ const adjustTouchLists = (lists, against) => {
 
 const shadowHidden = (node, against) => {
     while (node instanceof Node) {
-        const root = Node.prototype.getRootNode.call(node);
+        const root = mh.composedRoot(node, false);
         if (!(root instanceof ShadowRoot) || withinShadow(against, root))
             return false;
         if (rootState(root).mode === "closed")
@@ -2394,289 +1322,316 @@ const shadowHidden = (node, against) => {
     return false;
 };
 
-const handlerFor = (target, type) => {
-    const map = handlers.get(target);
-    if (map && map.has(type))
-        return map.get(type);
-    if (target instanceof Element && target.ownerDocument === document && mh.allowsAuthorCode()) {
-        const code = mh.getAttribute(target, "on" + type);
-        if (code !== null) {
-            let cache = inlineHandlers.get(target);
-            if (!cache) {
-                cache = new Map();
-                inlineHandlers.set(target, cache);
-            }
-            const cached = cache.get(type);
-            if (cached && cached.code === code)
-                return cached.fn;
-            let fn = null;
-            try {
-                fn = new Function("event", code);
-            } catch (error) {
-                reportError(error);
-            }
-            cache.set(type, { code, fn });
-            return fn;
-        }
+const attributeHandler = (element, type) => {
+    const code = mh.getAttribute(element, "on" + type);
+    if (code === null || element.ownerDocument !== document || !mh.allowsAuthorCode())
+        return null;
+    let cache = inlineHandlers.get(element);
+    if (!cache) {
+        cache = new Map();
+        inlineHandlers.set(element, cache);
     }
-    return null;
+    const cached = cache.get(type);
+    if (cached && cached.code === code)
+        return cached.fn;
+    let fn = null;
+    try {
+        const parameters = type === "error" && forwardsHandlerToWindow(element, type) ? "event, source, lineno, colno, error" : "event";
+        new Function(parameters, code);
+        const form = mh.isHtml(element) ? formOwner(element) : null;
+        const scope = form ? "with(this.document)with(this.form)with(this.element)" : "with(this.document)with(this.element)";
+        fn = new Function(`${scope}return function on${type}(${parameters}) {\n${code}\n}`).call({ document, form, element });
+    } catch (error) {
+        reportError(error);
+    }
+    cache.set(type, { code, fn });
+    return fn;
+};
+const handlerFor = (target, type) => {
+    const handler = handlers.get(target)?.get(type);
+    if (handler !== undefined)
+        return handler;
+    if (target instanceof Element)
+        return forwardsHandlerToWindow(target, type) ? null : attributeHandler(target, type);
+    const element = target === global ? windowHandlerElements.get(type) : undefined;
+    return element ? attributeHandler(element, type) : null;
+};
+const handlerRealm = target => target === global || target instanceof EventTarget ? undefined : foreignReceiver(target);
+const exposedHandler = (target, type) => {
+    const realm = handlerRealm(target);
+    if (realm)
+        return realm.readHandler(target, type);
+    if (forwardsHandlerToWindow(target, type)) {
+        if (target.ownerDocument !== document)
+            return null;
+        target = global;
+    }
+    if (target === global)
+        adoptBodyHandler(type);
+    return handlerFor(target, type);
+};
+const assignHandler = (target, type, value) => {
+    const realm = handlerRealm(target);
+    if (realm)
+        realm.assignHandler(target, type, value);
+    else if (!forwardsHandlerToWindow(target, type))
+        setHandler(target, type, value);
+    else if (target.ownerDocument === document)
+        setHandler(global, type, value);
 };
 
 let currentEvent;
-const invoke = (target, event, phase, capture) => {
+let runsInsidePageScript = false;
+const settleMicrotasks = () => {
+    if (!runsInsidePageScript)
+        runsInsidePageScript = mh.runMicrotasks();
+};
+const invokeHandler = (target, receiver, event, state, handler) => {
+    const type = state.type;
+    if (passiveByDefault(target, type))
+        state.passive = true;
+    try {
+        if (type === "error" && target === global && event instanceof ErrorEvent) {
+            if (handler.call(receiver, event.message, event.filename, event.lineno, event.colno, event.error) === true)
+                event.preventDefault();
+            return;
+        }
+        const result = handler.call(receiver, event);
+        if (type === "beforeunload" && target === global) {
+            if (event instanceof BeforeUnloadEvent && result !== null && result !== undefined) {
+                event.preventDefault();
+                if (event.returnValue === "")
+                    event.returnValue = result;
+            }
+        } else if (result === false)
+            event.preventDefault();
+    } catch (error) {
+        idbListenerFailed(event);
+        reportError(error);
+    } finally {
+        state.passive = false;
+        if (state.trusted)
+            settleMicrotasks();
+    }
+};
+const invokeListener = (receiver, event, state, entry) => {
+    if (entry.passive)
+        state.passive = true;
+    try {
+        const callback = entry.callback;
+        if (typeof callback === "function")
+            callback.call(receiver, event);
+        else {
+            const handleEvent = callback.handleEvent;
+            if (typeof handleEvent !== "function")
+                throw new TypeError("The event listener has no callable handleEvent member.");
+            Reflect.apply(handleEvent, callback, [event]);
+        }
+    } catch (error) {
+        idbListenerFailed(event);
+        reportError(error);
+    } finally {
+        state.passive = false;
+        if (state.trusted)
+            settleMicrotasks();
+    }
+};
+const windowActivity = { left: false, othersLeft: false };
+const mayCall = (target, callback) => !windowActivity.left && (!windowActivity.othersLeft || mh.listenerActive(target, callback));
+const invoke = (target, event, state, list, phase, capture) => {
     const receiver = target === global ? homeWindow : target;
-    const state = eventSlot(event);
+    const type = state.type;
     state.currentTarget = receiver;
     state.eventPhase = phase;
-    const map = listeners.get(target);
-    const list = map && map.get(event.type);
+    let found = false;
     if (list) {
-        for (const entry of list.slice()) {
+        for (let index = 0, count = list.length; index < count; ++index) {
+            const entry = list[index];
             if (entry.removed || entry.capture !== capture)
                 continue;
-            if (entry.once)
-                target.removeEventListener(event.type, entry.callback, entry.capture);
-            if (entry.passive)
-                passiveEvents.add(event);
-            try {
-                if (typeof entry.callback === "function")
-                    entry.callback.call(receiver, event);
-                else if (entry.callback && typeof entry.callback.handleEvent === "function")
-                    entry.callback.handleEvent(event);
-            } catch (error) {
-                idbListenerFailed(event);
-                reportError(error);
-            } finally {
-                passiveEvents.delete(event);
+            found = true;
+            if (windowActivity.left)
+                return true;
+            if (entry.handler) {
+                const handler = handlerFor(target, type);
+                if (typeof handler === "function" && mayCall(target, handler))
+                    invokeHandler(target, receiver, event, state, handler);
+            } else {
+                if (entry.once)
+                    removeListener.call(target, type, entry.callback, entry.capture);
+                if (mayCall(target, entry.callback))
+                    invokeListener(receiver, event, state, entry);
             }
             if (state.immediate)
-                return;
+                return true;
         }
     }
-    if (!capture) {
-        const handler = handlerFor(target, event.type);
-        if (typeof handler === "function") {
-            if (passiveByDefault(target, event.type))
-                passiveEvents.add(event);
-            try {
-                const result = handler.call(receiver, event);
-                if (event instanceof BeforeUnloadEvent && result !== null && result !== undefined && !event.returnValue)
-                    event.returnValue = `${result}`;
-                else if (result === false)
-                    event.preventDefault();
-            } catch (error) {
-                idbListenerFailed(event);
-                reportError(error);
-            } finally {
-                passiveEvents.delete(event);
-            }
+    if (capture || list)
+        return found;
+    const handler = handlerFor(target, type);
+    if (typeof handler === "function") {
+        found = true;
+        if (mayCall(target, handler))
+            invokeHandler(target, receiver, event, state, handler);
+    }
+    return found;
+};
+
+const foreignEventPath = (target, type) => {
+    const path = [target];
+    if (type === "error" || type === "abort") {
+        for (let parent = idbEvents.get(target); parent; parent = idbEvents.get(parent))
+            path.push(parent);
+    }
+    return path;
+};
+const eventPath = (target, state) => mh.eventPath(target, state.composed, state.type !== "load") ?? foreignEventPath(target, state.type);
+const relatedPath = (path, target, related) => {
+    const end = path.findIndex((node, index) => index && retarget(related, node) === retarget(target, node));
+    return end < 0 ? path : path.slice(0, end);
+};
+
+const insideShadow = node => node instanceof Node && mh.composedRoot(node, false) instanceof ShadowRoot;
+const touchInsideShadow = touch => insideShadow(touchState.get(touch));
+const prepareExtras = (extras, state, current) => {
+    const { samples, related, source, lists } = extras;
+    if (samples) for (const sample of samples) eventSlot(sample).target = state.target;
+    if (related) state.relatedTarget = retarget(related, current);
+    if (source) state.source = retarget(source, current);
+    if (lists) {
+        const listTarget = current instanceof Node ? mh.composedRoot(current, false) : document;
+        if (lists.root !== listTarget) {
+            adjustTouchLists(lists, listTarget);
+            lists.root = listTarget;
         }
     }
 };
-
-const dispatch = (target, event) => {
-    const state = eventSlot(event);
-    const outerEvent = currentEvent;
-    const path = [target];
-    const lists = event.isTrusted ? touchEventLists.get(event) : null;
-    const shadowTouches = lists && lists.original.some(list => Array.prototype.some.call(list, touch => {
-        const item = touchState.get(touch);
-        return item instanceof Node && Node.prototype.getRootNode.call(item) instanceof ShadowRoot;
-    }));
-    const samples = trustedPointerSamples.get(event);
-    const related = event instanceof PointerEvent ? event.relatedTarget : null;
-    if (related && retarget(related, target) === target)
-        return !event.defaultPrevented;
-    const root = target instanceof Node ? Node.prototype.getRootNode.call(target) : null;
-    const boundaryType = state.type;
-    const boundary = !state.bubbles && state.trusted && (boundaryType === "mouseenter" || boundaryType === "mouseleave"
-        || boundaryType === "pointerenter" || boundaryType === "pointerleave");
-    for (let node = boundary ? null : parentTarget(target, event, root); node; node = parentTarget(node, event, root)) {
-        if (related && retarget(related, node) === retarget(target, node)) break;
-        path.push(node);
+const visit = (current, adjusted, atTarget, capture, event, state, shadows, outerEvent, extras) => {
+    if (windowActivity.left)
+        return;
+    const type = state.type;
+    if (current === global)
+        adoptBodyHandler(type);
+    const list = listeners.get(current)?.get(type);
+    const legacyType = extras === null ? undefined : extras.legacyType;
+    if (!list && (capture || !handlerFor(current, type)) && legacyType === undefined)
+        return;
+    if (!capture && !atTarget && !state.bubbles)
+        return;
+    state.target = visibleTarget(adjusted);
+    if (extras !== null)
+        prepareExtras(extras, state, current);
+    const phase = atTarget ? 2 : capture ? 1 : 3;
+    currentEvent = shadows && insideShadow(current) ? outerEvent : event;
+    if (!invoke(current, event, state, list, phase, capture) && legacyType !== undefined) {
+        state.type = legacyType;
+        invoke(current, event, state, listeners.get(current)?.get(legacyType), phase, capture);
+        state.type = type;
     }
-    const includesShadow = path.some((node) => node instanceof ShadowRoot);
-    const targets = includesShadow ? path.map((node) => retarget(target, node)) : null;
-    const invokeAt = (index, capture) => {
-        const adjusted = targets ? targets[index] : target;
-        const atTarget = index === 0 || (targets && adjusted !== targets[index - 1]);
-        if (capture || atTarget || event.bubbles) {
-            state.target = adjusted === global ? homeWindow : adjusted;
-            if (samples) for (const sample of samples) eventSlot(sample).target = state.target;
-            if (related) state.relatedTarget = retarget(related, path[index]);
-            if (shadowTouches) {
-                const listTarget = path[index] instanceof Node ? Node.prototype.getRootNode.call(path[index]) : document;
-                if (lists.root !== listTarget) {
-                    adjustTouchLists(lists, listTarget);
-                    lists.root = listTarget;
-                }
-            }
-            invoke(path[index], event, atTarget ? Event.AT_TARGET : capture ? Event.CAPTURING_PHASE : Event.BUBBLING_PHASE, capture);
-        }
-    };
-    dispatchingEvents.add(event);
-    currentEvent = event;
+};
+
+const dispatch = (target, event, knownRoute = undefined) => {
+    const state = eventSlot(event);
+    const type = state.type;
+    const outerEvent = currentEvent;
+    const outerPageScript = runsInsidePageScript;
+    const lists = state.trusted ? state.touchLists : undefined;
+    const shadowTouches = lists && lists.original.some(list => Array.prototype.some.call(list, touchInsideShadow));
+    const pointer = state.pointerId !== undefined;
+    const samples = pointer ? state.samples : undefined;
+    const possibleRelated = state.relatedTarget ?? null;
+    const related = possibleRelated !== null && (pointer || mh.hasShadowRoots()) ? possibleRelated : null;
+    const source = state.toggleSource;
+    if (related && related !== target && retarget(related, target) === target)
+        return !state.defaultPrevented;
+    const legacyType = legacyEventsObserved && state.trusted ? legacyEventTypes.get(type) : undefined;
+    const boundary = !state.bubbles && state.trusted && (type === "mouseenter" || type === "mouseleave"
+        || type === "pointerenter" || type === "pointerleave");
+    const route = boundary || related ? undefined
+        : knownRoute !== undefined ? knownRoute
+        : mh.eventRoute(target, type, routeOptions(type, state.composed, state.bubbles));
+    if (route === null || route?.length === 1) {
+        state.target = route === null ? target : route[0];
+        if (source) state.source = retarget(source, document);
+        state.stopped = false;
+        state.immediate = false;
+        return !state.defaultPrevented;
+    }
+    const routed = route && route[2] >= 0;
+    const routeChanges = listenerChanges;
+    const typeBit = eventTypeBit(type);
+    const shadows = route ? route[1] !== null : mh.hasShadowRoots();
+    let path = route ? route[0] : boundary ? [target] : eventPath(target, state);
+    if (related)
+        path = relatedPath(path, target, related);
+    const targets = route ? route[1] : shadows ? mh.eventTargets(target, path) : null;
+    const extras = samples || related || source || shadowTouches || legacyType !== undefined
+        ? { samples, related, source, lists: shadowTouches ? lists : null, legacyType } : null;
+    state.dispatching = true;
     try {
-        state.target = target === global ? homeWindow : target;
-        eventPaths.set(event, path);
-        for (let index = path.length - 1; index >= 0 && !state.stopped; --index)
-            invokeAt(index, true);
-        for (let index = 0; index < path.length && !state.stopped; ++index)
-            invokeAt(index, false);
+        state.target = visibleTarget(target);
+        state.path = path;
+        let captures = routed ? route[2] : 0;
+        for (let index = routed ? 31 - Math.clz32(captures) : mh.nextListener(path, path.length, -1, type, typeBit); index >= 0 && !state.stopped;) {
+            visit(path[index], targets ? targets[index] : target, index === 0 || (targets !== null && targets[index] !== targets[index - 1]), true, event, state, shadows, outerEvent, extras);
+            if (routed && routeChanges === listenerChanges) {
+                captures ^= 1 << index;
+                index = 31 - Math.clz32(captures);
+            } else
+                index = mh.nextListener(path, index, -1, type, typeBit);
+        }
+        let bubblings = routed ? route[3] : 0;
+        for (let index = routed && routeChanges === listenerChanges ? 31 - Math.clz32(bubblings & -bubblings) : mh.nextListener(path, -1, 1, type, typeBit); index >= 0 && !state.stopped;) {
+            visit(path[index], targets ? targets[index] : target, index === 0 || (targets !== null && targets[index] !== targets[index - 1]), false, event, state, shadows, outerEvent, extras);
+            if (routed && routeChanges === listenerChanges) {
+                bubblings &= ~((2 << index) - 1);
+                index = 31 - Math.clz32(bubblings & -bubblings);
+            } else
+                index = mh.nextListener(path, index, 1, type, typeBit);
+        }
         return !state.defaultPrevented;
     } finally {
         currentEvent = outerEvent;
-        dispatchingEvents.delete(event);
+        runsInsidePageScript = outerPageScript;
+        state.dispatching = false;
         state.currentTarget = null;
         const outerTarget = path[path.length - 1];
         if (related) state.relatedTarget = retarget(related, outerTarget);
+        if (source) state.source = retarget(source, document);
         if (shadowTouches) {
             adjustTouchLists(lists, outerTarget);
             lists.root = null;
         }
         if (targets) {
             const last = targets[targets.length - 1];
-            state.target = !(last instanceof Node) ? (last === global ? homeWindow : last) :
-                Node.prototype.getRootNode.call(last) instanceof ShadowRoot ? null : last;
+            if (insideShadow(last) || insideShadow(related && state.relatedTarget)) {
+                state.target = null;
+                if (related) state.relatedTarget = null;
+            } else
+                state.target = visibleTarget(last);
         }
         if (samples) for (const sample of samples) eventSlot(sample).target = state.target;
-        state.eventPhase = Event.NONE;
-        eventPaths.delete(event);
+        state.eventPhase = 0;
+        state.path = null;
         state.stopped = false;
         state.immediate = false;
     }
 };
 
-const eventHandlerNames = ["cancel", "close", "beforeinput", "focusin", "focusout", "compositionstart", "compositionupdate", "compositionend", "copy", "cut", "paste", "abort", "blur", "change", "click", "contextmenu", "dblclick", "error", "focus", "input", "invalid", "keydown", "keypress", "keyup", "load", "mousedown", "mousemove", "mouseout", "mouseover", "mouseup", "reset", "resize", "scroll", "scrollend", "select", "selectstart", "selectionchange", "submit", "touchstart", "touchmove", "touchend", "touchcancel", "transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationiteration", "animationend", "animationcancel", "pointerdown", "pointerup", "pointermove", "pointerrawupdate", "pointercancel", "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture", "wheel", "unload", "beforeunload", "hashchange", "popstate", "readystatechange", "slotchange", "storage", "message", "messageerror", "pageshow", "pagehide", "visibilitychange", "webkitvisibilitychange", "loadend", "progress", "timeout", "loadstart", "formdata", "unhandledrejection", "rejectionhandled"];
+const eventHandlerNames = ["beforetoggle", "cancel", "close", "beforeinput", "focusin", "focusout", "compositionstart", "compositionupdate", "compositionend", "copy", "cut", "paste", "abort", "blur", "change", "click", "contextmenu", "dblclick", "error", "focus", "input", "invalid", "keydown", "keypress", "keyup", "load", "mousedown", "mousemove", "mouseout", "mouseover", "mouseup", "reset", "resize", "scroll", "scrollend", "select", "selectstart", "selectionchange", "submit", "touchstart", "touchmove", "touchend", "touchcancel", "transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationiteration", "animationend", "animationcancel", "pointerdown", "pointerup", "pointermove", "pointerrawupdate", "pointercancel", "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture", "wheel", "unload", "beforeunload", "hashchange", "popstate", "readystatechange", "slotchange", "storage", "message", "messageerror", "pageshow", "pagehide", "visibilitychange", "webkitvisibilitychange", "loadend", "progress", "timeout", "loadstart", "formdata", "unhandledrejection", "rejectionhandled", "toggle", "mouseenter", "mouseleave",
+    "canplay", "canplaythrough", "cuechange", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata", "pause", "play", "playing", "ratechange", "seeked",
+    "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting", ...legacyEventTypes.values()];
 const installHandlers = (target, names = eventHandlerNames) => {
     for (const name of names) {
-        getter(target, "on" + name, function () {
-            const map = handlers.get(this);
-            return map && map.has(name) ? map.get(name) : null;
-        }, function (value) {
-            let map = handlers.get(this);
-            if (!map) {
-                map = new Map();
-                handlers.set(this, map);
-            }
-            if (typeof value === "function")
-                map.set(name, value);
-            else
-                map.delete(name);
-            refreshTouchBlocking(this, name);
-        });
+        getter(target, "on" + name.toLowerCase(), function () { return exposedHandler(this, name); }, function (value) { assignHandler(this, name, value); });
     }
 };
 
 installHandlers(Performance.prototype, ["resourcetimingbufferfull"]);
 
-const portKey = Symbol();
-const portState = new WeakMap();
-const portRealm = {};
-const schedulePort = (port, state) => {
-    if (portState.get(port) !== state || !state.active || state.scheduled || !state.queue.length || !mh.portDocumentActive())
-        return;
-    state.scheduled = true;
-    setTimeout(() => {
-        if (portState.get(port) !== state)
-            return;
-        state.scheduled = false;
-        if (!state.active || !state.queue.length)
-            return;
-        const packet = state.queue.shift();
-        let event;
-        try {
-            const graph = packet.realm === portRealm ? packet.graph : mh.clonePortData(packet.graph);
-            const message = unpackPortMessage(graph, packet.endpoints);
-            event = new MessageEvent("message", message);
-        } catch {
-            event = new MessageEvent("messageerror");
-        }
-        trustEvent(event);
-        dispatch(port, event);
-        schedulePort(port, state);
-    }, 0);
-};
-const attachPort = (port, state) => {
-    portState.set(port, state);
-    state.wake = () => schedulePort(port, state);
-    state.acceptsMessages = mh.portDocumentActive;
-};
-const detachPort = (port, state) => {
-    portState.set(port, { detached: true });
-    state.active = false;
-    state.scheduled = false;
-    state.wake = null;
-    state.acceptsMessages = null;
-};
-class MessagePort extends EventTarget {
-    constructor(key) {
-        super();
-        if (key !== portKey)
-            throw new TypeError("Illegal constructor");
-        attachPort(this, { peer: null, active: false, closed: false, scheduled: false, queue: [], wake: null });
-    }
-    postMessage(message, options) {
-        const source = portState.get(this);
-        if (!source || !arguments.length)
-            throw new TypeError("Invalid MessagePort or missing message.");
-        const transfer = Array.isArray(options) ? Array.from(options) : options && options.transfer !== undefined ? Array.from(options.transfer) : [];
-        if (transfer.includes(this))
-            throw domException("A port cannot transfer itself in a message.", "DataCloneError");
-        const packet = preparePortMessage(message, transfer, DOMException);
-        const target = source.peer;
-        const lost = packet.endpoints.includes(target);
-        packet.commit();
-        if (!target || target.closed || lost || (target.acceptsMessages && !target.acceptsMessages()))
-            return;
-        target.queue.push({ graph: packet.graph, endpoints: packet.endpoints, realm: portRealm });
-        if (target.wake)
-            target.wake();
-    }
-    start() {
-        const state = portState.get(this);
-        if (!state)
-            throw new TypeError("The object is not a MessagePort.");
-        if (state.closed || state.detached)
-            return;
-        state.active = true;
-        schedulePort(this, state);
-    }
-    close() {
-        const state = portState.get(this);
-        if (!state)
-            throw new TypeError("The object is not a MessagePort.");
-        if (state.detached)
-            return;
-        if (state.peer)
-            state.peer.peer = null;
-        state.closed = true;
-        state.active = false;
-        state.peer = null;
-        state.queue.length = 0;
-    }
-}
-installHandlers(MessagePort.prototype);
-const portMessageHandler = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
-Object.defineProperty(MessagePort.prototype, "onmessage", {
-    configurable: true,
-    enumerable: true,
-    get: portMessageHandler.get,
-    set(value) { portMessageHandler.set.call(this, value); if (typeof value === "function") this.start(); },
-});
-class MessageChannel {
-    constructor() {
-        const first = new MessagePort(portKey), second = new MessagePort(portKey);
-        const left = portState.get(first), right = portState.get(second);
-        left.peer = right;
-        right.peer = left;
-        Object.defineProperties(this, { port1: { value: first, enumerable: true }, port2: { value: second, enumerable: true } });
-    }
-}
-Object.defineProperty(MessagePort.prototype, Symbol.toStringTag, { configurable: true, value: "MessagePort" });
-Object.defineProperty(MessageChannel.prototype, Symbol.toStringTag, { configurable: true, value: "MessageChannel" });
-
-const nodeList = (array) => {
+)js"
+#include "script/port_prelude.inc"
+R"js(const nodeList = (array) => {
     method(array, "item", (index) => array[index] || null);
     return array;
 };
@@ -2694,17 +1649,128 @@ const elementChildren = (node) => {
     }
     return result;
 };
-const toNode = (value, owner = document) => value instanceof Node ? value : owner.createTextNode(String(value));
+let customNodesLeft = false;
+const isOwnNode = value => value instanceof Node && (!customNodesLeft || !mh.foreignRealm(value));
+const isNode = value => value instanceof Node || mh.foreignRealm(value) !== undefined;
+const elementBrand = value => {
+    if (mh.nodeType(value) !== 1)
+        throw illegalInvocation();
+    return value;
+};
+const tagBrand = (value, tag) => {
+    if (controlTag(value) !== tag)
+        throw illegalInvocation();
+    return value;
+};
+const isElementNode = value => value instanceof Element || isNode(value) && mh.nodeType(value) === 1;
+const nodePrototype = node => prototypeFor(mh.nodeType(node), mh.localName(node) ?? "",
+    mh.nodeType(node) !== 1 || mh.isHtml(node) ? 0 : mh.elementNamespace(node) === "http://www.w3.org/2000/svg" ? 1 : 2);
+const transferredStates = () => [nodeState, customValidation, cryptographicNonces, outputDefaults];
+const receiveNode = (node, destination) => {
+    const realm = mh.foreignRealm(node);
+    if (!realm)
+        return node;
+    if (mh.nodeType(node) === 9 || mh.shadowHost(node))
+        throw domException("The node cannot be moved to another document.", "HierarchyRequestError");
+    const former = realm.release(node);
+    const kept = [], stores = transferredStates();
+    for (const moved of mh.transferNode(destination, node))
+        kept.push([moved, realm.surrender(moved)]);
+    for (const [moved, { ordinary, types, callbacks, states }] of kept) {
+        if (ordinary)
+            Object.setPrototypeOf(moved, nodePrototype(moved));
+        states.forEach((value, index) => value !== undefined && stores[index].set(moved, value));
+        if (states[0]?.customDefinition)
+            noteCustomDefinition(states[0].customDefinition);
+        if (callbacks)
+            handlers.set(moved, callbacks);
+        if (!types)
+            continue;
+        listeners.set(moved, types);
+        for (const [type, list] of types) {
+            for (const entry of list)
+                noteListener(moved, type, entry.capture);
+            refreshTouchBlocking(moved, type);
+        }
+    }
+    withReactions(() => adopted(node, former, destination));
+    return node;
+};
+const ownNode = (value, owner, message = "parameter 1 is not of type 'Node'") => {
+    if (isOwnNode(value))
+        return value;
+    if (!isNode(value))
+        throw new TypeError(message);
+    return receiveNode(value, nodeDocument(owner));
+};
+mh.registerRealm(global[mh.realmKey] = {
+    readHandler: (target, type) => exposedHandler(target, type),
+    assignHandler: (target, type, value) => assignHandler(target, type, value),
+    operateListeners: (target, operation, values) => Reflect.apply(listenerOperations[operation], target, values),
+    release(node) {
+        const former = nodeDocument(node);
+        if (mh.nodeType(node) === 2 && node.ownerElement)
+            node.ownerElement.removeAttributeNode(node);
+        else
+            removeNode(node);
+        return former;
+    },
+    surrender(node) {
+        const held = nodeState.get(node);
+        if (held)
+            held.descendantLists = undefined;
+        const stores = transferredStates();
+        const result = { ordinary: Object.getPrototypeOf(node) === nodePrototype(node), types: listeners.get(node), callbacks: handlers.get(node),
+            states: stores.map(states => states.get(node)) };
+        for (const states of [listeners, handlers, inlineHandlers, ...stores])
+            states.delete(node);
+        touchBlockers.delete(node);
+        customNodesLeft ||= !result.ordinary;
+        return result;
+    },
+    attributeChanged(element, name, oldValue, value, namespace) { customAttributeChanged(element, name, oldValue, value, namespace); },
+    observe(observer, state, target, options) { observeNode(observer, state, target, options); },
+    forget(observer) { forgetObserver(observer); },
+    computedStyle(element, pseudo) { return getComputedStyle(element, pseudo); },
+    canvasSource(image) { return canvasSource(image); },
+    resizeGeometry(element) { return mh.resizeGeometry(element); },
+    watchResize(wake) { foreignResizeWakes.add(wake); },
+}, windowActivity);
+const toNode = (value, owner = document) => isOwnNode(value) ? value
+    : typeof value === "object" && value !== null && isNode(value) ? receiveNode(value, owner) : owner.createTextNode(String(value));
 const toFragment = (nodes, owner = document) => {
+    for (const node of nodes) {
+        if (typeof node === "object" && node !== null && !isOwnNode(node) && isNode(node))
+            receiveNode(node, owner);
+    }
     if (nodes.length === 1)
         return toNode(nodes[0], owner);
+    const fragment = mh.nodesFragment(owner, nodes);
+    if (fragment)
+        return fragment;
+    return convertedFragment(nodes, owner);
+};
+const convertedFragment = (nodes, owner) => {
     const fragment = owner.createDocumentFragment();
     for (const value of nodes)
-        mh.insert(fragment, toNode(value, owner), null);
+        insertNode(fragment, toNode(value, owner));
     return fragment;
 };
 
 const observers = [];
+const mutationFlags = { observers: 1, ranges: 2, dialogs: 4, styles: 8, customElements: 16, builtInElements: 32, iterators: 64, details: 128, formReferrers: 256, childLists: 512, subtrees: 1024, insertions: 2048, styleAttribute: 4096, reactions: 8192, formAssociated: 16384 };
+const noteObservers = () => {
+    let childLists = false, subtrees = false;
+    for (const observer of observers) {
+        for (const { options } of mutationObserverState.get(observer).registrations) {
+            childLists ||= options.childList;
+            subtrees ||= options.childList && options.subtree;
+        }
+    }
+    mh.mutationFlag(mutationFlags.observers, observers.length > 0);
+    mh.mutationFlag(mutationFlags.childLists, childLists);
+    mh.mutationFlag(mutationFlags.subtrees, subtrees);
+};
 const pendingSlotChanges = new Set();
 let observerQueued = false;
 const queueMutationObservers = () => {
@@ -2716,10 +1782,13 @@ const queueMutationObservers = () => {
         const slots = Array.from(pendingSlotChanges);
         pendingSlotChanges.clear();
         for (const observer of observers.slice()) {
-            const records = observer.takeRecords();
+            const state = mutationObserverState.get(observer);
+            const { records } = state;
+            state.records = [];
+            state.transients.clear();
             if (records.length) {
                 try {
-                    observer._callback.call(observer, records, observer);
+                    state.callback.call(observer, records, observer);
                 } catch (error) {
                     reportError(error);
                 }
@@ -2732,78 +1801,214 @@ const queueMutationObservers = () => {
         }
     });
 };
-const recordMutation = (record) => {
-    if (!observers.length)
-        return;
+const mutationObserverState = new WeakMap();
+let mutationObserverCount = 0;
+const mutationRecordKey = Symbol();
+class MutationRecord {
+    #fields;
+    #added = null;
+    #removed = null;
+    #oldValue;
+    constructor(key, fields, oldValue) {
+        if (key !== mutationRecordKey)
+            throw new TypeError("Illegal constructor");
+        this.#fields = fields;
+        this.#oldValue = oldValue;
+    }
+    get type() { return this.#fields.type; }
+    get target() { return this.#fields.target; }
+    get addedNodes() {
+        const nodes = this.#fields.addedNodes ?? [];
+        return this.#added ??= nodeCollection(() => nodes);
+    }
+    get removedNodes() {
+        const nodes = this.#fields.removedNodes ?? [];
+        return this.#removed ??= nodeCollection(() => nodes);
+    }
+    get previousSibling() { return this.#fields.previousSibling ?? null; }
+    get nextSibling() { return this.#fields.nextSibling ?? null; }
+    get attributeName() { return this.#fields.attributeName ?? null; }
+    get attributeNamespace() { return this.#fields.attributeNamespace ?? null; }
+    get oldValue() { return this.#oldValue; }
+}
+Object.defineProperty(MutationRecord.prototype, Symbol.toStringTag, { configurable: true, value: "MutationRecord" });
+const reachesMutation = ({ target, options }, changed) => target === changed || (options.subtree && mh.contains(target, changed));
+const wantsMutation = (options, fields) => {
+    if (fields.type === "childList")
+        return options.childList;
+    if (fields.type === "characterData")
+        return options.characterData;
+    return options.attributes && (options.attributeFilter === undefined
+        || fields.attributeNamespace === null && options.attributeFilter.includes(fields.attributeName));
+};
+const wantsOldValue = (options, fields) => fields.type === "attributes" ? options.attributeOldValue : options.characterDataOldValue;
+const transientRegistrations = (transients, node) => {
+    const found = [];
+    for (; node; node = mh.parent(node)) {
+        const registrations = transients.get(node);
+        if (registrations !== undefined)
+            found.push(...registrations);
+    }
+    return found;
+};
+const addTransients = (transients, nodes, { options, source }) => {
+    for (const target of nodes) {
+        const registrations = transients.get(target);
+        if (registrations === undefined)
+            transients.set(target, [{ target, options, source }]);
+        else if (!registrations.some(registration => registration.source === source))
+            registrations.push({ target, options, source });
+    }
+};
+const recordMutation = fields => {
+    const { target, removedNodes } = fields;
+    let queued = false;
     for (const observer of observers) {
-        for (const registration of observer._targets) {
-            const options = registration.options;
-            const target = registration.target;
-            const inScope = record.target === target || (options.subtree && target.contains(record.target));
-            if (!inScope)
+        const state = mutationObserverState.get(observer);
+        const registrations = state.transients.size ? state.registrations.concat(transientRegistrations(state.transients, target)) : state.registrations;
+        let interested = false, oldValue = null;
+        for (const registration of registrations) {
+            if (!reachesMutation(registration, target))
                 continue;
-            if (record.type === "childList" && !options.childList)
-                continue;
-            if (record.type === "attributes" && !(options.attributes || options.attributeFilter || options.attributeOldValue))
-                continue;
-            if (record.type === "attributes" && options.attributeFilter && (record.attributeNamespace !== null || options.attributeFilter.indexOf(record.attributeName) < 0))
-                continue;
-            if (record.type === "characterData" && !(options.characterData || options.characterDataOldValue))
-                continue;
-            observer._records.push(record);
-            break;
+            const { options } = registration;
+            if (wantsMutation(options, fields)) {
+                interested = true;
+                if (wantsOldValue(options, fields))
+                    oldValue = fields.oldValue ?? null;
+            }
+            if (options.subtree && removedNodes?.length) {
+                addTransients(state.transients, removedNodes, registration);
+                queued = true;
+            }
+        }
+        if (interested) {
+            state.records.push(new MutationRecord(mutationRecordKey, fields, oldValue));
+            queued = true;
         }
     }
-    queueMutationObservers();
+    if (queued)
+        queueMutationObservers();
 };
-const mutationRecord = (type, target, extra) => {
-    const { addedNodes = [], removedNodes = [], ...fields } = extra || {};
-    return Object.assign({
-        type, target, addedNodes: nodeCollection(() => addedNodes), removedNodes: nodeCollection(() => removedNodes),
-        previousSibling: null, nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null
-    }, fields);
+const mutationRecord = (type, target, fields) => {
+    fields.type = type;
+    fields.target = target;
+    return fields;
 };
+mh.registerParserMoves(moves => {
+    for (let index = 0; index < moves.length; index += 5) {
+        const [target, node, previousSibling, nextSibling, inserted] = moves.slice(index, index + 5);
+        recordMutation({ type: "childList", target, [inserted ? "addedNodes" : "removedNodes"]: [node], previousSibling, nextSibling });
+    }
+});
 
+const mutationObserverBrand = observer => {
+    const state = mutationObserverState.get(observer);
+    if (!state)
+        throw illegalInvocation();
+    return state;
+};
+const mutationObserverOptions = init => {
+    if (init !== undefined && init !== null && typeof init !== "object" && typeof init !== "function")
+        throw new TypeError("The observer options must be an object.");
+    const flag = name => {
+        const value = init?.[name];
+        return value === undefined ? undefined : !!value;
+    };
+    const attributeFilter = init?.attributeFilter === undefined ? undefined : Array.from(init.attributeFilter, value => `${value}`);
+    const options = { attributeFilter, attributeOldValue: flag("attributeOldValue"), attributes: flag("attributes"),
+        characterData: flag("characterData"), characterDataOldValue: flag("characterDataOldValue"),
+        childList: flag("childList"), subtree: flag("subtree") };
+    if (options.attributes === undefined && (options.attributeOldValue !== undefined || attributeFilter !== undefined))
+        options.attributes = true;
+    if (options.characterData === undefined && options.characterDataOldValue !== undefined)
+        options.characterData = true;
+    if (!options.childList && !options.attributes && !options.characterData)
+        throw new TypeError("At least one of childList, attributes and characterData must be observed.");
+    if (!options.attributes && (options.attributeOldValue || attributeFilter !== undefined))
+        throw new TypeError("Attribute options require observing attributes.");
+    if (!options.characterData && options.characterDataOldValue)
+        throw new TypeError("The characterDataOldValue option requires observing characterData.");
+    return options;
+};
 class MutationObserver {
     constructor(callback) {
         if (typeof callback !== "function")
             throw new TypeError("callback is not a function");
-        this._callback = callback;
-        this._targets = [];
-        this._records = [];
+        mutationObserverState.set(this, { callback, order: ++mutationObserverCount, registrations: [], transients: new Map(), records: [], realms: new Set() });
     }
-    observe(target, options) {
-        options = Object.assign({}, options || {});
-        if (options.attributeFilter || options.attributeOldValue)
-            options.attributes = true;
-        if (options.characterDataOldValue)
-            options.characterData = true;
-        this._targets = this._targets.filter((entry) => entry.target !== target);
-        this._targets.push({ target, options });
-        if (observers.indexOf(this) < 0)
-            observers.push(this);
+    observe(target, init) {
+        const state = mutationObserverBrand(this);
+        if (!isNode(target))
+            throw new TypeError("The observed target must be a Node.");
+        const options = mutationObserverOptions(init);
+        const realm = mh.foreignRealm(target);
+        if (realm) {
+            state.realms.add(realm);
+            realm.observe(this, state, target, options);
+        } else {
+            observeNode(this, state, target, options);
+        }
     }
     disconnect() {
-        this._targets = [];
-        this._records = [];
-        const index = observers.indexOf(this);
-        if (index >= 0)
-            observers.splice(index, 1);
+        const state = mutationObserverBrand(this);
+        state.registrations = [];
+        state.transients.clear();
+        state.records = [];
+        forgetObserver(this);
+        for (const realm of state.realms)
+            realm.forget(this);
+        state.realms.clear();
     }
     takeRecords() {
-        const records = this._records;
-        this._records = [];
+        const state = mutationObserverBrand(this);
+        const { records } = state;
+        state.records = [];
         return records;
     }
 }
+const observeNode = (observer, state, target, options) => {
+    mutationObserverState.set(observer, state);
+    const existing = state.registrations.find(entry => entry.target === target);
+    if (existing) {
+        for (const [node, registrations] of state.transients) {
+            const kept = registrations.filter(entry => entry.source !== existing);
+            if (kept.length)
+                state.transients.set(node, kept);
+            else
+                state.transients.delete(node);
+        }
+        existing.options = options;
+    } else {
+        const registration = { target, options, source: null };
+        registration.source = registration;
+        state.registrations.push(registration);
+    }
+    if (!observers.includes(observer)) {
+        const index = observers.findIndex(other => mutationObserverState.get(other).order > state.order);
+        observers.splice(index < 0 ? observers.length : index, 0, observer);
+    }
+    noteObservers();
+};
+const forgetObserver = observer => {
+    const index = observers.indexOf(observer);
+    if (index >= 0)
+        observers.splice(index, 1);
+    noteObservers();
+};
+Object.defineProperty(MutationObserver.prototype, Symbol.toStringTag, { configurable: true, value: "MutationObserver" });
 
+const noSlots = new Map();
+const shadowDetails = flags => ({
+    mode: flags & 1 ? "closed" : "open", delegatesFocus: !!(flags & 2), clonable: !!(flags & 4), serializable: !!(flags & 8), slots: noSlots, internal: false,
+});
 const rootState = (root) => {
     let data = shadowState.get(root);
     if (!data) {
         const flags = mh.shadowFlags(root);
-        data = { mode: flags & 1 ? "closed" : "open", delegatesFocus: !!(flags & 2), clonable: !!(flags & 4), serializable: !!(flags & 8), slots: new Map() };
+        data = shadowDetails(flags);
         shadowState.set(root, data);
         if (flags & 16) {
+            data.slots = new Map();
             for (const slot of mh.queryAll(root, "slot")) {
                 const assigned = mh.assignedNodes(slot);
                 const nodes = assigned.length ? assigned : children(slot).filter(child => child.nodeType === 1 || child.nodeType === 3);
@@ -2817,14 +2022,10 @@ const signalSlotChange = (slot) => {
     pendingSlotChanges.add(slot);
     queueMutationObservers();
 };
-const rootsForSlotChanges = (node) => {
-    if (!node || !mh.hasShadowRoots())
+const rootsForSlotChanges = (node, added) => {
+    if (!node || !mh.hasSlots())
         return [];
-    const own = mh.shadowRoot(node);
-    const containing = node.getRootNode();
-    const roots = containing instanceof ShadowRoot ? [containing] : [];
-    if (own)
-        roots.push(own);
+    const roots = mh.slotRoots(node, added);
     for (const root of roots)
         rootState(root);
     return roots;
@@ -2851,46 +2052,137 @@ const updateSlots = (roots) => {
     }
 };
 
-const insertNode = (parent, node, reference) => {
-    const fragment = mh.nodeType(node) === 11;
+const noteIterators = () => mh.mutationFlag(mutationFlags.iterators, liveIterators.size > 0);
+const mutationUnobserved = () => !observers.length && !formReferrers.size && !liveRanges.size && !liveIterators.size && !topLayerOccupied() && !groupsDetails;
+const childrenUnobserved = parent => mutationUnobserved()
+    && !mh.needsReactions(parent, parent, true, customElementsPresent, extendsBuiltInElements);
+const nodeUnobserved = (parent, node) => mutationUnobserved()
+    && !mh.needsReactions(parent, node, false, customElementsPresent, extendsBuiltInElements);
+let insertionWatchers = 0;
+const insertionWatcher = { graphics: 1, tracks: 2 };
+const watchInsertion = (watcher, active) => {
+    insertionWatchers = active ? insertionWatchers | watcher : insertionWatchers & ~watcher;
+    mh.mutationFlag(mutationFlags.insertions, insertionWatchers !== 0);
+};
+const announceInsertion = () => {
+    if (insertionWatchers & insertionWatcher.graphics)
+        requestPresentation();
+    if (insertionWatchers & insertionWatcher.tracks)
+        settleTracks();
+};
+const nodeDocument = node => mh.nodeType(node) === 9 ? node : mh.ownerDocument(node);
+const insertionKind = { fragment: 1, attached: 2, foreign: 4, shadowed: 8 };
+const placeNode = (parent, node, reference, recorded = true) => {
+    if (reference === node)
+        reference = mh.nextSibling(node);
+    const kind = mh.insertionKind(parent, node);
+    const fragment = (kind & insertionKind.fragment) !== 0, foreign = (kind & insertionKind.foreign) !== 0;
     const added = fragment ? children(node) : [node];
-    const previous = reference ? mh.previousSibling(reference) : mh.lastChild(parent);
-    const moved = added.filter((child) => child.isConnected);
-    const slotRoots = rootsForSlotChanges(mh.parent(node)).concat(rootsForSlotChanges(parent));
-    const former = reference === node ? [] : added.map(rangeRemoval).filter(Boolean);
-    mh.insert(parent, node, reference || null);
-    if (liveRanges.size && added.length && reference !== node) {
-        for (let i = former.length; i > 0;)
-            adjustRemovedRange(former[--i]);
-        const index = rangeIndex(added[0]);
-        adjustInsertedRange(parent, index, added.length);
+    if (!added.length)
+        return;
+    const former = foreign ? nodeDocument(node) : null;
+    if (fragment) {
+        detachIterators(added[0], added[added.length - 1]);
+        const boundaries = !reachesRange(node, node) ? [] : added.map(child => ({ node: child, parent: node, index: rangeIndex(child) }));
+        for (let index = boundaries.length; index > 0;)
+            adjustRemovedRange(boundaries[--index]);
+        if (observers.length)
+            recordMutation(mutationRecord("childList", node, { removedNodes: added }));
+    } else if (kind & insertionKind.attached)
+        takeNode(node);
+    const records = recorded && observers.length > 0;
+    const previous = !records ? null : reference ? mh.previousSibling(reference) : mh.lastChild(parent);
+    const roots = kind & insertionKind.shadowed ? rootsForSlotChanges(parent, node) : [];
+    mh.insert(parent, node, reference, true);
+    if (liveRanges.size)
+        adjustInsertedRange(parent, added[0], added.length);
+    if (roots.length)
+        updateSlots(roots);
+    if (records)
+        recordMutation(mutationRecord("childList", parent, { addedNodes: added, previousSibling: previous, nextSibling: reference }));
+    if (foreign) {
+        const destination = nodeDocument(parent);
+        for (const child of added)
+            adopted(child, former, destination);
     }
-    if (slotRoots.length)
-        updateSlots(slotRoots);
-    for (const child of moved)
-        disconnected(child);
-    if (observers.length)
-        recordMutation(mutationRecord("childList", parent, { addedNodes: added, previousSibling: previous, nextSibling: reference || null }));
+    if (groupsDetails)
+        settleDetails(added);
     for (const child of added)
         connected(child);
+};
+const takeNode = (node, recorded = true) => {
+    const parent = mh.parent(node);
+    const records = recorded && observers.length > 0;
+    const previousSibling = records ? mh.previousSibling(node) : null;
+    const nextSibling = records ? mh.nextSibling(node) : null;
+    const roots = rootsForSlotChanges(parent);
+    detachIterators(node, node);
+    const boundary = rangeRemoval(parent, node);
+    mh.remove(node);
+    if (boundary)
+        adjustRemovedRange(boundary);
+    if (roots.length)
+        updateSlots(roots);
+    disconnected(node);
+    if (records)
+        recordMutation(mutationRecord("childList", parent, { removedNodes: [node], previousSibling, nextSibling }));
+};
+const insertNode = (parent, node, reference = null) => {
+    if (insertionWatchers)
+        announceInsertion();
+    if (mutationUnobserved() && mh.insertPlainly(parent, node, reference))
+        return node;
+    node = ownNode(node, parent);
+    mh.checkInsertion(parent, node, reference, false);
+    withReactions(() => {
+        placeNode(parent, node, reference);
+        mh.runInsertedElements();
+    });
     return node;
 };
 const removeNode = (node) => {
-    const parent = mh.parent(node);
-    if (!parent)
-        return node;
-    const previous = mh.previousSibling(node);
-    const next = mh.nextSibling(node);
-    const roots = rootsForSlotChanges(parent);
-    const former = rangeRemoval(node);
-    mh.remove(node);
-    if (former)
-        adjustRemovedRange(former);
-    updateSlots(roots);
-    disconnected(node);
-    if (observers.length)
-        recordMutation(mutationRecord("childList", parent, { removedNodes: [node], previousSibling: previous, nextSibling: next }));
+    if (!(mutationUnobserved() && mh.removePlainly(node)) && mh.parent(node))
+        withReactions(() => takeNode(node));
     return node;
+};
+const replaceNode = (parent, node, old) => {
+    if (insertionWatchers)
+        announceInsertion();
+    mh.checkInsertion(parent, node, old, true);
+    let reference = mh.nextSibling(old);
+    if (reference === node)
+        reference = mh.nextSibling(node);
+    if (nodeUnobserved(parent, old) && nodeUnobserved(parent, node)) {
+        mh.remove(old);
+        mh.insert(parent, node, reference);
+        return;
+    }
+    withReactions(() => {
+        const previousSibling = mh.previousSibling(old);
+        const addedNodes = node === old || mh.nodeType(node) !== 11 ? [node] : children(node);
+        takeNode(old, false);
+        placeNode(parent, node, reference, false);
+        if (observers.length)
+            recordMutation(mutationRecord("childList", parent, { addedNodes, removedNodes: [old], previousSibling, nextSibling: reference }));
+        mh.runInsertedElements();
+    });
+};
+const replaceAllChildren = (parent, node) => {
+    if (insertionWatchers)
+        announceInsertion();
+    if (mutationUnobserved() && mh.replaceChildrenPlainly(parent, node))
+        return;
+    withReactions(() => {
+        const removedNodes = children(parent);
+        const addedNodes = !node ? [] : mh.nodeType(node) === 11 ? children(node) : [node];
+        for (const child of removedNodes)
+            takeNode(child, false);
+        if (node)
+            placeNode(parent, node, null, false);
+        if (observers.length && addedNodes.length + removedNodes.length)
+            recordMutation(mutationRecord("childList", parent, { addedNodes, removedNodes }));
+        mh.runInsertedElements();
+    });
 };
 
 const disconnectedRoots = new WeakMap();
@@ -2907,20 +2199,12 @@ class Node extends EventTarget {
         super();
         throw new TypeError("Illegal constructor");
     }
-    get nodeType() { return mh.nodeType(this); }
-    get nodeName() { return mh.nodeName(this); }
     get baseURI() { return this.ownerDocument ? this.ownerDocument.baseURI : null; }
-    get parentNode() { return mh.parent(this); }
     get parentElement() {
         const parent = mh.parent(this);
         return parent && mh.nodeType(parent) === 1 ? parent : null;
     }
-    get childNodes() { return sameNodeCollection(this, "childNodes", () => children(this)); }
-    get firstChild() { return mh.firstChild(this); }
-    get lastChild() { return mh.lastChild(this); }
-    get nextSibling() { return mh.nextSibling(this); }
-    get previousSibling() { return mh.previousSibling(this); }
-    get ownerDocument() { return mh.ownerDocument(this); }
+    get childNodes() { return liveChildren(this, "childNodes", false); }
     get isConnected() { return mh.nodeType(mh.composedRoot(this)) === 9; }
     get textContent() {
         const type = mh.nodeType(this);
@@ -2930,6 +2214,10 @@ class Node extends EventTarget {
         const type = mh.nodeType(this);
         if (type === 9 || type === 10)
             return;
+        if ((type === 1 || type === 11) && childrenUnobserved(this)) {
+            mh.setText(this, value === null || value === undefined ? "" : String(value));
+            return;
+        }
         const removed = type === 1 || type === 11 ? children(this) : [];
         const roots = type === 1 || type === 11 ? rootsForSlotChanges(this) : [];
         if (this instanceof CharacterData) {
@@ -2944,8 +2232,11 @@ class Node extends EventTarget {
         updateSlots(roots);
         for (const child of removed)
             disconnected(child);
-        if (observers.length && removed.length)
-            recordMutation(mutationRecord("childList", this, { removedNodes: removed, addedNodes: children(this) }));
+        if (observers.length) {
+            const added = children(this);
+            if (added.length + removed.length)
+                recordMutation(mutationRecord("childList", this, { removedNodes: removed, addedNodes: added }));
+        }
     }
     get nodeValue() {
         const type = mh.nodeType(this);
@@ -2958,44 +2249,50 @@ class Node extends EventTarget {
     }
     hasChildNodes() { return mh.firstChild(this) !== null; }
     appendChild(node) {
-        if (!(node instanceof Node))
-            throw new TypeError("parameter 1 is not of type 'Node'");
         return insertNode(this, node, null);
     }
     insertBefore(node, reference) {
-        if (!(node instanceof Node))
-            throw new TypeError("parameter 1 is not of type 'Node'");
-        if (reference && mh.parent(reference) !== this)
-            throw domException("The node before which the new node is to be inserted is not a child of this node.", "NotFoundError");
-        return insertNode(this, node, reference || null);
+        if (arguments.length < 2)
+            throw new TypeError("Two nodes are required.");
+        if (reference != null && !isNode(reference))
+            throw new TypeError("parameter 2 is not of type 'Node'");
+        return insertNode(this, node, reference ?? null);
     }
     removeChild(node) {
-        if (!(node instanceof Node) || mh.parent(node) !== this)
+        if (!isNode(node))
+            throw new TypeError("parameter 1 is not of type 'Node'");
+        if (mh.parent(node) !== this)
             throw domException("The node to be removed is not a child of this node.", "NotFoundError");
         return removeNode(node);
     }
     replaceChild(node, old) {
-        if (!(old instanceof Node) || mh.parent(old) !== this)
-            throw domException("The node to be replaced is not a child of this node.", "NotFoundError");
-        if (node !== old) {
-            const next = mh.nextSibling(old);
-            removeNode(old);
-            insertNode(this, node, next === node ? mh.nextSibling(node) : next);
-        }
+        if (arguments.length < 2 || !isNode(old))
+            throw new TypeError("Two nodes are required.");
+        replaceNode(this, ownNode(node, this), old);
         return old;
     }
-    cloneNode(deep) { const copy = mh.clone(this, !!deep); if (this.nodeType === 9) state(copy).documentURL = this.URL; connected(copy, true); return copy; }
+    cloneNode(deep) {
+        if (this instanceof ShadowRoot)
+            throw domException("A shadow root cannot be cloned.", "NotSupportedError");
+        const copy = mh.clone(this, !!deep);
+        if (this instanceof Document || !(this instanceof Node) && this.nodeType === 9)
+            state(copy).documentURL = this.URL;
+        connected(copy, true);
+        return copy;
+    }
     contains(other) {
         return other === this || mh.contains(this, other);
     }
     getRootNode(options) { return mh.composedRoot(this, !!(options && options.composed)); }
     isSameNode(other) { return this === other; }
     isEqualNode(other) {
-        if (!arguments.length || (other != null && !(other instanceof Node) && !(other instanceof Attr)))
+        if (!arguments.length || (other != null && !isNode(other) && !(other instanceof Attr)))
             throw new TypeError("A node or null is required.");
         return mh.nodesEqual(this, other);
     }
     compareDocumentPosition(other) {
+        if (!isNode(other))
+            throw new TypeError("A node is required.");
         if (other === this)
             return 0;
         if (this.contains(other))
@@ -3008,8 +2305,22 @@ class Node extends EventTarget {
                 chain.unshift(node);
             return chain;
         };
-        const mine = ancestors(this);
-        const theirs = ancestors(other);
+        const ownAttribute = this instanceof Attr ? this : null;
+        const otherAttribute = other instanceof Attr ? other : null;
+        const own = ownAttribute ? ownAttribute.ownerElement ?? this : this;
+        const against = otherAttribute ? otherAttribute.ownerElement ?? other : other;
+        if (ownAttribute && otherAttribute && own === against) {
+            const attributes = mh.attributes(own);
+            return 32 | (attributes.indexOf(ownAttribute) < attributes.indexOf(otherAttribute) ? 4 : 2);
+        }
+        if (ownAttribute || otherAttribute) {
+            if (own === against || own.contains(against))
+                return ownAttribute && own !== against ? own.compareDocumentPosition(against) & 6 : 20;
+            if (against.contains(own))
+                return otherAttribute ? against.compareDocumentPosition(own) & 4 ? 2 : 4 : 10;
+        }
+        const mine = ancestors(own);
+        const theirs = ancestors(against);
         if (mine[0] !== theirs[0])
             return 1 | 32 | (disconnectedOrder(mine[0]) < disconnectedOrder(theirs[0]) ? 4 : 2);
         let depth = 0;
@@ -3022,75 +2333,130 @@ class Node extends EventTarget {
         return 2;
     }
     normalize() {
-        for (let child = mh.firstChild(this); child;) {
-            if (child.nodeType === 3) {
-                if (!child.length) {
-                    const next = child.nextSibling;
-                    removeNode(child);
-                    child = next;
-                    continue;
-                }
-                while (child.nextSibling?.nodeType === 3) {
-                    const next = child.nextSibling;
-                    const offset = child.length;
-                    const index = rangeIndex(next);
-                    child.appendData(next.data);
-                    updateLiveRanges(point => {
-                        if (point.node === next) return { node: child, offset: offset + point.offset };
-                        if (point.node === this && point.offset === index) return { node: child, offset };
-                        return point;
-                    });
-                    removeNode(next);
-                }
-            } else if (child.nodeType === 1) {
-                child.normalize();
+        for (let node = mh.nextShown(this, this, 4); node;) {
+            const next = mh.nextShown(this, node, 4);
+            let length = node.length;
+            if (!length) {
+                removeNode(node);
+                node = next;
+                continue;
             }
-            child = child.nextSibling;
+            const merged = [];
+            for (let sibling = mh.nextSibling(node); sibling && mh.nodeType(sibling) === 3; sibling = mh.nextSibling(sibling))
+                merged.push(sibling);
+            if (!merged.length) {
+                node = next;
+                continue;
+            }
+            const following = mh.nextShown(this, merged[merged.length - 1], 4);
+            const data = merged.map(sibling => sibling.data).join("");
+            if (data)
+                replaceCharacterData(node, length, 0, data);
+            if (liveRanges.size) {
+                for (const sibling of merged) {
+                    const start = length, parent = mh.parent(sibling), index = rangeIndex(sibling);
+                    updateLiveRanges(point => point.node === sibling ? { node, offset: start + point.offset }
+                        : point.node === parent && point.offset === index ? { node, offset: start } : point);
+                    length += sibling.length;
+                }
+            }
+            merged.forEach(removeNode);
+            node = following;
         }
     }
+    lookupPrefix(namespace) {
+        if (!arguments.length)
+            throw new TypeError("A namespace is required.");
+        const wanted = optionalNamespace(namespace);
+        if (wanted === null)
+            return null;
+        for (let element = namespaceElement(this); element; element = element.parentElement) {
+            if (element.namespaceURI === wanted && element.prefix !== null)
+                return element.prefix;
+            for (const attribute of mh.attributes(element)) {
+                if (attribute.prefix === "xmlns" && attribute.value === wanted)
+                    return attribute.localName;
+            }
+        }
+        return null;
+    }
+    lookupNamespaceURI(prefix) {
+        if (!arguments.length)
+            throw new TypeError("A prefix is required.");
+        return locateNamespace(this, optionalNamespace(prefix));
+    }
+    isDefaultNamespace(namespace) {
+        if (!arguments.length)
+            throw new TypeError("A namespace is required.");
+        return locateNamespace(this, null) === optionalNamespace(namespace);
+    }
 }
+const namespaceElement = node => {
+    switch (mh.nodeType(node)) {
+    case 1: return node;
+    case 2: return node.ownerElement;
+    case 9: return node.documentElement;
+    case 10:
+    case 11: return null;
+    default: return node.parentElement;
+    }
+};
+const locateNamespace = (node, prefix) => {
+    const start = namespaceElement(node);
+    if (start && prefix === "xml")
+        return xmlNamespace;
+    if (start && prefix === "xmlns")
+        return xmlnsNamespace;
+    for (let element = start; element; element = element.parentElement) {
+        if (element.namespaceURI !== null && element.prefix === prefix)
+            return element.namespaceURI;
+        for (const attribute of mh.attributes(element)) {
+            if (attribute.namespaceURI === xmlnsNamespace && (prefix === null ? attribute.prefix === null && attribute.localName === "xmlns"
+                : attribute.prefix === "xmlns" && attribute.localName === prefix))
+                return attribute.value || null;
+        }
+    }
+    return null;
+};
+const elementAccessors = new Set(["firstElementChild", "lastElementChild", "nextElementSibling", "previousElementSibling", "childElementCount"]);
+for (const [name, get] of Object.entries(mh.nodeAccessors))
+    if (!elementAccessors.has(name))
+        Object.defineProperty(Node.prototype, name, { get, enumerable: false, configurable: true });
 for (const [name, value] of [["ELEMENT_NODE", 1], ["ATTRIBUTE_NODE", 2], ["TEXT_NODE", 3], ["CDATA_SECTION_NODE", 4], ["ENTITY_REFERENCE_NODE", 5], ["ENTITY_NODE", 6], ["PROCESSING_INSTRUCTION_NODE", 7], ["COMMENT_NODE", 8], ["DOCUMENT_NODE", 9], ["DOCUMENT_TYPE_NODE", 10], ["DOCUMENT_FRAGMENT_NODE", 11], ["NOTATION_NODE", 12], ["DOCUMENT_POSITION_DISCONNECTED", 1], ["DOCUMENT_POSITION_PRECEDING", 2], ["DOCUMENT_POSITION_FOLLOWING", 4], ["DOCUMENT_POSITION_CONTAINS", 8], ["DOCUMENT_POSITION_CONTAINED_BY", 16], ["DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", 32]]) {
     Object.defineProperty(Node, name, { value, writable: false, enumerable: true, configurable: false });
     Object.defineProperty(Node.prototype, name, { value, writable: false, enumerable: true, configurable: false });
 }
 
 const parentNodeMixin = {
-    get children() { return sameNodeCollection(this, "children", () => elementChildren(this), true); },
-    get firstElementChild() { return elementChildren(this)[0] || null; },
-    get lastElementChild() {
-        const list = elementChildren(this);
-        return list[list.length - 1] || null;
-    },
-    get childElementCount() { return elementChildren(this).length; },
+    get children() { return liveChildren(this, "children", true); },
     append(...nodes) { if (nodes.length) insertNode(this, toFragment(nodes, this.ownerDocument || this), null); },
     prepend(...nodes) { if (nodes.length) insertNode(this, toFragment(nodes, this.ownerDocument || this), mh.firstChild(this)); },
     replaceChildren(...nodes) {
-        for (const child of children(this))
-            removeNode(child);
-        if (nodes.length)
-            insertNode(this, toFragment(nodes, this.ownerDocument || this), null);
+        const node = nodes.length ? toFragment(nodes, this.ownerDocument || this) : null;
+        if (node)
+            mh.checkInsertion(this, node, null, false);
+        replaceAllChildren(this, node);
     },
-    querySelector(selector) { return mh.query(this, String(selector)); },
+    querySelector(selector) {
+        if (!arguments.length) throw new TypeError("A selector is required.");
+        return mh.query(this, String(selector));
+    },
     querySelectorAll(selector) {
         if (!arguments.length) throw new TypeError("A selector is required.");
-        const matches = mh.queryAll(this, `${selector}`);
-        return nodeCollection(() => matches);
+        return mh.queryCollection(this, `${selector}`, NodeList.prototype);
     },
     getElementsByTagName(name) {
         if (!arguments.length) throw new TypeError("A tag name is required.");
-        const qualifiedName = `${name}`;
-        return descendantCollection(key => mh.elementsByTagName(this, qualifiedName, key));
+        return descendantList(this, "tagName", `${name}`);
     },
     getElementsByTagNameNS(namespace, name) {
         if (arguments.length < 2) throw new TypeError("A namespace and a local name are required.");
         const ns = namespace == null ? null : `${namespace}` || null;
-        const localName = `${name}`;
-        return descendantCollection(key => mh.elementsByTagNameNS(this, localName, key, ns));
+        return createCollection(HTMLCollection.prototype, collectionKinds.tagNameNS, true, this, `${name}`, ns);
     },
     getElementsByClassName(names) {
         if (!arguments.length) throw new TypeError("A class name is required.");
-        const classes = `${names}`;
-        return descendantCollection(key => mh.elementsByClassName(this, classes, key));
+        return descendantList(this, "className", `${names}`);
     },
 };
 const childNodeMixin = {
@@ -3124,26 +2490,14 @@ const childNodeMixin = {
             next = mh.nextSibling(next);
         const node = toFragment(nodes, parent.ownerDocument || parent);
         if (mh.parent(this) === parent)
-            parent.replaceChild(node, this);
+            replaceNode(parent, node, this);
         else
             insertNode(parent, node, next);
     },
-    get nextElementSibling() {
-        for (let node = mh.nextSibling(this); node; node = mh.nextSibling(node)) {
-            if (mh.nodeType(node) === 1)
-                return node;
-        }
-        return null;
-    },
-    get previousElementSibling() {
-        for (let node = mh.previousSibling(this); node; node = mh.previousSibling(node)) {
-            if (mh.nodeType(node) === 1)
-                return node;
-        }
-        return null;
-    },
 };
-const mixin = (target, source) => Object.defineProperties(target, Object.getOwnPropertyDescriptors(source));
+for (const [name, target] of [["firstElementChild", parentNodeMixin], ["lastElementChild", parentNodeMixin], ["childElementCount", parentNodeMixin], ["nextElementSibling", childNodeMixin], ["previousElementSibling", childNodeMixin]])
+    Object.defineProperty(target, name, { get: mh.nodeAccessors[name], enumerable: true, configurable: true });
+
 
 const checkDataOffset = (data, offset) => {
     if (offset > data.length)
@@ -3161,7 +2515,7 @@ const replaceCharacterData = (node, offset, count, value) => {
 
 class CharacterData extends Node {
     get data() { return mh.getText(this); }
-    set data(value) { replaceCharacterData(this, 0, this.length, `${value}`); }
+    set data(value) { replaceCharacterData(this, 0, this.length, value === null ? "" : `${value}`); }
     get length() { return mh.getText(this).length; }
     appendData(value) {
         if (!arguments.length)
@@ -3202,14 +2556,24 @@ class Text extends CharacterData {
             Object.setPrototypeOf(node, new.target.prototype);
         return node;
     }
-    get wholeText() { return this.data; }
+    get wholeText() {
+        let first = this;
+        for (let sibling = this; sibling instanceof Text; sibling = mh.previousSibling(sibling))
+            first = sibling;
+        let text = "";
+        for (let sibling = first; sibling instanceof Text; sibling = mh.nextSibling(sibling))
+            text += sibling.data;
+        return text;
+    }
     splitText(offset) {
         if (!arguments.length)
             throw new TypeError("An offset is required");
         const start = offset >>> 0;
         const data = this.data;
         checkDataOffset(data, start);
-        const tail = this.nodeType === 4 ? this.ownerDocument.createCDATASection(data.slice(start)) : this.ownerDocument.createTextNode(data.slice(start));
+        const tail = this.nodeType === 4 ? this.cloneNode(false) : this.ownerDocument.createTextNode(data.slice(start));
+        if (this.nodeType === 4)
+            tail.data = data.slice(start);
         const parent = mh.parent(this);
         if (parent) {
             const index = rangeIndex(this) + 1;
@@ -3246,10 +2610,14 @@ class DocumentType extends Node {
     get publicId() { return mh.documentTypeId(this, false); }
     get systemId() { return mh.documentTypeId(this, true); }
 }
-mixin(DocumentType.prototype, { remove: childNodeMixin.remove });
+mixin(DocumentType.prototype, { remove: childNodeMixin.remove, before: childNodeMixin.before, after: childNodeMixin.after, replaceWith: childNodeMixin.replaceWith });
 class DocumentFragment extends Node {
     constructor() { return mh.createFragment(document); }
-    getElementById(id) { return mh.query(this, "#" + CSS.escape(String(id))); }
+    getElementById(id) {
+        if (!arguments.length) throw new TypeError("An identifier is required.");
+        id = `${id}`;
+        return id ? mh.query(this, "#" + CSS.escape(id)) : null;
+    }
 }
 const { getElementsByTagName, getElementsByTagNameNS, getElementsByClassName, ...fragmentParentMethods } = Object.getOwnPropertyDescriptors(parentNodeMixin);
 Object.defineProperties(DocumentFragment.prototype, fragmentParentMethods);
@@ -3263,7 +2631,10 @@ const xmlEscape = (value, attribute) => {
     return value.replace(characters, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
         "\t": "&#9;", "\n": "&#10;", "\r": "&#13;" })[character]);
 };
-const xmlDocument = node => (node.ownerDocument ?? node).contentType !== "text/html";
+const xmlDocument = node => {
+    const type = (node.ownerDocument ?? node).contentType;
+    return type !== "text/html" && (type.endsWith("/xml") || type.endsWith("+xml"));
+};
 const serializeXml = (node, onlyChildren = false, requireWellFormed = false) => {
     let nextPrefix = 1;
     const output = [];
@@ -3420,12 +2791,12 @@ const serializeXml = (node, onlyChildren = false, requireWellFormed = false) => 
 };
 class XMLSerializer {
     serializeToString(node) {
-        if (!(node instanceof Node)) throw new TypeError("Expected a Node.");
+        if (!isNode(node)) throw new TypeError("Expected a Node.");
         return serializeXml(node);
     }
 }
-const parseContextFragment = (context, value) => {
-    if (!xmlDocument(context)) return mh.parseFragment(context, value);
+const parseContextFragment = (context, value, runsScripts = false) => {
+    if (!xmlDocument(context)) return mh.parseFragment(context, value, runsScripts);
     const bindings = new Map();
     const seen = new Set();
     for (let element = context; element instanceof Element; element = element.parentElement) {
@@ -3452,6 +2823,14 @@ const parseContextFragment = (context, value) => {
     return mh.parseXmlFragment(context, wrapper + ">" + value + "</mh-fragment>");
 };
 const replaceInnerHTML = (container, value) => {
+    if (!xmlDocument(container) && childrenUnobserved(container)) {
+        mh.setInnerHtml(container, value === null ? "" : `${value}`);
+        if (mh.hasSlots() && mh.firstChild(container))
+            updateSlots(rootsForSlotChanges(container));
+        if (customElementRegistry.size && mh.ownerDocument(container) === document)
+            upgradeAll(mh.customElements(container, true, extendsBuiltInElements));
+        return;
+    }
     const target = container instanceof Element && container.localName === "template" && container.namespaceURI === "http://www.w3.org/1999/xhtml" ? container.content : container;
     const removed = children(target);
     const markup = value === null ? "" : `${value}`;
@@ -3470,6 +2849,8 @@ const replaceInnerHTML = (container, value) => {
     const added = children(target);
     for (const child of removed)
         disconnected(child);
+    if (groupsDetails)
+        settleDetails(added);
     if (target === container)
         for (const child of added)
             connected(child, true);
@@ -3484,13 +2865,15 @@ class ShadowRoot extends DocumentFragment {
     get slotAssignment() { return mh.shadowFlags(this) & 32 ? "manual" : "named"; }
     get clonable() { return rootState(this).clonable; }
     get serializable() { return rootState(this).serializable; }
-    get activeElement() { return activeElement && activeElement.isConnected && withinShadow(activeElement, this) ? retarget(activeElement, this) : null; }
+    get activeElement() { return activeElement && isInDocument(activeElement) && withinShadow(activeElement, this) ? retarget(activeElement, this) : null; }
+    elementFromPoint(x, y) { return elementAtPoint(this, arguments); }
+    elementsFromPoint(x, y) { return elementsAtPoint(this, arguments); }
     get innerHTML() { return xmlDocument(this) ? serializeXml(this, true, true) : mh.innerHtml(this); }
     set innerHTML(value) { replaceInnerHTML(this, value); }
-    get adoptedStyleSheets() { return stylesheetList(this).proxy; }
+    get adoptedStyleSheets() { return adoptedStylesheets(this); }
     set adoptedStyleSheets(value) { setAdoptedStyleSheets(this, value); }
 }
-installHandlers(ShadowRoot.prototype);
+installHandlers(ShadowRoot.prototype, ["slotchange"]);
 
 const exposedSlot = (node) => {
     const slot = mh.assignedSlot(node);
@@ -3499,77 +2882,99 @@ const exposedSlot = (node) => {
 getter(Text.prototype, "assignedSlot", function () { return exposedSlot(this); });
 
 const supportedTokens = {
-    rel: ["alternate", "modulepreload", "preload", "stylesheet"],
-    sandbox: ["allow-same-origin", "allow-scripts", "allow-forms", "allow-modals", "allow-popups", "allow-popups-to-escape-sandbox", "allow-top-navigation", "allow-top-navigation-by-user-activation"],
+    link: ["alternate", "dns-prefetch", "modulepreload", "preconnect", "prefetch", "preload", "stylesheet"],
+    rel: ["noopener", "noreferrer", "opener"],
+    sandbox: ["allow-same-origin", "allow-scripts", "allow-forms", "allow-modals", "allow-popups", "allow-popups-to-escape-sandbox", "allow-downloads", "allow-top-navigation", "allow-top-navigation-by-user-activation"],
 };
-class DOMTokenList {
-    constructor(element, attribute) {
-        this._element = element;
-        this._attribute = attribute;
+const tokenEdits = { toggle: 0, list: 0, add: 1, remove: 2, replace: 3, validate: 4 };
+const tokenErrors = { empty: 1, whitespace: 2 };
+const tokenListKey = Symbol();
+class DOMTokenList extends function (list) { return list; } {
+    #element;
+    #attribute;
+    constructor(key, element, attribute) {
+        if (key !== tokenListKey)
+            throw new TypeError("Illegal constructor");
+        super(createCollection(DOMTokenList.prototype, collectionKinds.reader, false, () => mh.editTokens(element, attribute, tokenEdits.list)));
+        this.#element = element;
+        this.#attribute = attribute;
+    }
+    #tokens() { return mh.editTokens(this.#element, this.#attribute, tokenEdits.list); }
+    #edit(kind, tokens) {
+        const value = mh.editTokens(this.#element, this.#attribute, kind, tokens);
+        if (value === tokenErrors.empty)
+            throw domException("The token provided must not be empty.", "SyntaxError");
+        if (value === tokenErrors.whitespace)
+            throw domException("The token provided contains HTML space characters, which are not valid in tokens.", "InvalidCharacterError");
+        if (value === undefined)
+            return false;
+        setAttribute(this.#element, this.#attribute, value);
+        return true;
     }
     supports(token) {
-        const tokens = supportedTokens[this._attribute];
-        if (!tokens)
-            throw new TypeError(`Failed to execute 'supports' on 'DOMTokenList': the '${this._attribute}' attribute has no supported tokens.`);
-        return tokens.includes(String(token).toLowerCase());
+        const tokens = supportedTokens[this.#attribute === "rel" && this.#element instanceof htmlClasses.HTMLLinkElement ? "link" : this.#attribute];
+        if (!arguments.length || !tokens)
+            throw new TypeError(`Failed to execute 'supports' on 'DOMTokenList': the '${this.#attribute}' attribute has no supported tokens.`);
+        return tokens.includes(asciiLower(`${token}`));
     }
-    _tokens() {
-        const value = mh.getAttribute(this._element, this._attribute);
-        return value ? value.trim().split(/\s+/).filter(Boolean) : [];
+    get length() { return this.#tokens().length; }
+    get value() { return mh.getAttribute(this.#element, this.#attribute) || ""; }
+    set value(value) { setAttribute(this.#element, this.#attribute, `${value}`); }
+    item(index) {
+        if (!arguments.length) throw new TypeError("An index is required.");
+        return this.#tokens()[index >>> 0] ?? null;
     }
-    _write(tokens) { setAttribute(this._element, this._attribute, tokens.join(" ")); }
-    get length() { return this._tokens().length; }
-    get value() { return mh.getAttribute(this._element, this._attribute) || ""; }
-    set value(value) { setAttribute(this._element, this._attribute, String(value)); }
-    item(index) { return this._tokens()[index] || null; }
-    contains(token) { return this._tokens().indexOf(String(token)) >= 0; }
+    contains(token) {
+        if (!arguments.length) throw new TypeError("A token is required.");
+        return mh.hasToken(this.#element, this.#attribute, `${token}`);
+    }
+    #editOne(kind, token, force) { return mh.editToken(this.#element, this.#attribute, kind, token, force); }
     add(...tokens) {
-        const list = this._tokens();
-        let changed = false;
-        for (const token of tokens.map(String)) {
-            if (!token || /\s/.test(token))
-                throw domException("The token provided contains whitespace or is empty.", "InvalidCharacterError");
-            if (list.indexOf(token) < 0) {
-                list.push(token);
-                changed = true;
-            }
-        }
-        if (changed || mh.getAttribute(this._element, this._attribute) === null)
-            this._write(list);
+        if (tokens.length !== 1 || this.#editOne(tokenEdits.add, tokens[0] = `${tokens[0]}`) === null)
+            this.#edit(tokenEdits.add, tokens);
     }
     remove(...tokens) {
-        const remove = tokens.map(String);
-        const list = this._tokens();
-        const kept = list.filter((token) => remove.indexOf(token) < 0);
-        if (kept.length !== list.length)
-            this._write(kept);
+        if (tokens.length !== 1 || this.#editOne(tokenEdits.remove, tokens[0] = `${tokens[0]}`) === null)
+            this.#edit(tokenEdits.remove, tokens);
     }
     toggle(token, force) {
-        token = String(token);
-        const has = this.contains(token);
-        const wanted = force === undefined ? !has : !!force;
-        if (wanted && !has)
-            this.add(token);
-        else if (!wanted && has)
-            this.remove(token);
+        if (!arguments.length) throw new TypeError("A token is required.");
+        token = `${token}`;
+        const toggled = this.#editOne(tokenEdits.toggle, token, force);
+        if (toggled !== null)
+            return toggled;
+        const present = mh.hasToken(this.#element, this.#attribute, token);
+        const wanted = force === undefined ? !present : !!force;
+        this.#edit(wanted === present ? tokenEdits.validate : wanted ? tokenEdits.add : tokenEdits.remove, [token]);
         return wanted;
     }
     replace(token, replacement) {
-        const list = this._tokens();
-        const index = list.indexOf(String(token));
-        if (index < 0)
-            return false;
-        list[index] = String(replacement);
-        this._write(list.filter((value, position) => list.indexOf(value) === position));
-        return true;
+        if (arguments.length < 2) throw new TypeError("Two tokens are required.");
+        return this.#edit(tokenEdits.replace, [`${token}`, `${replacement}`]);
     }
-    forEach(callback, self) { this._tokens().forEach((token, index) => callback.call(self, token, index, this)); }
-    entries() { return this._tokens().entries(); }
-    keys() { return this._tokens().keys(); }
-    values() { return this._tokens().values(); }
     toString() { return this.value; }
-    [Symbol.iterator]() { return this._tokens()[Symbol.iterator](); }
 }
+Object.setPrototypeOf(DOMTokenList.prototype, Object.prototype);
+for (const name of ["entries", "keys", "values", "forEach"])
+    Object.defineProperty(DOMTokenList.prototype, name, { value: Array.prototype[name], writable: true, enumerable: true, configurable: true });
+Object.defineProperty(DOMTokenList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+Object.defineProperty(DOMTokenList.prototype, Symbol.toStringTag, { value: "DOMTokenList", configurable: true });
+const tokenLists = new WeakMap();
+const tokenList = (element, attribute) => {
+    let lists = tokenLists.get(element);
+    if (!lists)
+        tokenLists.set(element, lists = new Map());
+    let list = lists.get(attribute);
+    if (!list)
+        lists.set(attribute, list = new DOMTokenList(tokenListKey, element, attribute));
+    return list;
+};
+const defineTokenList = (prototype, property, attribute) => Object.defineProperty(prototype, property, {
+    get() { return tokenList(this, attribute); },
+    set(value) { setAttribute(this, attribute, `${value}`); },
+    enumerable: true,
+    configurable: true,
+});
 
 const kebabNames = new Map();
 const camelToKebab = (name) => {
@@ -3585,92 +2990,308 @@ const camelToKebab = (name) => {
 };
 const kebabToCamel = (name) => name.replace(/^-(webkit|moz|ms)-/, "$1-").replace(/-([a-z])/g, (match, letter) => letter.toUpperCase());
 
-const parseDeclarations = (text) => text ? mh.styleDeclarations(text) : [];
-
+const styleProperties = new Map();
+class StyleProperty {
+    #longhandNames;
+    #shorthandNames;
+    #longhands;
+    #shorthands;
+    constructor(name, longhands, shorthands, group, logical, custom, id) {
+        this.name = name;
+        this.id = id;
+        this.isShorthand = longhands.length > 0;
+        this.group = group;
+        this.logical = logical;
+        this.custom = custom;
+        this.#longhandNames = longhands;
+        this.#shorthandNames = shorthands;
+    }
+    get longhands() { return this.#longhands ??= this.#longhandNames.map(styleProperty); }
+    get shorthands() { return this.#shorthands ??= this.#shorthandNames.map(styleProperty); }
+}
+const styleProperty = (name) => {
+    name = `${name}`;
+    let property = styleProperties.get(name);
+    if (property !== undefined)
+        return property;
+    if (name.startsWith("--"))
+        property = new StyleProperty(name, [], [], 0, false, true, -1);
+    else {
+        const found = mh.styleProperty(name);
+        if (found && found[0] !== name)
+            property = styleProperty(found[0]);
+        else
+            property = found && new StyleProperty(name, found[1], found[2], found[3], found[4], false, found[5]);
+    }
+    if (styleProperties.size < 2048 || (property && !property.custom))
+        styleProperties.set(name, property);
+    return property;
+};
+const readDeclarations = (text) => {
+    const list = [];
+    if (!text)
+        return list;
+    const parts = text.split("\0");
+    for (let index = 0; index < parts.length; index += 5)
+        list.push({ property: styleProperty(parts[index]), value: parts[index + 1], priority: parts[index + 2], shorthand: parts[index + 3], whole: parts[index + 4], given: "" });
+    return list;
+};
+const parseDeclarations = (text) => text ? readDeclarations(mh.styleDeclarations(text, mh.documentMode(document))) : [];
+const wideKeywords = new Set(["initial", "inherit", "unset", "revert", "revert-layer"]);
+const isDeclarationOf = (entry, property) => entry.property === property || (property.custom && entry.property.name === property.name);
+const findDeclaration = (list, property) => {
+    for (let index = list.length - 1; index >= 0; --index) {
+        if (isDeclarationOf(list[index], property))
+            return list[index];
+    }
+};
+const longhandDeclarations = (list, property) => {
+    const { longhands } = property;
+    if (longhands.length > list.length)
+        return null;
+    const found = [];
+    for (const longhand of longhands) {
+        const entry = findDeclaration(list, longhand);
+        if (!entry || (found.length && entry.priority !== found[0].priority))
+            return null;
+        found.push(entry);
+    }
+    return found;
+};
+const joinDeclarations = (property, entries) => {
+    const [{ shorthand, whole }] = entries;
+    if (entries.some(entry => entry.shorthand))
+        return shorthand === property.name && entries.every(entry => entry.shorthand === shorthand && entry.whole === whole) ? whole : "";
+    const values = entries.map(entry => entry.value);
+    if (values.some(value => wideKeywords.has(value)))
+        return values.every(value => value === values[0]) ? values[0] : "";
+    return mh.styleShorthand(property.name, ...values);
+};
+const declarationValue = (list, property) => {
+    if (!property.isShorthand)
+        return findDeclaration(list, property)?.value ?? "";
+    const entries = longhandDeclarations(list, property);
+    return entries ? joinDeclarations(property, entries) : "";
+};
+const appendDeclaration = (text, name, value, priority) => `${text && " "}${name}:${value && " "}${value}${priority && " !important"};`;
+let serializedShorthand = false;
+const serializeDeclarations = (list) => {
+    let text = "", written = null;
+    for (const entry of list) {
+        const { property, value, priority } = entry;
+        if (written !== null && written.has(property))
+            continue;
+        let joined = "";
+        if (list.length > 1) {
+            for (const shorthand of property.shorthands) {
+                const { longhands } = shorthand;
+                if (longhands.length > list.length || (written !== null && longhands.some(longhand => written.has(longhand))))
+                    continue;
+                const entries = longhandDeclarations(list, shorthand);
+                joined = entries === null ? "" : joinDeclarations(shorthand, entries);
+                if (!joined)
+                    continue;
+                text += appendDeclaration(text, shorthand.name, joined, priority);
+                written ??= new Set();
+                for (const longhand of longhands)
+                    written.add(longhand);
+                break;
+            }
+        }
+        if (!joined)
+            text += appendDeclaration(text, property.name, value, priority);
+    }
+    serializedShorthand = written !== null;
+    return text;
+};
+const placeDeclaration = (list, entry) => {
+    const { property } = entry;
+    let index = 0;
+    while (index < list.length && !isDeclarationOf(list[index], property))
+        ++index;
+    if (index === list.length) {
+        list.push(entry);
+        return true;
+    }
+    const { group, logical } = property;
+    if (group) {
+        for (let later = index + 1; later < list.length; ++later) {
+            const other = list[later].property;
+            if (other.group === group && other.logical !== logical) {
+                list.splice(index, 1);
+                list.push(entry);
+                return true;
+            }
+        }
+    }
+    const old = list[index];
+    if (old.value === entry.value && old.priority === entry.priority && old.shorthand === entry.shorthand && old.whole === entry.whole)
+        return false;
+    list[index] = entry;
+    return true;
+};
 class CSSStyleDeclaration {
-    constructor(element, readOnlyValues) {
+    _element;
+    _parsedText = "";
+    _parsed = null;
+    _edited = false;
+    constructor(element) {
         this._element = element;
-        this._values = readOnlyValues || null;
-        this._parsedText = "";
-        this._parsed = [];
     }
     _read() {
-        if (this._values)
-            return this._values;
         const text = (this._element && mh.getAttribute(this._element, "style")) || "";
-        if (text !== this._parsedText) {
+        if (this._parsed === null || text !== this._parsedText) {
             this._parsed = parseDeclarations(text);
             this._parsedText = text;
         }
-        return this._parsed.slice();
+        return this._parsed;
     }
     _write(list) {
-        if (this._values || !this._element)
+        if (!this._element)
             return;
-        const text = list.map((entry) => entry.name + ": " + entry.value + (entry.priority ? " !important" : "") + ";").join(" ");
-        if (text)
+        const text = serializeDeclarations(list);
+        this._parsed = list;
+        this._parsedText = text;
+        if (serializedShorthand || !mh.writeSerializedStyle(this._element, text))
             setAttribute(this._element, "style", text);
-        else if (mh.getAttribute(this._element, "style") !== null)
-            removeAttribute(this._element, "style");
     }
-    get cssText() { return this._read().map((entry) => entry.name + ": " + entry.value + (entry.priority ? " !important" : "") + ";").join(" "); }
+    _edit(property, value) {
+        return property.id >= 0 && this._element && mh.editStyle(this._element, property.id, value) && (this._edited = true);
+    }
+    _assign(property, value, priority) {
+        value = value === null || value === undefined ? "" : `${value}`;
+        if (value === "") {
+            this._remove(property);
+            return;
+        }
+        const before = this._read();
+        let entries;
+        if (property.custom) {
+            value = value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, "");
+            entries = mh.styleCustomValue(value) ? [{ property, value, priority: "", shorthand: "", whole: "", given: "" }] : undefined;
+        } else {
+            const current = property.isShorthand ? null : findDeclaration(before, property);
+            if (current && (current.given === value || current.value === value) && current.priority === priority)
+                return;
+            const text = mh.styleValue(property.name, value, mh.documentMode(document));
+            if (text !== undefined && text !== "" && !text.includes("\0"))
+                entries = [{ property, value: text, priority: "", shorthand: "", whole: "", given: current ? value : "" }];
+            else {
+                entries = text === undefined ? undefined : readDeclarations(text);
+                if (entries && current && entries.length === 1)
+                    entries[0].given = value;
+            }
+        }
+        if (!entries)
+            return;
+        const list = before.slice();
+        let changed = false;
+        for (const entry of entries) {
+            entry.priority = priority;
+            changed = placeDeclaration(list, entry) || changed;
+        }
+        if (changed)
+            this._write(list);
+    }
+    _remove(property) {
+        const list = this._read();
+        const removed = property.isShorthand ? property.longhands : [property];
+        const rest = list.filter(entry => !removed.some(name => isDeclarationOf(entry, name)));
+        if (rest.length !== list.length)
+            this._write(rest);
+    }
+    get parentRule() { return null; }
+    get cssText() { return serializeDeclarations(this._read()); }
     set cssText(value) { this._write(parseDeclarations(String(value))); }
     get length() { return this._read().length; }
-    item(index) { const entry = this._read()[index]; return entry ? entry.name : ""; }
+    item(index) { return this._read()[index >>> 0]?.property.name ?? ""; }
     getPropertyValue(name) {
-        name = String(name);
-        const key = name.startsWith("--") ? name : name.toLowerCase();
-        const entry = this._read().reverse().find((item) => item.name === key);
-        return entry ? entry.value : "";
+        const property = styleProperty(name);
+        return property ? declarationValue(this._read(), property) : "";
     }
     getPropertyPriority(name) {
-        const entry = this._read().find((item) => item.name === String(name).toLowerCase());
-        return entry ? entry.priority : "";
+        const property = styleProperty(name);
+        if (!property)
+            return "";
+        if (!property.isShorthand)
+            return findDeclaration(this._read(), property)?.priority ?? "";
+        return longhandDeclarations(this._read(), property)?.[0].priority ?? "";
     }
-    setProperty(name, value, priority) {
-        name = String(name);
-        const key = name.startsWith("--") ? name : name.toLowerCase();
-        const list = this._read().filter((entry) => entry.name !== key);
-        if (value !== null && value !== undefined && String(value) !== "")
-            list.push({ name: key, value: String(value), priority: priority === "important" ? "important" : "" });
-        this._write(list);
+    setProperty(name, value, priority = "") {
+        const property = styleProperty(name);
+        value = value === null ? "" : `${value}`;
+        priority = asciiLower(priority === null ? "" : `${priority}`);
+        if (property && (value === "" || !priority || priority === "important") && (priority || !this._edit(property, value)))
+            this._assign(property, value, priority);
     }
     removeProperty(name) {
-        const key = String(name).toLowerCase();
-        const list = this._read();
-        const entry = list.find((item) => item.name === key);
-        this._write(list.filter((item) => item.name !== key));
-        return entry ? entry.value : "";
+        const property = styleProperty(name);
+        if (!property)
+            return "";
+        const value = declarationValue(this._read(), property);
+        this._remove(property);
+        return value;
     }
 }
-const styleProxy = (declaration) => new Proxy(declaration, {
-    get(target, property) {
+const styleAccessorPrototype = CSSStyleDeclaration.prototype;
+Object.defineProperty(styleAccessorPrototype, Symbol.iterator, { value: Array.prototype[Symbol.iterator], writable: true, configurable: true });
+const defineStyleAccessor = (property) => {
+    const name = camelToKebab(property);
+    const known = name.startsWith("--") ? null : styleProperty(name);
+    if (!known)
+        return false;
+    Object.defineProperty(styleAccessorPrototype, property, {
+        get() {
+            if (this._edited) {
+                const value = mh.readStyle(this._element, known.id);
+                if (value !== undefined)
+                    return value;
+                this._edited = false;
+            }
+            return declarationValue(this._read(), known);
+        },
+        set(value) {
+            const text = value === null ? "" : `${value}`;
+            if (!this._edit(known, text))
+                this._assign(known, text, "");
+        },
+        enumerable: true,
+        configurable: true,
+    });
+    return true;
+};
+Object.setPrototypeOf(styleAccessorPrototype, new Proxy(Object.prototype, {
+    get(target, property, receiver) {
         if (typeof property !== "string" || property in target)
-            return Reflect.get(target, property);
-        if (/^\d+$/.test(property))
-            return target.item(Number(property));
-        return target.getPropertyValue(camelToKebab(property));
+            return Reflect.get(target, property, receiver);
+        if (!(receiver instanceof CSSStyleDeclaration) || receiver === styleAccessorPrototype)
+            return undefined;
+        if (/^(0|[1-9]\d*)$/.test(property))
+            return receiver._read()[property]?.property.name;
+        return defineStyleAccessor(property) ? receiver[property] : receiver.getPropertyValue(camelToKebab(property)) || undefined;
     },
-    set(target, property, value) {
-        if (typeof property !== "string" || property in target)
-            return Reflect.set(target, property, value);
-        target.setProperty(camelToKebab(property), value);
-        return true;
+    set(target, property, value, receiver) {
+        if (typeof property === "string" && !(property in target) && receiver instanceof CSSStyleDeclaration
+            && receiver !== styleAccessorPrototype && defineStyleAccessor(property)) {
+            receiver[property] = value;
+            return true;
+        }
+        return Reflect.set(target, property, value, receiver);
     },
-});
+    has(target, property) { return property in target || (typeof property === "string" && defineStyleAccessor(property)); },
+}));
 
 const optionalNamespace = value => value == null ? null : `${value}` || null;
-const attributePublicName = (element, name) => mh.isHtml(element) && !(element.ownerDocument instanceof XMLDocument) ? asciiLower(name) : name;
-const validQualifiedNamePart = /^[A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff\u200c-\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}][A-Z_a-z0-9.\-\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u;
+const attributePublicName = (element, name) => mh.isHtml(element) && element.ownerDocument instanceof HTMLDocument ? asciiLower(name) : name;
+const validElementName = /^(?:[A-Za-z][^\t\n\f\r \/>\0]*|[:_\u{80}-\u{10ffff}][A-Za-z0-9\-.:_\u{80}-\u{10ffff}]*)$/u;
 const validAttributeName = /^[^\t\n\f\r >\/=\0]+$/;
 const validNamespacePrefix = /^[^\t\n\f\r >\/\0]+$/;
 const validateQualifiedName = (namespace, qualified, attribute = false) => {
     const colon = qualified.indexOf(":");
     const prefix = colon < 0 ? null : qualified.slice(0, colon);
     const local = colon < 0 ? qualified : qualified.slice(colon + 1);
-    const validPrefix = attribute ? validNamespacePrefix : validQualifiedNamePart;
-    const validLocal = attribute ? validAttributeName : validQualifiedNamePart;
-    if ((prefix !== null && !validPrefix.test(prefix)) || !validLocal.test(local))
+    const validLocal = attribute ? validAttributeName : validElementName;
+    if ((prefix !== null && !validNamespacePrefix.test(prefix)) || !validLocal.test(local))
         throw domException("Invalid qualified name.", "InvalidCharacterError");
     const xmlns = qualified === "xmlns" || prefix === "xmlns";
     if ((prefix && namespace === null) || (prefix === "xml" && namespace !== "http://www.w3.org/XML/1998/namespace") ||
@@ -3692,8 +3313,20 @@ const withAttributeChange = (element, name, namespace, old, value, mutate) => {
     if (namespace === null) {
         if (name === "open" && value === null && element.localName === "dialog")
             forgetModal(element);
+        else if (name === "open" && element.localName === "details" && (old === null) !== (value === null))
+            detailsToggled(element, value !== null);
+        else if (name === "name" && element.localName === "details") {
+            groupDetails();
+            closeRepeatedDetails(element);
+        }
+        else if (name === "popover")
+            popoverAttributeChanged(element, old);
+        else if (name === "popovertarget")
+            popoverTargets.delete(element);
         if ((name === "width" || name === "height") && canvasContexts.has(element))
             canvasReset(element);
+        if ((name === "width" || name === "height") && graphicsContexts.has(element))
+            graphicsLibrary.resize(graphicsContexts.get(element), element.width, element.height);
         updateSlots(roots);
         if (input)
             updateInputValue(element, name, oldType, oldInputValue);
@@ -3701,39 +3334,86 @@ const withAttributeChange = (element, name, namespace, old, value, mutate) => {
     customAttributeChanged(element, name, old, value, namespace);
     if (namespace === null && name === "src")
         mediaSourceAttributeChanged?.(element, old, value);
+    else if (namespace === null && name === "muted" && element instanceof htmlClasses.HTMLMediaElement && (old === null) !== (value === null))
+        defaultMutedChanged(element);
     return result;
 };
 const changeAttribute = (element, qualified, value, namespace, local) => {
-    const lookup = namespace === undefined ? [qualified] : [local, namespace];
-    const existing = mh.attributeSnapshot(element, ...lookup);
+    const existing = namespace === undefined ? mh.attributeSnapshot(element, qualified) : mh.attributeSnapshot(element, local, namespace);
     if (!existing && value === null)
         return;
     const actualNamespace = existing ? existing[1] : namespace ?? null;
+    if (actualNamespace === null && (qualified.charCodeAt(0) | 32) === 111 && eventHandlerAttribute.test(qualified))
+        contentHandlerChanged(element, qualified, value);
     return withAttributeChange(element, existing?.[0] ?? local ?? qualified, actualNamespace,
         existing?.[2] ?? null, value, () => {
-            if (value === null)
-                mh.removeAttribute(element, ...lookup);
-            else if (namespace === undefined)
+            if (value === null) {
+                if (namespace === undefined)
+                    mh.removeAttribute(element, qualified);
+                else
+                    mh.removeAttribute(element, local, namespace);
+            } else if (namespace === undefined)
                 mh.setAttribute(element, qualified, value);
             else
                 mh.setAttribute(element, qualified, value, namespace);
         });
 };
-const setAttribute = (element, name, value) => changeAttribute(element, name, value);
+let extendsBuiltInElements = false;
+const writePlainAttribute = (element, name, value) =>
+    !observers.length && !extendsBuiltInElements && !formReferrers.size && mh.writePlainAttribute(element, name, value);
+const setAttribute = (element, name, value) => {
+    if (!writePlainAttribute(element, name, value))
+        changeAttribute(element, name, value);
+};
 const removeAttribute = (element, name) => changeAttribute(element, name, null);
 
-class DOMRect {
-    constructor(x, y, width, height) {
-        this.x = x || 0;
-        this.y = y || 0;
-        this.width = width || 0;
-        this.height = height || 0;
+class DOMRectReadOnly {
+    #x;
+    #y;
+    #width;
+    #height;
+    constructor(x = 0, y = 0, width = 0, height = 0) {
+        this.#x = +x;
+        this.#y = +y;
+        this.#width = +width;
+        this.#height = +height;
     }
-    get left() { return Math.min(this.x, this.x + this.width); }
-    get top() { return Math.min(this.y, this.y + this.height); }
-    get right() { return Math.max(this.x, this.x + this.width); }
-    get bottom() { return Math.max(this.y, this.y + this.height); }
-    toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, left: this.left, right: this.right, bottom: this.bottom }; }
+    static fromRect(other) {
+        const { x, y, width, height } = other ?? {};
+        return new this(x, y, width, height);
+    }
+    static assign(rect, part, value) {
+        value = +value;
+        switch (part) {
+        case 0: rect.#x = value; break;
+        case 1: rect.#y = value; break;
+        case 2: rect.#width = value; break;
+        default: rect.#height = value; break;
+        }
+    }
+    static brand(value) { return #x in value; }
+    get x() { return this.#x; }
+    get y() { return this.#y; }
+    get width() { return this.#width; }
+    get height() { return this.#height; }
+    get top() { return Math.min(this.#y, this.#y + this.#height); }
+    get right() { return Math.max(this.#x, this.#x + this.#width); }
+    get bottom() { return Math.max(this.#y, this.#y + this.#height); }
+    get left() { return Math.min(this.#x, this.#x + this.#width); }
+    toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, right: this.right, bottom: this.bottom, left: this.left }; }
+}
+const { assign: assignRect, brand: isRect } = DOMRectReadOnly;
+delete DOMRectReadOnly.assign;
+delete DOMRectReadOnly.brand;
+class DOMRect extends DOMRectReadOnly {
+    get x() { return super.x; }
+    set x(value) { assignRect(this, 0, value); }
+    get y() { return super.y; }
+    set y(value) { assignRect(this, 1, value); }
+    get width() { return super.width; }
+    set width(value) { assignRect(this, 2, value); }
+    get height() { return super.height; }
+    set height(value) { assignRect(this, 3, value); }
 }
 
 const pointState = new WeakMap();
@@ -3779,6 +3459,35 @@ class DOMPoint extends DOMPointReadOnly {
 }
 Object.defineProperty(DOMPointReadOnly.prototype, Symbol.toStringTag, { configurable: true, value: "DOMPointReadOnly" });
 Object.defineProperty(DOMPoint.prototype, Symbol.toStringTag, { configurable: true, value: "DOMPoint" });
+
+class DOMQuad {
+    #points;
+    constructor(p1, p2, p3, p4) {
+        this.#points = [p1, p2, p3, p4].map(point => DOMPoint.fromPoint(point ?? {}));
+    }
+    static fromRect(other) {
+        const { x = 0, y = 0, width = 0, height = 0 } = other ?? {};
+        const left = +x, top = +y, right = left + +width, bottom = top + +height;
+        return new DOMQuad({ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom });
+    }
+    static fromQuad(other) {
+        const { p1, p2, p3, p4 } = other ?? {};
+        return new DOMQuad(p1, p2, p3, p4);
+    }
+    static brand(value) { return #points in value; }
+    get p1() { return this.#points[0]; }
+    get p2() { return this.#points[1]; }
+    get p3() { return this.#points[2]; }
+    get p4() { return this.#points[3]; }
+    getBounds() {
+        const xs = this.#points.map(point => point.x), ys = this.#points.map(point => point.y);
+        const left = Math.min(...xs), top = Math.min(...ys);
+        return new DOMRect(left, top, Math.max(...xs) - left, Math.max(...ys) - top);
+    }
+    toJSON() { return { p1: this.p1, p2: this.p2, p3: this.p3, p4: this.p4 }; }
+}
+const isQuad = DOMQuad.brand;
+delete DOMQuad.brand;
 
 const matrixState = new WeakMap();
 const matrixBrand = (value) => {
@@ -4170,7 +3879,7 @@ const boundingClientRect = rects => {
     if (!Array.prototype.some.call(rects, rect => rect.width && rect.height)) return rects[0];
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (const rect of rects) {
-        if (!rect.width && !rect.height) continue;
+        if (!rect.width || !rect.height) continue;
         left = Math.min(left, rect.left);
         top = Math.min(top, rect.top);
         right = Math.max(right, rect.right);
@@ -4300,33 +4009,18 @@ const scrollBehavior = value => {
     if (text === "smooth") return 2;
     throw new TypeError("Invalid scroll behavior.");
 };
-const scrollAlignment = (mode, start, end, edgeStart, edgeEnd) => {
-    if (mode === "start") return start - edgeStart;
-    if (mode === "end") return end - edgeEnd;
-    if (mode === "center") return (start + end - edgeStart - edgeEnd) / 2;
-    if (start >= edgeStart && end <= edgeEnd || start < edgeStart && end > edgeEnd)
-        return 0;
-    const larger = end - start > edgeEnd - edgeStart;
-    return (start < edgeStart) !== larger ? start - edgeStart : end - edgeEnd;
-};
-const scrollStyleLength = (style, property, basis) => {
-    const value = style.getPropertyValue(property);
-    const number = parseFloat(value) || 0;
-    return value.endsWith("%") ? number * basis / 100 : number;
+const scrollAlignments = ["start", "center", "end", "nearest"];
+const centerIfNeeded = 4;
+const scrollAlignment = (value, fallback) => {
+    if (value === undefined) return fallback;
+    const mode = scrollAlignments.indexOf(`${value}`);
+    if (mode < 0) throw new TypeError("Invalid scroll alignment.");
+    return mode;
 };
 const scrollParent = node => {
     if (node.assignedSlot) return node.assignedSlot;
     const parent = node.parentNode;
     return parent instanceof ShadowRoot ? parent.host : parent;
-};
-const scrollLogicalAxis = (style, block, inline, horizontal) => {
-    const mode = style.getPropertyValue("writing-mode");
-    const vertical = mode.startsWith("vertical") || mode.startsWith("sideways");
-    const blockAxis = horizontal === vertical;
-    const reverse = blockAxis ? horizontal && mode.endsWith("-rl") :
-        (style.direction === "rtl") !== (!horizontal && mode === "sideways-lr");
-    const align = blockAxis ? block : inline;
-    return reverse && align === "start" ? "end" : reverse && align === "end" ? "start" : align;
 };
 
 class Element extends Node {
@@ -4340,14 +4034,14 @@ class Element extends Node {
     set className(value) { setAttribute(this, "class", String(value)); }
     get classList() {
         const data = state(this);
-        return data.classList || (data.classList = new DOMTokenList(this, "class"));
+        return data.classList || (data.classList = new DOMTokenList(tokenListKey, this, "class"));
     }
-    set classList(value) { this.className = value; }
+    set classList(value) { setAttribute(this, "class", `${value}`); }
     get slot() { return mh.getAttribute(this, "slot") || ""; }
     set slot(value) { setAttribute(this, "slot", `${value}`); }
     getAttribute(name) {
         if (!arguments.length) throw new TypeError("An attribute name is required.");
-        return mh.getAttribute(this, attributePublicName(this, `${name}`));
+        return mh.readAttribute(this, `${name}`);
     }
     getAttributeNS(namespace, name) {
         if (arguments.length < 2) throw new TypeError("A namespace and a local name are required.");
@@ -4355,8 +4049,11 @@ class Element extends Node {
     }
     setAttribute(name, value) {
         if (arguments.length < 2) throw new TypeError("An attribute name and value are required.");
-        const attribute = attributePublicName(this, `${name}`);
+        name = `${name}`;
         const data = `${value}`;
+        if (writePlainAttribute(this, name, data))
+            return;
+        const attribute = attributePublicName(this, name);
         if (!validAttributeName.test(attribute))
             throw domException("'" + attribute + "' is not a valid attribute name.", "InvalidCharacterError");
         setAttribute(this, attribute, data);
@@ -4430,14 +4127,8 @@ class Element extends Node {
             return;
         if (parent.nodeType === Node.DOCUMENT_NODE)
             throw domException("Cannot replace the document element using outerHTML.", "NoModificationAllowedError");
-        const holder = xmlDocument(this) ? parseContextFragment(parent, value === null ? "" : `${value}`)
-            : this.ownerDocument.createElement("div");
-        if (!xmlDocument(this))
-            holder.innerHTML = value;
-        const next = mh.nextSibling(this);
-        removeNode(this);
-        for (const child of children(holder))
-            insertNode(parent, child, next);
+        const context = parent instanceof Element ? parent : this.ownerDocument.createElement("body");
+        replaceNode(parent, parseContextFragment(context, value === null ? "" : `${value}`), this);
     }
     insertAdjacentHTML(position, html) {
         if (arguments.length < 2)
@@ -4456,12 +4147,12 @@ class Element extends Node {
             insertNode(point.parent, fragment, point.reference);
     }
     insertAdjacentElement(position, element) {
-        if (arguments.length < 2 || !(element instanceof Element))
+        if (arguments.length < 2 || !isNode(element) || mh.nodeType(element) !== 1)
             throw new TypeError("Position and an Element are required.");
         const point = adjacentInsertionPoint(this, String(position).toLowerCase());
         if (!point.parent)
             return null;
-        return insertNode(point.parent, element, point.reference);
+        return insertNode(point.parent, ownNode(element, this), point.reference);
     }
     insertAdjacentText(position, text) {
         if (arguments.length < 2)
@@ -4472,17 +4163,26 @@ class Element extends Node {
         if (point.parent)
             insertNode(point.parent, this.ownerDocument.createTextNode(value), point.reference);
     }
-    matches(selector) { return mh.matches(this, String(selector)); }
-    webkitMatchesSelector(selector) { return this.matches(selector); }
-    closest(selector) {
-        selector = String(selector);
-        for (let node = this; node && mh.nodeType(node) === 1; node = mh.parent(node)) {
-            if (mh.matches(node, selector))
-                return node;
-        }
-        return null;
+    matches(selector) {
+        if (!arguments.length) throw new TypeError("A selector is required.");
+        return mh.matches(this, `${selector}`);
     }
-    getBoundingClientRect() { return boundingClientRect(this.getClientRects()); }
+    webkitMatchesSelector(selector) {
+        if (!arguments.length) throw new TypeError("A selector is required.");
+        return mh.matches(this, `${selector}`);
+    }
+    closest(selector) {
+        if (!arguments.length) throw new TypeError("A selector is required.");
+        return mh.closest(this, String(selector));
+    }
+    checkVisibility(options = {}) {
+        const { opacityProperty, checkOpacity, visibilityProperty, checkVisibilityCSS } = options ?? {};
+        return isShown(elementBrand(this), visibilityProperty || checkVisibilityCSS, opacityProperty || checkOpacity);
+    }
+    getBoundingClientRect() {
+        const bounds = mh.boundingRect(this);
+        return new DOMRect(bounds[0], bounds[1], bounds[2], bounds[3]);
+    }
     getClientRects() {
         const rects = [];
         appendClientRects(rects, mh.clientRects(this));
@@ -4501,65 +4201,16 @@ class Element extends Node {
     scrollIntoView(options) {
         const dictionary = options !== null && (typeof options === "object" || typeof options === "function") ? options : null;
         const behavior = scrollBehavior(dictionary?.behavior);
-        const alignment = (value, fallback) => {
-            if (value === undefined) return fallback;
-            const mode = `${value}`;
-            if (!["start", "center", "end", "nearest"].includes(mode)) throw new TypeError("Invalid scroll alignment.");
-            return mode;
-        };
-        const block = alignment(dictionary?.block, options === false ? "end" : "start");
+        const block = scrollAlignment(dictionary?.block, options === false ? 2 : 0);
         const rawContainer = dictionary?.container;
         const container = rawContainer === undefined ? "all" : `${rawContainer}`;
         if (container !== "all" && container !== "nearest") throw new TypeError("Invalid scroll container.");
-        const inline = alignment(dictionary?.inline, "nearest");
-        if (this.ownerDocument !== document || !this.isConnected || !this.getClientRects().length) return;
-        const closest = container === "nearest";
-        const targetStyle = getComputedStyle(this);
-        const root = document.scrollingElement;
-        const fixed = mh.fixedScrollScope(this);
-        if (fixed === this) return;
-        const boundary = fixed && scrollParent(fixed);
-        let exposure = this.getBoundingClientRect();
-        for (let parent = scrollParent(this); parent; parent = scrollParent(parent)) {
-            if (parent === boundary) break;
-            if (!(parent instanceof Element)) continue;
-            const style = getComputedStyle(parent);
-            const viewportScroll = parent === root;
-            const scrollable = axis => ["hidden", "scroll", "auto", "overlay"].includes(style.getPropertyValue("overflow-" + axis));
-            const xScrollable = viewportScroll || scrollable("x");
-            const yScrollable = viewportScroll || scrollable("y");
-            if (!xScrollable && !yScrollable) continue;
-            const mapRect = (rect, toLocal) => {
-                const values = mh.scrollPortRect(parent, rect.x, rect.y, rect.width, rect.height, toLocal);
-                return values ? new DOMRect(...values) : null;
-            };
-            const target = viewportScroll ? exposure : mapRect(exposure, true);
-            if (!target) continue;
-            const left = viewportScroll ? 0 : parent.clientLeft;
-            const top = viewportScroll ? 0 : parent.clientTop;
-            const width = parent.clientWidth, height = parent.clientHeight;
-            const margin = side => scrollStyleLength(targetStyle, "scroll-margin-" + side, 0);
-            const padding = (side, basis) => scrollStyleLength(style, "scroll-padding-" + side, basis);
-            const x = xScrollable ? scrollAlignment(scrollLogicalAxis(style, block, inline, true),
-                target.left - margin("left"), target.right + margin("right"), left + padding("left", width),
-                left + width - padding("right", width)) : 0;
-            const y = yScrollable ? scrollAlignment(scrollLogicalAxis(style, block, inline, false),
-                target.top - margin("top"), target.bottom + margin("bottom"), top + padding("top", height),
-                top + height - padding("bottom", height)) : 0;
-            if (x || y) {
-                const [previousX, previousY] = mh.elementScrollPosition(parent);
-                const [nextX, nextY] = mh.elementScrollTo(parent, Math.round(previousX + x), Math.round(previousY + y), behavior, true);
-                if (!viewportScroll && !closest) {
-                    const moved = new DOMRect(target.x - (nextX - previousX), target.y - (nextY - previousY), target.width, target.height);
-                    const clipLeft = Math.max(left, moved.left), clipTop = Math.max(top, moved.top);
-                    const clipRight = Math.min(left + width, moved.right), clipBottom = Math.min(top + height, moved.bottom);
-                    const clipped = clipRight > clipLeft && clipBottom > clipTop ?
-                        new DOMRect(clipLeft, clipTop, clipRight - clipLeft, clipBottom - clipTop) : moved;
-                    exposure = mapRect(clipped, false) || exposure;
-                }
-            }
-            if (closest || viewportScroll) break;
-        }
+        const inline = scrollAlignment(dictionary?.inline, 3);
+        mh.reveal(this, block, inline, behavior, container === "nearest" ? 1 : 0);
+    }
+    scrollIntoViewIfNeeded(center = true) {
+        const alignment = center ? centerIfNeeded : 3;
+        mh.reveal(this, alignment, alignment, 0, 0);
     }
     scrollTo(x, y) {
         let behavior = 0;
@@ -4580,7 +4231,7 @@ class Element extends Node {
             x = x.left;
         }
         const [left, top] = mh.elementScrollPosition(this);
-        mh.elementScrollTo(this, left + scrollCoordinate(x), top + scrollCoordinate(y), behavior);
+        mh.elementScrollTo(this, left + scrollCoordinate(x), top + scrollCoordinate(y), behavior, false, true);
     }
     setPointerCapture(identifier) {
         const contact = requireTouchPointer(identifier);
@@ -4609,8 +4260,9 @@ class Element extends Node {
         const slotAssignment = slotValue === undefined ? "named" : `${slotValue}`;
         if (slotAssignment !== "named" && slotAssignment !== "manual")
             throw new TypeError("Invalid slot assignment mode.");
-        const name = this.localName;
-        if (!mh.isHtml(this) || (!shadowHostNames.has(name) && !customNameValid(name)))
+        const data = nodeState.get(this);
+        const definition = data?.customDefinition;
+        if (definition ? !hostsShadow(definition.localName, definition) : !mh.isHtml(this) || !plainHostsShadow(this, mh.localName(this)))
             throw domException("This element cannot host a shadow root.", "NotSupportedError");
         const existing = mh.shadowRoot(this);
         if (existing)
@@ -4619,7 +4271,8 @@ class Element extends Node {
         const root = mh.attachShadow(this, flags);
         if (!root)
             throw domException("This element already has a shadow root.", "NotSupportedError");
-        rootState(root);
+        if (data !== undefined && (data.customState === "precustomized" || data.customState === "custom"))
+            rootState(root).internal = true;
         if (existing) {
             while (root.firstChild)
                 removeNode(root.firstChild);
@@ -4632,37 +4285,110 @@ class Element extends Node {
     }
     get assignedSlot() { return exposedSlot(this); }
 }
+const hostsShadow = (name, definition) => !definition?.disableShadow
+    && (definition?.name === name || shadowHostNames.has(name) || customNameValid(name));
+const plainHostsShadow = (element, name) => shadowHostNames.has(name) && !extendsBuiltInElements
+    || hostsShadow(name, customDefinitionFor(element));
 const shadowHostNames = new Set(["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"]);
 mixin(Element.prototype, parentNodeMixin);
 mixin(Element.prototype, childNodeMixin);
 
-const reflect = (prototype, property, attribute, kind) => {
-    attribute = attribute || property.toLowerCase();
-    if (kind === "boolean") {
-        getter(prototype, property, function () { return mh.getAttribute(this, attribute) !== null; }, function (value) {
-            if (value)
-                setAttribute(this, attribute, "");
-            else
-                removeAttribute(this, attribute);
-        });
-    } else if (kind === "url") {
-        getter(prototype, property, function () {
-            const value = mh.getAttribute(this, attribute);
+const parseInteger = text => {
+    const match = text === null ? null : /^[\t\n\f\r ]*([+-]?[0-9]+)/.exec(text);
+    return match ? +match[1] + 0 : NaN;
+};
+const parseDecimal = text => {
+    const match = text === null ? null : /^[\t\n\f\r ]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(text);
+    const value = match ? +match[1] + 0 : NaN;
+    return Number.isFinite(value) ? value : NaN;
+};
+const largestInteger = 0x7fffffff;
+const finiteNumber = value => {
+    value = +value;
+    if (!Number.isFinite(value))
+        throw new TypeError("The value must be a finite number.");
+    return value;
+};
+const elementAddress = (element, value) => {
+    const base = element.ownerDocument === document ? undefined : element.ownerDocument.baseURI;
+    return (base === undefined ? mh.resolve(value) : urlParts(value, base)?.[0]) ?? value.toWellFormed();
+};
+const reflectedKinds = {
+    string: [value => value ?? "", value => `${value}`],
+    legacyString: [value => value ?? "", value => value === null ? "" : `${value}`],
+    nullable: [value => value, value => value === null || value === undefined ? null : `${value}`],
+    boolean: [value => value !== null, value => value ? "" : null],
+    url: [(value, _, element) => value === null ? "" : elementAddress(element, value), usvValue => usvString(usvValue)],
+    action: [(value, _, element) => value ? elementAddress(element, value) : element.ownerDocument.URL, usvValue => usvString(usvValue)],
+    enumerated: [
+        (value, { values, missing = "", invalid = missing, aliases }) => {
             if (value === null)
-                return "";
-            if (this.ownerDocument !== document) {
-                try { return new URL(value, this.ownerDocument.baseURI).href; } catch (_) { return value; }
-            }
-            const resolved = mh.resolve(value);
-            return resolved === null ? value : resolved;
-        }, function (value) { setAttribute(this, attribute, String(value)); });
-    } else if (kind === "number") {
-        getter(prototype, property, function () {
-            const value = parseInt(mh.getAttribute(this, attribute), 10);
-            return isNaN(value) ? 0 : value;
-        }, function (value) { setAttribute(this, attribute, String(Math.floor(Number(value)) || 0)); });
-    } else {
-        getter(prototype, property, function () { return mh.getAttribute(this, attribute) || ""; }, function (value) { setAttribute(this, attribute, String(value)); });
+                return missing;
+            value = asciiLower(value);
+            return values.includes(value) ? value : aliases?.[value] ?? invalid;
+        },
+        (value, { missing }) => missing === null && (value === null || value === undefined) ? null : `${value}`,
+    ],
+    long: [
+        (value, { fallback = 0 }) => {
+            const number = parseInteger(value);
+            return number >= -largestInteger - 1 && number <= largestInteger ? number : fallback;
+        },
+        value => `${value | 0}`,
+    ],
+    length: [
+        value => {
+            const number = parseInteger(value);
+            return number >= 0 && number <= largestInteger ? number : -1;
+        },
+        value => {
+            value |= 0;
+            if (value < 0)
+                throw domException("The value must not be negative.", "IndexSizeError");
+            return `${value}`;
+        },
+    ],
+    unsigned: [
+        (value, { fallback = 0, positive = false }) => {
+            const number = parseInteger(value);
+            return number >= (positive ? 1 : 0) && number <= largestInteger ? number : fallback;
+        },
+        (value, { fallback = 0, positive = false, strict = false }) => {
+            value >>>= 0;
+            if (strict && value === 0)
+                throw domException("The value must not be zero.", "IndexSizeError");
+            return `${value > largestInteger || (positive && value === 0) ? fallback : value}`;
+        },
+    ],
+    clamped: [
+        (value, { fallback, minimum, maximum }) => {
+            const number = parseInteger(value);
+            return number >= 0 ? Math.min(maximum, Math.max(minimum, number)) : fallback;
+        },
+        (value, { fallback }) => {
+            value >>>= 0;
+            return `${value > largestInteger ? fallback : value}`;
+        },
+    ],
+};
+const reflect = (prototype, property, attribute = property.toLowerCase(), kind = "string", options = {}) => {
+    const [read, write] = reflectedKinds[kind];
+    getter(prototype, property, function () {
+        return read(mh.getAttribute(this, attribute), options, this);
+    }, function (value) {
+        const text = write(value, options);
+        if (text === null)
+            removeAttribute(this, attribute);
+        else
+            setAttribute(this, attribute, text);
+    });
+};
+const reflectAll = (prototype, kinds) => {
+    for (const [kind, names] of Object.entries(kinds)) {
+        for (const name of names.split(" ")) {
+            const [property, attribute] = name.split(":");
+            reflect(prototype, property, attribute, kind);
+        }
     }
 };
 
@@ -4671,12 +4397,38 @@ class DOMStringMap {
 }
 Object.defineProperty(DOMStringMap.prototype, Symbol.toStringTag, { configurable: true, value: "DOMStringMap" });
 global.DOMStringMap = DOMStringMap;
-const datasetAttribute = (property) => {
-    if (/-[a-z]/.test(property))
+const datasetNames = new Map();
+const datasetName = property => {
+    let name = datasetNames.get(property);
+    if (name === undefined) {
+        name = /-[a-z]/.test(property) ? null : "data-" + property.replace(/[A-Z]/g, letter => "-" + letter.toLowerCase());
+        if (datasetNames.size >= 512)
+            datasetNames.clear();
+        datasetNames.set(property, name);
+    }
+    return name;
+};
+const datasetValue = (element, property) => {
+    const name = datasetName(property);
+    return name === null ? null : mh.getAttribute(element, name);
+};
+const datasetAttribute = property => {
+    const name = datasetName(property);
+    if (name === null)
         throw domException("Invalid dataset property name", "SyntaxError");
-    return "data-" + property.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase());
+    return name;
 };
 
+const linesFragment = text => {
+    const fragment = document.createDocumentFragment();
+    text.split(/\r\n|\r|\n/).forEach((line, index) => {
+        if (index)
+            fragment.appendChild(document.createElement("br"));
+        if (line)
+            fragment.appendChild(document.createTextNode(line));
+    });
+    return fragment;
+};
 class HTMLElement extends Element {
     constructor() {
         const definition = customElementDefinitions.get(new.target);
@@ -4687,24 +4439,72 @@ class HTMLElement extends Element {
             if (entry.used)
                 throw domException("The custom element is already constructed.", "InvalidStateError");
             entry.used = true;
-            Object.setPrototypeOf(entry.element, new.target.prototype);
+            const { prototype } = new.target;
+            if (Object.getPrototypeOf(entry.element) !== prototype)
+                Object.setPrototypeOf(entry.element, prototype);
             return entry.element;
         }
-        const element = mh.createElement(definition.localName);
-        Object.setPrototypeOf(element, new.target.prototype);
+        const { prototype } = new.target;
+        if (!definition.formAssociated && definition.localName === definition.name && typeof prototype === "object" && prototype !== null) {
+            const created = mh.createElement(definition.localName, null, prototype, definition.reactions);
+            nodeState.set(created, { customDefinition: definition, customState: "custom" });
+            return created;
+        }
+        const element = mh.createElement(definition.localName, null, prototype);
+        if (Object.getPrototypeOf(element) !== prototype)
+            Object.setPrototypeOf(element, prototype);
         const data = state(element);
         data.customDefinition = definition;
-        data.customState = "custom";
+        customized(element, data);
         if (definition.localName !== definition.name)
             mh.setAttribute(element, "is", definition.name);
         return element;
     }
-    get innerText() { return mh.getText(this); }
-    set innerText(value) { this.textContent = value; }
-    get outerText() { return this.innerText; }
+    attachInternals() {
+        const { customIsValue, customDefinition, customState, internals } = state(this);
+        const name = mh.localName(this);
+        const definition = customDefinition ?? customDefinitionFor(this);
+        if (customIsValue || !definition || definition.name !== name || definition.localName !== name)
+            throw domException("Only an autonomous custom element can have internals.", "NotSupportedError");
+        if (definition.disableInternals)
+            throw domException("The custom element disables its internals.", "NotSupportedError");
+        if (internals)
+            throw domException("The internals of this element are already attached.", "NotSupportedError");
+        if (customState !== "precustomized" && customState !== "custom")
+            throw domException("The custom element is not constructed yet.", "NotSupportedError");
+        return state(this).internals = new ElementInternals(validityKey, this);
+    }
+    get innerText() { return mh.renderedText(this); }
+    set innerText(value) {
+        value = value === null ? "" : `${value}`;
+        if (/[\r\n]/.test(value))
+            this.replaceChildren(linesFragment(value));
+        else
+            this.textContent = value;
+    }
+    get outerText() { return mh.renderedText(this); }
+    set outerText(value) {
+        const parent = this.parentNode;
+        if (!parent)
+            throw domException("The element has no parent.", "NoModificationAllowedError");
+        const { previousSibling: previous, nextSibling: next } = this;
+        const fragment = linesFragment(value === null ? "" : `${value}`);
+        if (!fragment.firstChild)
+            fragment.append("");
+        parent.replaceChild(fragment, this);
+        const joinNext = node => {
+            const following = node?.nextSibling;
+            if (node?.nodeType !== 3 || following?.nodeType !== 3)
+                return;
+            node.appendData(following.data);
+            following.remove();
+        };
+        joinNext(next?.previousSibling);
+        joinNext(previous);
+    }
     get style() {
         const data = state(this);
-        return data.style || (data.style = styleProxy(new CSSStyleDeclaration(this)));
+        return data.style || (data.style = new CSSStyleDeclaration(this));
     }
     set style(value) { this.style.cssText = value; }
     get dataset() {
@@ -4714,7 +4514,7 @@ class HTMLElement extends Element {
             get(target, property) {
                 if (typeof property !== "string")
                     return Reflect.get(target, property);
-                const value = mh.getAttribute(element, "data-" + property.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase()));
+                const value = datasetValue(element, property);
                 return value === null ? Reflect.get(target, property) : value;
             },
             set(target, property, value) {
@@ -4729,12 +4529,12 @@ class HTMLElement extends Element {
                 removeAttribute(element, datasetAttribute(property));
                 return true;
             },
-            has(target, property) { return Reflect.has(target, property) || typeof property === "string" && mh.getAttribute(element, "data-" + property.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase())) !== null; },
+            has(target, property) { return Reflect.has(target, property) || typeof property === "string" && datasetValue(element, property) !== null; },
             ownKeys(target) { return element.getAttributeNames().filter((name) => name.startsWith("data-") && !/[A-Z]/.test(name)).map((name) => name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())).concat(Reflect.ownKeys(target)); },
             getOwnPropertyDescriptor(target, property) {
                 if (typeof property !== "string")
                     return Reflect.getOwnPropertyDescriptor(target, property);
-                const value = mh.getAttribute(element, "data-" + property.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase()));
+                const value = datasetValue(element, property);
                 return value === null ? Reflect.getOwnPropertyDescriptor(target, property) : { value, writable: true, enumerable: true, configurable: true };
             },
             defineProperty(target, property, descriptor) {
@@ -4748,87 +4548,65 @@ class HTMLElement extends Element {
             preventExtensions() { return false; },
         }));
     }
-    get offsetWidth() { return Math.round(mh.rect(this)[2]); }
-    get offsetHeight() { return Math.round(mh.rect(this)[3]); }
-    get offsetTop() {
-        const parent = this.offsetParent;
-        return Math.round(mh.rect(this)[1] - (parent && parent !== document.body ? mh.rect(parent)[1] : 0));
-    }
-    get offsetLeft() {
-        const parent = this.offsetParent;
-        return Math.round(mh.rect(this)[0] - (parent && parent !== document.body ? mh.rect(parent)[0] : 0));
-    }
-    get offsetParent() {
-        if (this.ownerDocument !== document || !this.isConnected || this === document.body || this === document.documentElement)
-            return null;
-        if (mh.computedStyle(this, "display") === "none" || mh.computedStyle(this, "position") === "fixed")
-            return null;
-        for (let node = this.parentElement; node; node = node.parentElement) {
-            if (node === document.body)
-                return node;
-            if (mh.computedStyle(node, "position") !== "static")
-                return node;
-            if (/^(td|th|table)$/.test(mh.localName(node)) && mh.computedStyle(this, "position") === "static")
-                return node;
-        }
-        return document.body;
-    }
+    get offsetWidth() { return Math.round(mh.elementMetric(this, 8)); }
+    get offsetHeight() { return Math.round(mh.elementMetric(this, 9)); }
+    get offsetTop() { return Math.round(mh.elementMetric(this, 7)); }
+    get offsetLeft() { return Math.round(mh.elementMetric(this, 6)); }
+    get offsetParent() { return mh.offsetParent(this); }
     get tabIndex() {
-        const value = parseInt(mh.getAttribute(this, "tabindex"), 10);
-        return isNaN(value) ? (/^(a|button|input|select|textarea)$/.test(this.localName) ? 0 : -1) : value;
+        const value = parseInteger(mh.getAttribute(this, "tabindex"));
+        if (value >= -largestInteger - 1 && value <= largestInteger)
+            return value;
+        return /^(a|area|button|frame|iframe|input|object|select|textarea)$/.test(controlTag(this)) || summaryDetails(this) ? 0 : -1;
     }
-    set tabIndex(value) { setAttribute(this, "tabindex", String(value)); }
-    focus() {
-        if (this.ownerDocument !== document || !this.isConnected || dialogInert(this) || mh.controlDisabled(this))
-            return;
-        if (activeElement === this && !frameFocused)
-            return;
-        const previous = frameFocused ? null : activeElement;
-        if (frameFocused) {
-            activeElement = null;
-            frameFocused = false;
-        } else if (previous && previous !== document.body) {
-            unfocusElement(previous, this);
-        }
-        activeElement = this;
-        mh.focusControl(this, true);
-        if (activeElement !== this)
-            return;
-        const related = previous && previous !== document.body ? previous : null;
-        dispatch(this, trustEvent(new FocusEvent("focus", { composed: true, view: global, relatedTarget: related })));
-        dispatch(this, trustEvent(new FocusEvent("focusin", { bubbles: true, composed: true, view: global, relatedTarget: related })));
-    }
-    blur() {
-        if (activeElement !== this)
-            return;
-        if (frameFocused) {
-            activeElement = null;
-            frameFocused = false;
-            return;
-        }
-        unfocusElement(this, null);
-    }
+    set tabIndex(value) { setAttribute(this, "tabindex", `${value | 0}`); }
+    focus(options) { focusElement(elementBrand(this), !!options?.preventScroll, options?.focusVisible === undefined ? undefined : !!options.focusVisible); }
+    blur() { blurElement(elementBrand(this)); }
     click() {
-        if (mh.controlDisabled(this))
-            return;
-        if (clickInProgress.has(this))
-            return;
-        clickInProgress.add(this);
+        const outerPageScript = runsInsidePageScript;
+        runsInsidePageScript = true;
         try {
-            const event = new PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: global, pointerId: -1 });
-            clickActivation(this, event, false);
+            clickElement(this);
         } finally {
-            clickInProgress.delete(this);
+            runsInsidePageScript = outerPageScript;
         }
     }
 }
 reflect(HTMLElement.prototype, "title");
 reflect(HTMLElement.prototype, "lang");
-reflect(HTMLElement.prototype, "dir");
+reflect(HTMLElement.prototype, "dir", "dir", "enumerated", { values: ["ltr", "rtl", "auto"] });
+reflectAll(HTMLElement.prototype, { boolean: "autofocus inert" });
+reflect(HTMLElement.prototype, "inputMode", "inputmode", "enumerated", { values: ["none", "text", "tel", "url", "email", "numeric", "decimal", "search"] });
+reflect(HTMLElement.prototype, "enterKeyHint", "enterkeyhint", "enumerated", { values: ["enter", "done", "go", "next", "previous", "search", "send"] });
 reflect(HTMLElement.prototype, "accessKey", "accesskey");
 reflect(HTMLElement.prototype, "hidden", "hidden", "boolean");
-reflect(HTMLElement.prototype, "draggable");
-reflect(HTMLElement.prototype, "contentEditable", "contenteditable");
+getter(HTMLElement.prototype, "draggable", function () {
+    const value = asciiLower(mh.getAttribute(this, "draggable") ?? "");
+    if (value === "true" || value === "false")
+        return value === "true";
+    const tag = controlTag(this);
+    return tag === "img" || (tag === "a" && mh.getAttribute(this, "href") !== null);
+}, function (value) { setAttribute(this, "draggable", `${!!value}`); });
+getter(HTMLElement.prototype, "contentEditable", function () {
+    const value = mh.getAttribute(this, "contenteditable");
+    const state = value === null ? "inherit" : asciiLower(value) || "true";
+    return ["true", "false", "plaintext-only"].includes(state) ? state : "inherit";
+}, function (value) {
+    value = asciiLower(`${value}`);
+    if (value === "inherit")
+        removeAttribute(this, "contenteditable");
+    else if (["true", "false", "plaintext-only"].includes(value))
+        setAttribute(this, "contenteditable", value);
+    else
+        throw domException("The value is not a valid editing state.", "SyntaxError");
+});
+reflectAll(Element.prototype, {
+    nullable: "role " + ["Atomic", "AutoComplete", "BrailleLabel", "BrailleRoleDescription", "Busy", "Checked", "ColCount", "ColIndex", "ColIndexText", "ColSpan",
+        "Current", "Description", "Disabled", "Expanded", "HasPopup", "Hidden", "Invalid", "KeyShortcuts", "Label", "Level", "Live", "Modal", "MultiLine",
+        "MultiSelectable", "Orientation", "Placeholder", "PosInSet", "Pressed", "ReadOnly", "Relevant", "Required", "RoleDescription", "RowCount", "RowIndex",
+        "RowIndexText", "RowSpan", "Selected", "SetSize", "Sort", "ValueMax", "ValueMin", "ValueNow", "ValueText"]
+        .map(name => `aria${name}:aria-${name.toLowerCase()}`).join(" "),
+});
 const inheritedAttributeState = (element, attribute, states, fallback) => {
     for (let node = element; node && node.nodeType === 1; node = node.parentNode) {
         const value = mh.getAttribute(node, attribute);
@@ -4857,103 +4635,348 @@ installHandlers(HTMLElement.prototype);
 class SVGElement extends Element {
     get style() {
         const data = state(this);
-        return data.style || (data.style = styleProxy(new CSSStyleDeclaration(this)));
+        return data.style || (data.style = new CSSStyleDeclaration(this));
     }
     get dataset() { return Object.getOwnPropertyDescriptor(HTMLElement.prototype, "dataset").get.call(this); }
     get ownerSVGElement() { return this.closest("svg"); }
 }
 getter(SVGElement.prototype, "nonce", ...nonceAccessors);
+for (const name of ["focus", "blur", "tabIndex"])
+    Object.defineProperty(SVGElement.prototype, name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
 installHandlers(SVGElement.prototype);
+class SVGGraphicsElement extends SVGElement {
+    getBBox() {
+        const bounds = mh.svgBounds(this);
+        return bounds ? new DOMRect(...bounds) : new DOMRect();
+    }
+    getScreenCTM() {
+        const values = mh.svgTransform(this);
+        return values && createMatrix(DOMMatrix, matrix2D(...values), true);
+    }
+}
+class SVGSVGElement extends SVGGraphicsElement {
+    createSVGPoint() { return new DOMPoint(); }
+}
+const svgGraphicsTags = new Set(["a", "circle", "defs", "ellipse", "foreignobject", "g", "image", "line", "path", "polygon", "polyline", "rect", "switch", "symbol", "text", "textpath", "tspan", "use"]);
 
-const activate = (element, userActivated = false, preActivated = false) => {
-    if (element.ownerDocument !== document) return;
-    const anchor = element.closest("a[href], area[href]");
-    if (anchor) {
-        let target = mh.getAttribute(anchor, "target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? "";
-        const rel = asciiLower(mh.getAttribute(anchor, "rel") || "").split(/[\t\n\f\r ]+/);
-        const noreferrer = rel.includes("noreferrer");
-        if (target && !target.startsWith("_") && (noreferrer || rel.includes("noopener")))
-            target = "_blank";
-        const address = mh.resolve(mh.getAttribute(anchor, "href"));
-        if (address !== null)
-            mh.openWindow(address, target || "_self", userActivated, noreferrer ? "no-referrer" : mh.getAttribute(anchor, "referrerpolicy") || "");
+const chosenTarget = (element, target) => {
+    target ??= mh.query(document, "base[target]")?.getAttribute("target") ?? "";
+    if (/[\t\n\r]/.test(target) && target.includes("<"))
+        target = "_blank";
+    const rel = asciiLower(mh.getAttribute(element, "rel") ?? "").split(/[\t\n\f\r ]+/);
+    const noreferrer = rel.includes("noreferrer");
+    const noopener = noreferrer || rel.includes("noopener") || (asciiLower(target) === "_blank" && !rel.includes("opener"));
+    return [target || "_self", noopener, noreferrer];
+};
+const sendPings = (anchor, address) => {
+    for (const token of (mh.getAttribute(anchor, "ping") ?? "").split(/[\t\n\f\r ]+/)) {
+        const receiver = token ? mh.resolve(token) : null;
+        if (receiver === null || !/^https?:/.test(receiver))
+            continue;
+        const headers = ["Content-Type", "text/ping", "Ping-To", address];
+        if (new URL(receiver).origin === global.origin || location.protocol !== "https:")
+            headers.push("Ping-From", document.URL);
+        mh.request("POST", receiver, headers, "PING", () => {}, { __proto__: null, mode: "no-cors", credentials: "include", referrer: "", keepalive: true, auditsLink: true }, true);
+    }
+};
+const activate = (element, userActivated = false, bubbles = true) => {
+    const subject = mh.clickSubject(element, bubbles);
+    if (subject === undefined)
+        return;
+    const name = subject === null ? "" : mh.localName(subject);
+    if (name === "a" || name === "area") {
+        const anchor = subject;
+        const [target, noopener, noreferrer] = chosenTarget(anchor, mh.getAttribute(anchor, "target"));
+        const address = mh.resolve(mh.getAttribute(anchor, "href") ?? mh.getAttribute(anchor, "xlink:href"));
+        if (address === null)
+            return;
+        const policy = noreferrer ? "no-referrer" : mh.getAttribute(anchor, "referrerpolicy") || "";
+        const download = mh.getAttribute(anchor, "download");
+        if (mh.getAttribute(anchor, "ping"))
+            sendPings(anchor, address);
+        if (download === null || !mh.download(address, download, policy))
+            mh.openWindow(address, target, userActivated, policy, noopener);
         return;
     }
-    activateControl(element, preActivated);
+    activateControl(element, subject);
 };
-const clickInProgress = new WeakSet();
-const legacyPreActivation = target => {
-    if (!(target instanceof Element) || target.localName !== "input" || mh.controlDisabled(target))
-        return null;
-    const type = (mh.getAttribute(target, "type") || "").toLowerCase();
+const isInDocument = node => mh.nodeType(mh.composedRoot(node)) === 9;
+let keyboardFocus = false, visibleFocus = true;
+const focusByPointer = element => {
+    keyboardFocus = false;
+    focusElement(element, false, null);
+};
+const takesKeyboardInput = element => {
+    const tag = controlTag(element);
+    if (tag === "input")
+        return !formTypeIn(pointerOnlyTypes, formControlType(element, "input"));
+    return tag === "textarea" || tag === "select" || mh.closest(element, "[contenteditable]:not([contenteditable=false i])") !== null;
+};
+const focusElement = (element, preventScroll = false, focusVisible = undefined) => {
+    if (nodeDocument(element) !== document || !isInDocument(element))
+        return;
+    const label = controlTag(element) === "label";
+    if (activeElement === element && !frameFocused && !mh.shadowRoot(element) && !label) {
+        mh.focusControl(element, true);
+        return;
+    }
+    const control = label ? labeledControl(element) : null;
+    const target = focusTarget(element) ?? (control ? focusTarget(control) : null);
+    if (target === null)
+        return;
+    if (target !== element)
+        return focusElement(target, preventScroll, focusVisible);
+    if (activeElement === element && !frameFocused)
+        return;
+    const previous = frameFocused ? null : activeElement;
+    if (frameFocused) {
+        activeElement = null;
+        frameFocused = false;
+    } else if (previous && previous !== document.body) {
+        unfocusElement(previous, element);
+    }
+    activeElement = element;
+    if (typeof focusVisible !== "boolean")
+        visibleFocus = takesKeyboardInput(element) || (focusVisible !== null && (keyboardFocus || visibleFocus || !previous || previous === document.body));
+    mh.focusControl(element, true, focusVisible ?? visibleFocus);
+    if (activeElement !== element)
+        return;
+    const related = previous && previous !== document.body ? previous : null;
+    dispatch(element, trustEvent(new FocusEvent("focus", { composed: true, view: global, relatedTarget: related })));
+    dispatch(element, trustEvent(new FocusEvent("focusin", { bubbles: true, composed: true, view: global, relatedTarget: related })));
+    if (!preventScroll && activeElement === element)
+        mh.reveal(element, centerIfNeeded, centerIfNeeded, 0, 0);
+};
+const blurElement = element => {
+    if (activeElement !== element)
+        return;
+    if (frameFocused) {
+        activeElement = null;
+        frameFocused = false;
+        return;
+    }
+    unfocusElement(element, null);
+};
+const clicksInProgress = [];
+const clickTraits = { refused: -1, disabled: 1, idle: 2, checkbox: 4, checked: 8, indeterminate: 16, connected: 32 };
+const syntheticClickInit = Object.freeze({ __proto__: null, bubbles: true, cancelable: true, composed: true, view: global, pointerId: -1 });
+class SyntheticClickState {
+    constructor() {
+        this.type = "click";
+        this.bubbles = this.cancelable = this.composed = true;
+        this.defaultPrevented = false;
+        this.target = this.currentTarget = null;
+        this.eventPhase = 0;
+        this.trusted = false;
+        this.timeStamp = mh.now();
+        this.stopped = this.immediate = this.dispatching = this.uninitialized = this.passive = false;
+        this.path = null;
+    }
+}
+const shareClickFields = (names, value) => {
+    for (const name of names)
+        SyntheticClickState.prototype[name] = value;
+};
+shareClickFields(["detail", "screenX", "screenY", "clientX", "clientY", "movementX", "movementY", "button", "buttons", "pressure", "tangentialPressure",
+    "tiltX", "tiltY", "azimuthAngle", "twist", "persistentDeviceId"], 0);
+shareClickFields(["ctrlKey", "shiftKey", "altKey", "metaKey", "isPrimary"], false);
+shareClickFields(["width", "height"], 1);
+shareClickFields(["view"], syntheticClickInit.view);
+shareClickFields(["relatedTarget"], null);
+shareClickFields(["modifiers"], extendedModifierInit(syntheticClickInit));
+shareClickFields(["pointerId"], syntheticClickInit.pointerId);
+shareClickFields(["altitudeAngle"], Math.PI / 2);
+shareClickFields(["pointerType"], "");
+const syntheticClick = () => {
+    preparedState = new SyntheticClickState();
+    return new PointerEvent("click", syntheticClickInit, preparedState);
+};
+const heardRoute = (target, type, composed) => {
+    const route = mh.eventRoute(target, type, routeOptions(type, composed, true));
+    return route === null || route.length === 1 ? null : route;
+};
+const inputEventInit = Object.freeze({ __proto__: null, bubbles: true, composed: true });
+const changeEventInit = Object.freeze({ __proto__: null, bubbles: true });
+const announceControlChange = control => {
+    const inputRoute = heardRoute(control, "input", true);
+    if (inputRoute !== null)
+        dispatch(control, trustEvent(new Event("input", inputEventInit)), inputRoute);
+    const changeRoute = heardRoute(control, "change", false);
+    if (changeRoute !== null)
+        dispatch(control, trustEvent(new Event("change", changeEventInit)), changeRoute);
+};
+const cancelActivation = (element, checked, indeterminate, previousRadio = null) => {
+    const type = formControlType(element, "input");
     if (type === "checkbox") {
-        const checked = target.checked, indeterminate = target.indeterminate;
-        target.checked = !checked;
-        target.indeterminate = false;
-        return () => {
-            target.checked = checked;
-            target.indeterminate = indeterminate;
-        };
+        setChecked(element, checked);
+        mh.controlIndeterminate(element, indeterminate);
+    } else if (type === "radio") {
+        if (previousRadio && radioGroup(element).includes(previousRadio))
+            setChecked(previousRadio, true);
+        else
+            setChecked(element, false);
+    }
+};
+const clickCheckbox = (element, traits) => {
+    const route = heardRoute(element, "click", true);
+    if (route !== null) {
+        if (!dispatch(element, syntheticClick(), route)) {
+            cancelActivation(element, (traits & clickTraits.checked) !== 0, (traits & clickTraits.indeterminate) !== 0);
+            return;
+        }
+        traits = mh.clickTraits(element, false);
+        if (!(traits & clickTraits.checkbox)) {
+            activate(element);
+            return;
+        }
+    }
+    if (traits & clickTraits.connected)
+        announceControlChange(element);
+};
+const clickElement = element => {
+    if (clicksInProgress.length !== 0 && clicksInProgress.includes(element))
+        return;
+    const traits = mh.clickTraits(element, true);
+    if (traits === clickTraits.refused)
+        throw illegalInvocation();
+    if (traits & clickTraits.disabled)
+        return;
+    clicksInProgress.push(element);
+    try {
+        if (traits & clickTraits.checkbox)
+            clickCheckbox(element, traits);
+        else if (traits & clickTraits.idle)
+            clickIdleElement(element);
+        else
+            clickActivation(element, syntheticClick(), false);
+    } finally {
+        clicksInProgress.pop();
+    }
+};
+const clickIdleElement = element => {
+    const route = heardRoute(element, "click", true);
+    if (route !== null && dispatch(element, syntheticClick(), route) && !(mh.clickTraits(element, false) & clickTraits.idle))
+        activate(element);
+};
+const legacyPreActivation = (origin, target = origin instanceof Element ? mh.clickSubject(origin) : null) => {
+    if (!target || controlTag(target) !== "input")
+        return null;
+    const type = formControlType(target, "input");
+    const checked = mh.controlChecked(target), indeterminate = mh.controlIndeterminate(target);
+    if (type === "checkbox") {
+        setChecked(target, !checked);
+        mh.controlIndeterminate(target, false);
+        return () => cancelActivation(target, checked, indeterminate);
     }
     if (type === "radio") {
-        const name = target.name;
-        const scope = target.form ?? Node.prototype.getRootNode.call(target);
-        const previous = target.checked ? target : name && scope.querySelectorAll
-            ? Array.prototype.find.call(scope.querySelectorAll("input"), input => input !== target && input.checked
-                && input.name === name && input.form === target.form && (mh.getAttribute(input, "type") || "").toLowerCase() === "radio") ?? null
-            : null;
-        target.checked = true;
-        return () => {
-            if (previous)
-                previous.checked = true;
-            else
-                target.checked = false;
-        };
+        const previous = checked ? target : radioGroup(target).find(radio => radio !== target && mh.controlChecked(radio)) ?? null;
+        setChecked(target, true);
+        return () => cancelActivation(target, checked, indeterminate, previous);
     }
     return null;
 };
-const clickActivation = (target, event, userActivated) => {
-    const revert = legacyPreActivation(target);
-    const proceed = dispatch(target, event);
-    if (proceed)
-        activate(target, userActivated, revert !== null);
+const heldSubmissions = new Map();
+const holdSubmission = (target, control = target instanceof Element ? mh.clickSubject(target) : null) => {
+    const tag = control ? controlTag(control) : "";
+    const type = tag === "button" || tag === "input" ? formControlType(control, tag) : "";
+    const form = type === "submit" || type === "image" ? formOwner(control) : null;
+    if (!form || heldSubmissions.has(form))
+        return null;
+    heldSubmissions.set(form, null);
+    return () => {
+        const start = heldSubmissions.get(form);
+        heldSubmissions.delete(form);
+        start?.();
+    };
+};
+const clickActivation = (target, event, userActivated, origin = target) => {
+    const { bubbles } = event;
+    const subject = mh.clickSubject(target, bubbles);
+    const release = subject ? holdSubmission(target, subject) : null;
+    const revert = subject ? legacyPreActivation(target, subject) : null;
+    if (!release)
+        return runClickActivation(target, event, userActivated, revert, origin, bubbles);
+    try {
+        return runClickActivation(target, event, userActivated, revert, origin, bubbles);
+    } finally {
+        release();
+    }
+};
+const runClickActivation = (target, event, userActivated, revert, origin, bubbles) => {
+    const proceed = dispatch(origin, event);
+    if (proceed) {
+        if (controlTag(target) === "input" && formControlType(target, "input") === "image") {
+            const { clientX, clientY, pointerId } = event;
+            const [left, top] = mh.rect(target);
+            activationPoints.set(target, pointerId === -1 ? [0, 0] : [clientX - left, clientY - top].map(value => Math.max(0, Math.round(value))));
+        }
+        activate(target, userActivated, bubbles);
+    }
     else if (revert)
         revert();
     return proceed;
 };
-const activateControl = (element, preActivated = false) => {
-    const control = element.closest("button, input, label");
-    if (!control && mh.mediaAvailable()) {
-        const media = element.closest("audio[controls], video[controls]");
-        if (media) {
-            if (media.paused) media.play().catch(() => {});
-            else media.pause();
-            return;
+const activationPoints = new WeakMap();
+const isInteractive = element => {
+    const tag = controlTag(element);
+    if (!tag)
+        return false;
+    if (/^(button|details|embed|iframe|label|select|textarea)$/.test(tag))
+        return true;
+    const required = { a: "href", audio: "controls", video: "controls", img: "usemap" }[tag];
+    return required !== undefined && mh.getAttribute(element, required) !== null || !Number.isNaN(parseInteger(mh.getAttribute(element, "tabindex")))
+        || tag === "input" && formControlType(element, "input") !== "hidden";
+};
+const interactiveContent = "a[href], button, input, label, summary, details, select, textarea, iframe, embed, audio[controls], video[controls], img[usemap], object[usemap]";
+const activateControl = (element, control = mh.closest(element, interactiveContent)) => {
+    control ??= mh.closest(element, "audio[controls], video[controls]");
+    const tag = control ? mh.localName(control) : "";
+    if ((tag === "audio" || tag === "video") && control instanceof htmlClasses.HTMLMediaElement) {
+        if (mh.mediaAvailable()) {
+            if (control.paused) control.play().catch(() => {});
+            else control.pause();
         }
-    }
-    if (control && control.localName === "label") {
-        const target = control.control;
-        if (target && target !== element && !target.contains(element))
-            target.click();
         return;
     }
-    if (control) {
-        if (mh.controlDisabled(control))
-            return;
-        const type = (mh.getAttribute(control, "type") || (control.localName === "button" ? "submit" : "text")).toLowerCase();
-        const form = control.form;
-        if (!preActivated && type === "checkbox")
-            control.checked = !control.checked;
-        else if (!preActivated && type === "radio")
-            control.checked = true;
-        if ((type === "checkbox" || type === "radio") && control.isConnected) {
-            dispatch(control, trustEvent(new Event("input", { bubbles: true, composed: true })));
-            dispatch(control, trustEvent(new Event("change", { bubbles: true })));
+    if (tag === "label") {
+        for (let inner = element; inner !== control; inner = mh.parent(inner)) {
+            if (isInteractive(inner))
+                return;
         }
-        if (form && (type === "submit" || type === "image"))
-            form.requestSubmit(control);
-        else if (form && type === "reset")
-            form.reset();
+        const target = labeledControl(control);
+        const button = target ? null : closestControlAncestor(control, "button");
+        if (target && target !== element && !mh.contains(target, element)) {
+            if (!mh.controlDisabled(target))
+                focusElement(target, false, keyboardFocus ? undefined : null);
+            clickElement(target);
+        }
+        else if (button)
+            activateControl(element, button);
+        return;
+    }
+    if (tag === "summary" || tag === "details") {
+        const details = summaryDetails(control);
+        if (details)
+            setDetailsOpen(details, !isOpen(details));
+        return;
+    }
+    if (tag === "button" || tag === "input") {
+        const type = (mh.getAttribute(control, "type") || (tag === "button" ? "submit" : "text")).toLowerCase();
+        if (type !== "checkbox" && type !== "radio" && mh.controlDisabled(control))
+            return;
+        if (tag === "input" && type === "file") {
+            chooseFiles(control);
+            return;
+        }
+        const form = type === "submit" || type === "image" || type === "reset" ? formOwner(control) : null;
+        if ((type === "checkbox" || type === "radio") && isInDocument(control))
+            announceControlChange(control);
+        if (form && type !== "reset")
+            requestFormSubmission(form, control);
+        else if (form)
+            resetForm(form);
+        else if (popoverInvoker(control))
+            activatePopoverTarget(control, element);
     }
 };
 
@@ -4978,7 +5001,7 @@ const pointerEventFor = (contact, target, type, button = -1, relatedTarget = nul
     const position = previous || { touch: contact.touch, timestamp: contact.timestamp, pressure: contact.buttons ? 0.5 : 0 };
     const samples = positions?.map(point => makeTouchPointer(contact, type, button, relatedTarget, point));
     const event = makeTouchPointer(contact, type, button, relatedTarget, position, samples);
-    if (samples) trustedPointerSamples.set(event, samples);
+    if (samples) eventSlot(event).samples = samples;
     if (type !== "pointerrawupdate" && type !== "pointercancel")
         contact.lastPointer = position;
     return dispatch(target, event);
@@ -5035,7 +5058,7 @@ const dispatchTouchMouse = (contact, target, type, relatedTarget = null) => {
     return dispatch(target, event);
 };
 const mouseBoundary = (contact, target) => {
-    const previous = mouseHover && mouseHover.isConnected ? mouseHover : null;
+    const previous = mouseHover && isInDocument(mouseHover) ? mouseHover : null;
     if (previous === target) return;
     const oldPath = pointerAncestors(previous), newPath = pointerAncestors(target);
     let oldIndex = oldPath.length, newIndex = newPath.length;
@@ -5053,24 +5076,144 @@ const mouseBoundary = (contact, target) => {
     while (newIndex)
         dispatchTouchMouse(contact, newPath[--newIndex], "mouseenter", previous);
 };
-const activateTouch = (contact, target) => {
-    if (!(target instanceof Element) || !target.isConnected || target.closest("button, input, select, textarea")?.matches(":disabled"))
+const choiceHeading = 1, choiceEnabled = 2, choiceChosen = 4;
+let openedChoices = null;
+const isRendered = element => getComputedStyle(element).display !== "none";
+const openChoices = select => {
+    if (!isInDocument(select) || mh.controlDisabled(select))
         return;
+    const options = [], labels = [], flags = [];
+    let group = null, groupShown = true, groupDisabled = false;
+    const list = (option, label, flag) => {
+        options.push(option);
+        labels.push(label.replace(/[\t\n\f\r ]+/g, " ").trim());
+        flags.push(flag);
+    };
+    for (const option of selectOptions(select)) {
+        const parent = closestControlAncestor(option, "optgroup");
+        if (parent !== group) {
+            group = parent;
+            groupShown = !group || isRendered(group);
+            groupDisabled = !!group && mh.getAttribute(group, "disabled") !== null;
+            if (group && groupShown)
+                list(null, mh.getAttribute(group, "label") ?? "", choiceHeading);
+        }
+        if (!groupShown || !isRendered(option))
+            continue;
+        const enabled = !groupDisabled && mh.getAttribute(option, "disabled") === null;
+        list(option, mh.getAttribute(option, "label") || collapsedText(option),
+            (enabled ? choiceEnabled : 0) | (mh.controlChecked(option) ? choiceChosen : 0));
+    }
+    openedChoices = { select, options, flags };
+    mh.openChoices(select, mh.getAttribute(select, "multiple") !== null, labels, flags);
+};
+let openedFiles = null;
+const chooseFiles = input => {
+    if (!mh.userActivated()) {
+        console.warn("A file chooser can only be shown after a user action.");
+        return;
+    }
+    openedFiles = input;
+    mh.chooseFiles(input, mh.getAttribute(input, "accept") ?? "", mh.getAttribute(input, "capture"), mh.getAttribute(input, "multiple") !== null);
+};
+const finishFiles = entries => {
+    const input = openedFiles;
+    openedFiles = null;
+    if (!input || formControlType(input, "input") !== "file")
+        return;
+    const files = [];
+    for (let index = 0; index < entries.length; index += 4) {
+        const [contents, name, type, modified] = entries.slice(index, index + 4);
+        files.push(createFile(new Uint8Array(contents), name, type, modified));
+    }
+    if (!files.length) {
+        dispatch(input, trustEvent(new Event("cancel", { bubbles: true })));
+        return;
+    }
+    setFiles(input, new FileList(fileListKey, files));
+    dispatch(input, trustEvent(new Event("input", { bubbles: true, composed: true })));
+    dispatch(input, trustEvent(new Event("change", { bubbles: true })));
+};
+const reachesTopWindow = () => {
+    try {
+        return global.top.document !== undefined;
+    } catch {
+        return false;
+    }
+};
+const showControlPicker = control => {
+    const tag = controlTag(control), type = tag === "input" ? formControlType(control, "input") : tag;
+    if (mh.controlDisabled(control) || (tag === "input" && mh.getAttribute(control, "readonly") !== null && formTypeIn(readOnlyTypes, type)))
+        throw domException("The control cannot be changed.", "InvalidStateError");
+    if (type !== "file" && type !== "color" && !reachesTopWindow())
+        throw domException("The picker cannot be shown in a frame of another origin.", "SecurityError");
+    if (!mh.userActivated())
+        throw domException("The picker can only be shown after a user action.", "NotAllowedError");
+    if (tag === "select" && !isRendered(control))
+        throw domException("The control is not rendered.", "NotSupportedError");
+    if (type === "file")
+        chooseFiles(control);
+    else if (tag === "select")
+        openChoices(control);
+};
+const finishChoices = positions => {
+    const { select, options, flags } = openedChoices ?? {};
+    openedChoices = null;
+    if (!positions || !select || !isInDocument(select) || mh.controlDisabled(select))
+        return;
+    const present = selectOptions(select);
+    const wanted = new Set(positions.filter(position => flags[position] & choiceEnabled).map(position => options[position]));
+    const multiple = mh.getAttribute(select, "multiple") !== null;
+    const listed = new Set(options.filter((option, position) => flags[position] & choiceEnabled));
+    const before = chosenOptions(select);
+    if (multiple) {
+        for (const option of present)
+            if (listed.has(option) && mh.controlChecked(option) !== wanted.has(option))
+                mh.setControlChecked(option, wanted.has(option));
+    } else {
+        const picked = present.find(option => wanted.has(option));
+        if (!picked || picked === before[0])
+            return;
+        for (const option of present)
+            mh.setControlChecked(option, option === picked, option !== picked);
+    }
+    const after = chosenOptions(select);
+    if (after.length === before.length && after.every((option, index) => option === before[index]))
+        return;
+    dispatch(select, trustEvent(new Event("input", { bubbles: true, composed: true })));
+    dispatch(select, trustEvent(new Event("change", { bubbles: true })));
+};
+const activateTouch = (contact, target) => {
+    keyboardFocus = false;
+    if (!(target instanceof Element) || !isInDocument(target))
+        return;
+    const pressed = mh.closest(target, "button, input, select, textarea");
+    if (pressed && mh.matches(pressed, ":disabled"))
+        return;
+    let pressedSelect = null;
     if (!contact.suppressMouse) {
         mouseBoundary(contact, target);
         dispatchTouchMouse(contact, target, "mousemove");
         if (dispatchTouchMouse(contact, target, "mousedown")) {
-            const control = target.closest("button, input, select, textarea, [tabindex]");
-            if (control) control.focus();
-            else if (activeElement) activeElement.blur();
+            const control = mh.closest(target, "button, input, select, textarea, summary, [tabindex], [contenteditable]:not([contenteditable=false i])");
+            if (control) {
+                mh.placeFieldCaret(control, contact.touch.clientX, contact.touch.clientY);
+                focusByPointer(control);
+            } else {
+                if (activeElement) blurElement(activeElement);
+                mh.windowAction(mh.currentFrameId(), 1);
+            }
+            pressedSelect = mh.closest(target, "select");
         }
         dispatchTouchMouse(contact, target, "mouseup");
     }
     const revert = legacyPreActivation(target);
     if (pointerEventFor(contact, target, "click", 0))
-        activate(target, true, revert !== null);
+        activate(target, true);
     else if (revert)
         revert();
+    if (pressedSelect)
+        openChoices(pressedSelect);
 };
 const stopSelectionHold = contact => {
     if (!contact.selectionHold) return;
@@ -5221,6 +5364,7 @@ mh.registerTouch((phase, rows, cancelable) => {
         if (!contact.pointerActive) continue;
         if (phase === 0) {
             pointerBoundary(contact, contact.target);
+            contact.dismissal = openPopovers.size ? pressedPopover(contact.target) : undefined;
             contact.pendingCapture = contact.target instanceof Element ? contact.target : null;
             contact.suppressMouse = !pointerEventFor(contact, contact.target, "pointerdown", 0);
         } else {
@@ -5234,6 +5378,8 @@ mh.registerTouch((phase, rows, cancelable) => {
                 const captured = contact.capture;
                 contact.buttons = 0;
                 if (phase === 2) mh.notifyUserActivation();
+                if (phase === 2 && contact.dismissal !== undefined && !contact.movedPastSlop && pressedPopover(hit) === contact.dismissal)
+                    hidePopoversAbove(contact.dismissal, false, true);
                 pointerEventFor(contact, target, phase === 2 ? "pointerup" : "pointercancel", phase === 2 ? 0 : -1, null, previous);
                 contact.pendingCapture = null;
                 updatePointerCapture(contact, null);
@@ -5308,9 +5454,16 @@ const tagClasses = Object.create(null);
 defineElementClass("HTMLAnchorElement", ["a"], (base) => class extends base {
     get text() { return this.textContent; }
     set text(value) { this.textContent = value; }
-    toString() { return this.href; }
+    toString() {
+        if (!(this instanceof htmlClasses.HTMLAnchorElement) && !(this instanceof htmlClasses.HTMLAreaElement))
+            throw illegalInvocation();
+        return this.href;
+    }
 });
 defineElementClass("HTMLAreaElement", ["area"]);
+defineTokenList(Element.prototype, "part", "part");
+defineTokenList(htmlClasses.HTMLAnchorElement.prototype, "relList", "rel");
+defineTokenList(htmlClasses.HTMLAreaElement.prototype, "relList", "rel");
 for (const prototype of [htmlClasses.HTMLAnchorElement.prototype, htmlClasses.HTMLAreaElement.prototype]) {
     reflect(prototype, "href", "href", "url");
     reflect(prototype, "target");
@@ -5318,17 +5471,27 @@ for (const prototype of [htmlClasses.HTMLAnchorElement.prototype, htmlClasses.HT
     reflect(prototype, "download");
     reflect(prototype, "hreflang");
     reflect(prototype, "type");
-    for (const part of ["protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin", "username", "password"])
-        getter(prototype, part, function () {
-            const href = this.href;
-            if (!href)
-                return "";
-            try {
-                return new URL(href)[part];
-            } catch (error) {
-                return "";
-            }
+    for (const part of ["protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin", "username", "password"]) {
+        const read = element => {
+            const { href } = element;
+            return mh.getAttribute(element, "href") === null ? null : mh.urlParts(href);
+        };
+        Object.defineProperty(prototype, part, {
+            get() {
+                const parts = read(this);
+                return parts ? readUrlPart[part](parts) : part === "protocol" ? ":" : "";
+            },
+            set: part === "origin" ? undefined : function (value) {
+                value = usvString(value);
+                const parts = read(this);
+                const changed = parts && mh.setUrlPart(parts[0], urlPart[part], value);
+                if (changed)
+                    setAttribute(this, "href", changed[0]);
+            },
+            enumerable: true,
+            configurable: true,
         });
+    }
 }
 const loadedImages = new WeakSet();
 defineElementClass("HTMLImageElement", ["img"], (base) => class extends base {
@@ -5341,7 +5504,7 @@ defineElementClass("HTMLImageElement", ["img"], (base) => class extends base {
         const value = parseInt(mh.getAttribute(this, "width"), 10);
         return isNaN(value) ? mh.imageState(this)[0] : value;
     }
-    set width(value) { setAttribute(this, "width", String(value)); }
+    set width(value) { setAttribute(this, "width", reflectedKinds.unsigned[1](value, {})); }
     get height() {
         const rect = mh.rect(this);
         if (rect[2] || rect[3])
@@ -5349,7 +5512,9 @@ defineElementClass("HTMLImageElement", ["img"], (base) => class extends base {
         const value = parseInt(mh.getAttribute(this, "height"), 10);
         return isNaN(value) ? mh.imageState(this)[1] : value;
     }
-    set height(value) { setAttribute(this, "height", String(value)); }
+    set height(value) { setAttribute(this, "height", reflectedKinds.unsigned[1](value, {})); }
+    get x() { return Math.round(mh.elementMetric(this, 10)); }
+    get y() { return Math.round(mh.elementMetric(this, 11)); }
     get complete() { return mh.imageState(this)[2] !== 0; }
     get currentSrc() { return mh.imageState(this)[3]; }
     decode() {
@@ -5360,17 +5525,17 @@ defineElementClass("HTMLImageElement", ["img"], (base) => class extends base {
             return Promise.reject(domException("The source image cannot be decoded.", "EncodingError"));
         return new Promise((resolve, reject) => {
             const done = () => {
-                this.removeEventListener("load", done);
-                this.removeEventListener("error", fail);
+                removeListener.call(this, "load", done);
+                removeListener.call(this, "error", fail);
                 resolve();
             };
             const fail = () => {
-                this.removeEventListener("load", done);
-                this.removeEventListener("error", fail);
+                removeListener.call(this, "load", done);
+                removeListener.call(this, "error", fail);
                 reject(domException("The source image cannot be decoded.", "EncodingError"));
             };
-            this.addEventListener("load", done);
-            this.addEventListener("error", fail);
+            addListener.call(this, "load", done);
+            addListener.call(this, "error", fail);
         });
     }
 });
@@ -5386,22 +5551,18 @@ reflect(htmlClasses.HTMLImageElement.prototype, "src", "src", "url");
 reflect(htmlClasses.HTMLImageElement.prototype, "srcset");
 reflect(htmlClasses.HTMLImageElement.prototype, "sizes");
 reflect(htmlClasses.HTMLImageElement.prototype, "alt");
-reflect(htmlClasses.HTMLImageElement.prototype, "loading");
-reflect(htmlClasses.HTMLImageElement.prototype, "decoding");
-reflect(htmlClasses.HTMLImageElement.prototype, "crossOrigin", "crossorigin");
 reflect(htmlClasses.HTMLImageElement.prototype, "useMap", "usemap");
 reflect(htmlClasses.HTMLImageElement.prototype, "isMap", "ismap", "boolean");
 
 const listedFormElements = "button, fieldset, input, object, output, select, textarea";
 const applyFormIntrinsic = Reflect.apply;
-const formSetHas = Set.prototype.has;
-const formMapGet = Map.prototype.get;
 const formWeakMapGet = WeakMap.prototype.get;
 const formRegExpExec = RegExp.prototype.exec;
 const formStringSplit = String.prototype.split;
 const formStringPadEnd = String.prototype.padEnd;
 const formStringPadStart = String.prototype.padStart;
 const formStringSlice = String.prototype.slice;
+const formStringIndexOf = String.prototype.indexOf;
 const formStringReplace = String.prototype.replace;
 const formCharCodeAt = String.prototype.charCodeAt;
 const formFromCharCode = String.fromCharCode;
@@ -5418,7 +5579,8 @@ const formMax = Math.max;
 const formBigInt = BigInt;
 const formNumberConstructor = Number;
 const formExec = (pattern, value) => applyFormIntrinsic(formRegExpExec, pattern, [value]);
-const formTypeIn = (types, type) => applyFormIntrinsic(formSetHas, types, [type]);
+const typeTable = types => Object.assign({ __proto__: null }, ...types.map(type => ({ [type]: true })));
+const formTypeIn = (types, type) => types[type] === true;
 const formWeakGet = (map, key) => applyFormIntrinsic(formWeakMapGet, map, [key]);
 const formAsciiLower = value => {
     let result = "";
@@ -5436,12 +5598,7 @@ const formAsciiTrim = value => {
     return applyFormIntrinsic(formStringSlice, value, [start, end]);
 };
 const controlTag = node => mh.isHtml(node) ? mh.localName(node) : "";
-const closestControlAncestor = (element, tag) => {
-    for (let node = mh.parent(element); node; node = mh.parent(node)) {
-        if (controlTag(node) === tag) return node;
-    }
-    return null;
-};
+const closestControlAncestor = (element, tag) => mh.closestControl(element, tag);
 const visitDescendants = (root, visit) => {
     let node = mh.firstChild(root);
     while (node) {
@@ -5457,26 +5614,56 @@ const visitDescendants = (root, visit) => {
     }
     return false;
 };
-const formInputTypes = new Set(["hidden", "text", "search", "tel", "url", "email", "password", "date", "month",
-    "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button"]);
-const inputDefaultTypes = new Set(["hidden", "submit", "image", "reset", "button", "checkbox", "radio"]);
+const setChecked = (element, checked) => {
+    mh.setControlChecked(element, checked);
+    if (!checked || formControlType(element, "input") !== "radio" || !mh.getAttribute(element, "name"))
+        return;
+    for (const other of radioGroup(element)) {
+        if (other !== element)
+            mh.setControlChecked(other, false);
+    }
+};
+const inputDefaultTypes = typeTable(["hidden", "submit", "image", "reset", "button", "checkbox", "radio"]);
+const labelableTags = new Set(["button", "input", "meter", "output", "progress", "select", "textarea"]);
+const isLabelable = element => {
+    const tag = controlTag(element);
+    return labelableTags.has(tag) && (tag !== "input" || formControlType(element, "input") !== "hidden") || isFormAssociated(element);
+};
+const labeledControl = label => {
+    const wanted = mh.getAttribute(label, "for");
+    if (wanted !== null) {
+        const element = mh.byId(wanted, mh.composedRoot(label, false));
+        return element && isLabelable(element) ? element : null;
+    }
+    let control = null;
+    visitDescendants(label, node => {
+        if (isLabelable(node))
+            control = node;
+        return !!control;
+    });
+    return control;
+};
+const autofill = {
+    get autocomplete() { return autofillValue(this); },
+    set autocomplete(value) { setAttribute(this, "autocomplete", `${value}`); },
+};
+const labelsOf = element => sameNodeCollection(element, "labels", () => mh.queryAll(mh.composedRoot(element, false), "label").filter(label => labeledControl(label) === element));
+const labelable = {
+    get labels() {
+        return isLabelable(this) ? labelsOf(this) : null;
+    },
+};
+const submission = [["formAction", "formaction", "action"], ["formTarget", "formtarget"], ["formNoValidate", "formnovalidate", "boolean"]];
+const encodings = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
 const inputValueMode = type => type === "file" ? 2 : formTypeIn(inputDefaultTypes, type) ? 1 : 0;
+const inputTypes = mh.inputTypes();
 const formControlType = (element, tag) => {
+    if (tag === "input") return inputTypes[mh.inputType(element)];
     const type = formAsciiLower(mh.getAttribute(element, "type") ?? "");
-    if (tag === "input") return formTypeIn(formInputTypes, type) ? type : "text";
     if (tag === "button") return type === "button" || type === "reset" ? type : "submit";
     return tag;
 };
-const formOwner = (element) => {
-    const id = mh.getAttribute(element, "form");
-    if (id === null)
-        return closestControlAncestor(element, "form");
-    if (!id)
-        return null;
-    const root = mh.composedRoot(element, false);
-    const match = mh.getAttribute(root, "id") === id ? root : mh.byId(id, root);
-    return match && controlTag(match) === "form" ? match : null;
-};
+const formOwner = mh.formOwner;
 const isSubmitter = element => element instanceof htmlClasses.HTMLButtonElement && element.type === "submit" ||
     element instanceof htmlClasses.HTMLInputElement && (element.type === "submit" || element.type === "image");
 const validateSubmitter = (form, element) => {
@@ -5484,7 +5671,7 @@ const validateSubmitter = (form, element) => {
     if (!isSubmitter(element)) throw new TypeError("Expected a submit button.");
     if (element.form !== form) throw domException("Submitter is not owned by the form.", "NotFoundError");
 };
-const ownedFormControls = form => mh.queryAll(form.getRootNode(), listedFormElements).filter(element => element.form === form);
+const ownedFormControls = form => mh.formControls(form);
 const radioGroup = element => {
     const root = mh.composedRoot(element, false);
     const name = mh.getAttribute(element, "name"), owner = formOwner(element);
@@ -5499,8 +5686,9 @@ const radioGroup = element => {
     return result;
 };
 const readOnlyTypes = new Set(["text", "search", "url", "tel", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]);
-const requiredTypes = new Set([...readOnlyTypes, "checkbox", "radio", "file"]);
-const patternTypes = new Set(["text", "search", "tel", "url", "email", "password"]);
+const pointerOnlyTypes = typeTable(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+const requiredTypes = typeTable([...readOnlyTypes, "checkbox", "radio", "file"]);
+const patternTypes = typeTable(["text", "search", "tel", "url", "email", "password"]);
 const numberToken = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d+)?$(?![\s\S])/;
 const formNumber = value => formExec(numberToken, value) && formIsFinite(+value) ? +value : NaN;
 const dayMilliseconds = 86400000;
@@ -5599,12 +5787,12 @@ const serializeInputNumber = (type, value) => {
     const calendar = `${formPad(year, 4)}-${formPad(month, 2)}-${formPad(day, 2)}`;
     return type === "date" ? calendar : calendar + "T" + formatFormTime(milliseconds);
 };
-const numericTypes = new Map([
-    ["number", [1, 1, 0]], ["range", [1, 1, 0]], ["date", [1, dayMilliseconds, 0]],
-    ["month", [1, 1, 0]], ["week", [1, 7 * dayMilliseconds, -3 * dayMilliseconds]],
-    ["time", [60, 1000, 0]], ["datetime-local", [60, 1000, 0]],
-]);
-const numericConstraints = type => applyFormIntrinsic(formMapGet, numericTypes, [type]);
+const numericTypes = {
+    __proto__: null, number: [1, 1, 0], range: [1, 1, 0], date: [1, dayMilliseconds, 0],
+    month: [1, 1, 0], week: [1, 7 * dayMilliseconds, -3 * dayMilliseconds],
+    time: [60, 1000, 0], "datetime-local": [60, 1000, 0],
+};
+const numericConstraints = type => numericTypes[type];
 const toDecimalParts = value => {
     const [digits, exp = "0"] = applyFormIntrinsic(formStringSplit, `${value}`, ["e"]);
     const [whole, fraction = ""] = applyFormIntrinsic(formStringSplit, digits, ["."]);
@@ -5635,6 +5823,88 @@ const rangeValue = (control, raw) => {
     if (candidate < low || candidate > high) return `${value}`;
     return `${formNumberConstructor(`${candidate}e${exponent}`)}`;
 };
+const autofillFields = new Set(("name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password one-time-code "
+    + "organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 address-level2 address-level1 country country-name "
+    + "postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency transaction-amount "
+    + "language bday bday-day bday-month bday-year sex url photo").split(" "));
+const autofillContacts = new Set("tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension email impp".split(" "));
+const autofillValue = element => {
+    const tokens = asciiLower(mh.getAttribute(element, "autocomplete") ?? "").split(/[\t\n\f\r ]+/).filter(Boolean);
+    let index = tokens.length - 1;
+    if (index < 0)
+        return "";
+    if (tokens[index] === "on" || tokens[index] === "off")
+        return index === 0 && !(controlTag(element) === "input" && formControlType(element, "input") === "hidden") ? tokens[0] : "";
+    if (tokens[index] === "webauthn" && --index < 0)
+        return "webauthn";
+    const contact = autofillContacts.has(tokens[index]);
+    if (!contact && !autofillFields.has(tokens[index]))
+        return "";
+    --index;
+    if (contact && index >= 0 && /^(home|work|mobile|fax|pager)$/.test(tokens[index]))
+        --index;
+    if (index >= 0 && /^(shipping|billing)$/.test(tokens[index]))
+        --index;
+    if (index >= 0 && tokens[index].startsWith("section-"))
+        --index;
+    return index < 0 ? tokens.join(" ") : "";
+};
+const dateTypes = typeTable(["date", "month", "week", "time"]);
+const imageButtonSize = (control, name) => {
+    if (formControlType(control, "input") !== "image")
+        return 0;
+    const rect = mh.rect(control);
+    return rect[2] || rect[3] ? Math.round(parseFloat(getComputedStyle(control)[name])) : reflectedKinds.unsigned[0](mh.getAttribute(control, name), {});
+};
+const stepBase = (control, type) => {
+    for (const name of ["min", "value"]) {
+        const value = numericValue(type, mh.getAttribute(control, name) ?? "");
+        if (!formIsNaN(value))
+            return value;
+    }
+    return numericConstraints(type)[2];
+};
+const allowedStep = (control, type) => {
+    const constraints = numericConstraints(type);
+    const text = mh.getAttribute(control, "step") ?? "";
+    if (!constraints || formAsciiLower(text) === "any")
+        return null;
+    const step = formNumber(text);
+    return (step > 0 ? step : constraints[0]) * constraints[1];
+};
+const stepInput = (control, count) => {
+    const type = formControlType(control, "input");
+    const step = allowedStep(control, type);
+    if (step === null)
+        throw domException("This input has no allowed value step.", "InvalidStateError");
+    const parse = name => numericValue(type, mh.getAttribute(control, name) ?? "");
+    const minimum = type === "range" && formIsNaN(parse("min")) ? 0 : parse("min");
+    const maximum = type === "range" && formIsNaN(parse("max")) ? 100 : parse("max");
+    const base = stepBase(control, type);
+    const parts = [base, step].map(toDecimalParts);
+    const exponent = formMin(parts[0][1], parts[1][1]);
+    const [start, increment] = parts.map(([digits, power]) => digits * 10n ** formBigInt(power - exponent));
+    const position = steps => formNumberConstructor(`${start + formBigInt(steps) * increment}e${exponent}`);
+    if (minimum > maximum)
+        return;
+    const lowest = formIsNaN(minimum) ? -Infinity : Math.ceil((minimum - base) / step - 1e-9);
+    const highest = formIsNaN(maximum) ? Infinity : formFloor((maximum - base) / step + 1e-9);
+    if (lowest > highest)
+        return;
+    const current = numericValue(type, inputValue(control));
+    const value = formIsNaN(current) ? 0 : current;
+    const offset = (value - base) / step;
+    const nearest = formRound(offset);
+    const aligned = formAbs(offset - nearest) < 1e-9;
+    let target = aligned ? nearest + count : count > 0 ? formFloor(offset) + count : Math.ceil(offset) + count;
+    if (count === 0)
+        return;
+    target = formMax(lowest, formMin(highest, target));
+    const result = position(target);
+    if ((count > 0 && result < value) || (count < 0 && result > value))
+        return;
+    setInputValue(control, serializeInputNumber(type, result));
+};
 const willValidateControl = control => {
     if (mh.controlDisabled(control) || closestControlAncestor(control, "datalist"))
         return false;
@@ -5642,9 +5912,10 @@ const willValidateControl = control => {
     const type = formControlType(control, tag);
     const readOnly = mh.getAttribute(control, "readonly") !== null;
     if (tag === "input")
-        return type !== "hidden" && type !== "button" && type !== "reset" && !(formTypeIn(readOnlyTypes, type) && readOnly);
+        return type !== "hidden" && type !== "button" && type !== "reset" && !readOnly;
     if (tag === "button") return type === "submit";
     if (tag === "textarea") return !readOnly;
+    if (isFormAssociated(control)) return !readOnly;
     return tag === "select";
 };
 const formEmail = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
@@ -5653,11 +5924,13 @@ const isAbsoluteURL = value => {
 };
 const sanitizeInputValue = (value, type, multiple, control) => {
     if (formTypeIn(patternTypes, type)) {
-        let stripped = "";
-        for (let index = 0; index < value.length; ++index) {
-            if (value[index] !== "\r" && value[index] !== "\n") stripped += value[index];
+        if (applyFormIntrinsic(formStringIndexOf, value, ["\r"]) >= 0 || applyFormIntrinsic(formStringIndexOf, value, ["\n"]) >= 0) {
+            let stripped = "";
+            for (let index = 0; index < value.length; ++index) {
+                if (value[index] !== "\r" && value[index] !== "\n") stripped += value[index];
+            }
+            value = stripped;
         }
-        value = stripped;
     }
     if (type === "email" && multiple) {
         const parts = applyFormIntrinsic(formStringSplit, value, [","]);
@@ -5708,6 +5981,7 @@ const lengthConstraint = (control, name) => {
     const digits = value === null ? null : formExec(/^[\t\n\f\r ]*\+?(\d+)/, value);
     return digits ? +digits[1] : -1;
 };
+const selectableTypes = typeTable(["text", "search", "tel", "url", "password"]);
 const customValidation = new WeakMap();
 const controlFiles = new WeakMap();
 const updateInputValue = (element, name, oldType, oldValue) => {
@@ -5723,6 +5997,8 @@ const updateInputValue = (element, name, oldType, oldValue) => {
     } else if (name !== "multiple" && (type !== "range" || (name !== "min" && name !== "max" && name !== "step" && name !== "value"))) {
         return;
     }
+    if (name === "type" && type !== oldType && !formTypeIn(selectableTypes, oldType) && formTypeIn(selectableTypes, type))
+        mh.setControlSelection(element, 0, 0, 0);
     if (inputValueMode(type) !== 0 || !mh.dirtyControlValue(element))
         return;
     const raw = mh.controlValue(element);
@@ -5736,8 +6012,9 @@ const validityCheck = control => {
         patternMismatch: false, rangeOverflow: false, rangeUnderflow: false, stepMismatch: false,
         tooLong: false, tooShort: false, typeMismatch: false, valueMissing: false,
     };
-    if (!willValidateControl(control))
-        return flags;
+    const internal = formWeakGet(internalsByElement, control);
+    if (internal) return internal.flags ?? flags;
+    if (isFormAssociated(control)) return flags;
     const tag = controlTag(control), type = formControlType(control, tag);
     const required = mh.getAttribute(control, "required") !== null;
     const multiple = mh.getAttribute(control, "multiple") !== null;
@@ -5750,7 +6027,7 @@ const validityCheck = control => {
     const userValue = mh.controlUserValue(control);
     if (tag === "input" && userValue && rawValue && !value && numericConstraints(type))
         flags.badInput = true;
-    if (tag === "input" && type === "radio") {
+    if (tag === "input" && type === "radio" && mh.getAttribute(control, "name")) {
         const group = radioGroup(control);
         let groupRequired = false, groupChecked = false;
         for (let i = 0; i < group.length; ++i) {
@@ -5759,8 +6036,9 @@ const validityCheck = control => {
         }
         flags.valueMissing = groupRequired && !groupChecked;
     } else if (required && (tag === "textarea" || formTypeIn(requiredTypes, type))) {
+        const mutable = !mh.controlDisabled(control) && mh.getAttribute(control, "readonly") === null;
         flags.valueMissing = type === "checkbox" ? !mh.controlChecked(control) :
-            type === "file" ? !formWeakGet(fileListState, formWeakGet(controlFiles, control))?.length : !value;
+            type === "file" ? !formWeakGet(fileListState, formWeakGet(controlFiles, control))?.length : mutable && !value;
     }
     if (value && (tag === "textarea" || formTypeIn(patternTypes, type))) {
         if (userValue) {
@@ -5774,6 +6052,7 @@ const validityCheck = control => {
         let regex = null;
         if (pattern !== null) {
             try {
+                new formRegExpConstructor(pattern, "v");
                 regex = new formRegExpConstructor("^(?:" + pattern + ")$", "v");
             } catch (_) {}
         }
@@ -5833,7 +6112,8 @@ const validationMessages = {
     rangeOverflow: "Value is above the maximum.",
     stepMismatch: "Please enter a valid value.",
 };
-for (const flag of ["badInput", "customError", "patternMismatch", "rangeOverflow", "rangeUnderflow", "stepMismatch", "tooLong", "tooShort", "typeMismatch", "valueMissing"]) {
+const validityFlags = ["badInput", "customError", "patternMismatch", "rangeOverflow", "rangeUnderflow", "stepMismatch", "tooLong", "tooShort", "typeMismatch", "valueMissing"];
+for (const flag of validityFlags) {
     getter(ValidityState.prototype, flag, function () {
         const control = validityOwners.get(this);
         if (!control) throw new TypeError("Illegal invocation.");
@@ -5868,7 +6148,7 @@ const validateControls = (controls, interactive, form = null) => {
     let valid = true;
     const unhandled = [];
     for (const control of controls) {
-        if (form && control.form !== form || !willValidateControl(control) || !hasValidationError(control)) continue;
+        if (form && formOwner(control) !== form || !willValidateControl(control) || !hasValidationError(control)) continue;
         valid = false;
         const event = new Event("invalid", { cancelable: true });
         trustEvent(event);
@@ -5877,9 +6157,9 @@ const validateControls = (controls, interactive, form = null) => {
     }
     if (interactive) {
         for (const control of unhandled) {
-            if (!control.isConnected || !willValidateControl(control) || !control.getClientRects().length ||
+            if (!isInDocument(control) || !willValidateControl(control) || !mh.clientRects(control).length ||
                 getComputedStyle(control).visibility === "hidden") continue;
-            control.focus();
+            focusElement(control);
             break;
         }
     }
@@ -5910,7 +6190,10 @@ const valueOf = control => {
     return control.localName === "input" && formControlType(control, "input") === "color"
         ? sanitizeInputValue(value, "color", false, control) : value;
 };
-const selectionSupported = (control) => control.localName === "textarea" || /^(text|search|tel|url|password)$/.test(control.type);
+const selectionSupported = control => {
+    const tag = controlTag(control);
+    return tag === "textarea" || tag === "input" && /^(text|search|tel|url|password)$/.test(formControlType(control, tag));
+};
 const selectionDirections = ["none", "forward", "backward"];
 const requireSelection = (control) => {
     if (!selectionSupported(control))
@@ -5930,25 +6213,25 @@ const setSelection = (control, start, end, direction) => {
             dispatch(control, event);
         }, 0);
 };
-const textSelection = {
-    get selectionStart() { return selectionSupported(this) ? mh.controlSelection(this)[0] : null; },
+const textSelection = tag => ({
+    get selectionStart() { return mh.selectionPoint(tagBrand(this, tag), 0); },
     set selectionStart(value) {
         const start = value >>> 0;
-        requireSelection(this);
+        requireSelection(tagBrand(this, tag));
         const [, end, direction] = mh.controlSelection(this);
         setSelection(this, start, Math.max(start, end), selectionDirections[direction]);
     },
-    get selectionEnd() { return selectionSupported(this) ? mh.controlSelection(this)[1] : null; },
+    get selectionEnd() { return mh.selectionPoint(tagBrand(this, tag), 1); },
     set selectionEnd(value) {
         const end = value >>> 0;
-        requireSelection(this);
+        requireSelection(tagBrand(this, tag));
         const [start, , direction] = mh.controlSelection(this);
         setSelection(this, start, end, selectionDirections[direction]);
     },
-    get selectionDirection() { return selectionSupported(this) ? selectionDirections[mh.controlSelection(this)[2]] : null; },
+    get selectionDirection() { return selectionDirections[mh.selectionPoint(tagBrand(this, tag), 2)] ?? null; },
     set selectionDirection(value) {
         const direction = value == null ? "none" : `${value}`;
-        requireSelection(this);
+        requireSelection(tagBrand(this, tag));
         const [start, end] = mh.controlSelection(this);
         setSelection(this, start, end, direction);
     },
@@ -5958,52 +6241,100 @@ const textSelection = {
         start = start >>> 0;
         end = end >>> 0;
         direction = `${direction}`;
-        requireSelection(this);
+        requireSelection(tagBrand(this, tag));
         setSelection(this, start, end, direction);
     },
     select() {
-        if (selectionSupported(this))
+        if (selectionSupported(tagBrand(this, tag)))
             setSelection(this, 0, this.value.length, "none");
-    }
+    },
+    setRangeText(replacement, start, end, mode = "preserve") {
+        if (!arguments.length)
+            throw new TypeError("A replacement text is required.");
+        if (arguments.length === 2)
+            throw new TypeError("Both range endpoints are required.");
+        replacement = `${replacement}`;
+        const ranged = arguments.length > 2;
+        if (ranged) {
+            start >>>= 0;
+            end >>>= 0;
+            mode = `${mode}`;
+            if (!["select", "start", "end", "preserve"].includes(mode))
+                throw new TypeError("The selection mode is not valid.");
+        }
+        requireSelection(tagBrand(this, tag));
+        let [first, last] = mh.controlSelection(this);
+        if (!ranged)
+            [start, end] = [first, last];
+        if (start > end)
+            throw domException("The start of the range is after its end.", "IndexSizeError");
+        const { value } = this;
+        start = Math.min(start, value.length);
+        end = Math.min(end, value.length);
+        mh.setControlValue(this, value.slice(0, start) + replacement + value.slice(end));
+        const finish = start + replacement.length;
+        if (mode === "select")
+            [first, last] = [start, finish];
+        else if (mode === "start")
+            first = last = start;
+        else if (mode === "end")
+            first = last = finish;
+        else {
+            const shift = replacement.length - (end - start);
+            first = first > end ? first + shift : first > start ? start : first;
+            last = last > end ? last + shift : last > start ? finish : last;
+        }
+        setSelection(this, first, last, "none");
+    },
+});
+const setFiles = (input, files) => {
+    controlFiles.set(input, files);
+    const chosen = formWeakGet(fileListState, files);
+    mh.setChosenFiles(input, chosen.length, chosen[0]?.name ?? "");
+    mh.formValidationChanged(input);
 };
+const filesOf = input => {
+    let files = formWeakGet(controlFiles, input);
+    if (!files) {
+        files = new FileList(fileListKey, []);
+        controlFiles.set(input, files);
+    }
+    return files;
+};
+const inputValue = input => {
+    const type = formControlType(input, "input");
+    if (type === "file") {
+        const file = formWeakGet(fileListState, filesOf(input))[0];
+        return file ? "C:\\fakepath\\" + file.name : "";
+    }
+    return sanitizeInputValue(mh.controlValue(input), type, type === "email" && mh.getAttribute(input, "multiple") !== null, input);
+};
+const setInputValue = (input, value) => {
+    const type = formControlType(input, "input");
+    if (type === "file") {
+        if (value !== "")
+            throw domException("The filename may only be set to the empty string.", "InvalidStateError");
+        if (formWeakGet(fileListState, formWeakGet(controlFiles, input))?.length) {
+            controlFiles.delete(input);
+            mh.setChosenFiles(input, 0, "");
+            mh.formValidationChanged(input);
+        }
+        return;
+    }
+    if (inputValueMode(type) === 1)
+        setAttribute(input, "value", value);
+    else
+        mh.setControlValue(input, sanitizeInputValue(value, type, type === "email" && mh.getAttribute(input, "multiple") !== null, input));
+};
+const inputBrand = value => tagBrand(value, "input");
 defineElementClass("HTMLInputElement", ["input"], (base) => class extends base {
-    get value() {
-        const type = formControlType(this, "input");
-        if (type === "file") {
-            const file = this.files.item(0);
-            return file ? "C:\\fakepath\\" + file.name : "";
-        }
-        return sanitizeInputValue(mh.controlValue(this), type, mh.getAttribute(this, "multiple") !== null, this);
-    }
-    set value(value) {
-        value = value === null ? "" : String(value);
-        const type = formControlType(this, "input");
-        if (type === "file") {
-            if (value !== "")
-                throw domException("The filename may only be set to the empty string.", "InvalidStateError");
-            if (formWeakGet(fileListState, formWeakGet(controlFiles, this))?.length) {
-                controlFiles.delete(this);
-                mh.formValidationChanged(this);
-            }
-            return;
-        }
-        if (inputValueMode(type) === 1)
-            setAttribute(this, "value", value);
-        else
-            mh.setControlValue(this, sanitizeInputValue(value, type, mh.getAttribute(this, "multiple") !== null, this));
-    }
+    get value() { return inputValue(inputBrand(this)); }
+    set value(value) { setInputValue(inputBrand(this), value === null ? "" : String(value)); }
     get defaultValue() { return mh.getAttribute(this, "value") || ""; }
     set defaultValue(value) { setAttribute(this, "value", String(value)); }
-    get checked() { return mh.controlChecked(this); }
+    get checked() { return mh.controlChecked(inputBrand(this)); }
     set checked(value) {
-        value = !!value;
-        mh.setControlChecked(this, value);
-        if (value && this.type === "radio" && this.name) {
-            for (const other of radioGroup(this)) {
-                if (other !== this)
-                    mh.setControlChecked(other, false);
-            }
-        }
+        setChecked(inputBrand(this), !!value);
     }
     get defaultChecked() { return mh.getAttribute(this, "checked") !== null; }
     set defaultChecked(value) { if (value) setAttribute(this, "checked", ""); else removeAttribute(this, "checked"); }
@@ -6012,40 +6343,72 @@ defineElementClass("HTMLInputElement", ["input"], (base) => class extends base {
     }
     set type(value) { setAttribute(this, "type", String(value)); }
     get form() { return formOwner(this); }
-    get valueAsNumber() { return numericValue(formControlType(this, "input"), this.value); }
+    get indeterminate() { return mh.controlIndeterminate(this); }
+    set indeterminate(value) { mh.controlIndeterminate(this, !!value); }
+    get list() {
+        if (/^(hidden|password|checkbox|radio|file|submit|image|reset|button)$/.test(this.type))
+            return null;
+        const wanted = mh.getAttribute(this, "list");
+        const element = wanted ? mh.byId(wanted, mh.composedRoot(this, false)) : null;
+        return element && controlTag(element) === "datalist" ? element : null;
+    }
+    get width() { return imageButtonSize(this, "width"); }
+    set width(value) { setAttribute(this, "width", reflectedKinds.unsigned[1](value, {})); }
+    get height() { return imageButtonSize(this, "height"); }
+    set height(value) { setAttribute(this, "height", reflectedKinds.unsigned[1](value, {})); }
+    showPicker() { showControlPicker(inputBrand(this)); }
+    stepUp(count = 1) { stepInput(inputBrand(this), count | 0); }
+    stepDown(count = 1) { stepInput(inputBrand(this), -(count | 0)); }
+    get valueAsDate() {
+        const type = formControlType(inputBrand(this), "input");
+        if (!formTypeIn(dateTypes, type))
+            return null;
+        const value = numericValue(type, inputValue(this));
+        return formIsNaN(value) ? null : new formDateConstructor(type === "month" ? Date.UTC(1970, value, 1) : value);
+    }
+    set valueAsDate(value) {
+        const type = formControlType(inputBrand(this), "input");
+        if (!formTypeIn(dateTypes, type))
+            throw domException("This input type does not support a date.", "InvalidStateError");
+        if (value !== null && !(value instanceof formDateConstructor))
+            throw new TypeError("The value must be a Date.");
+        const time = value === null ? NaN : applyFormIntrinsic(formGetTime, value, []);
+        setInputValue(this, serializeInputNumber(type, type === "month" && !formIsNaN(time)
+            ? (applyFormIntrinsic(formGetYear, value, []) - 1970) * 12 + applyFormIntrinsic(formGetMonth, value, []) : time));
+    }
+    get valueAsNumber() { return numericValue(formControlType(inputBrand(this), "input"), inputValue(this)); }
     set valueAsNumber(value) {
         value = +value;
         if (value === Infinity || value === -Infinity) throw new TypeError("The number must be finite or NaN.");
-        const type = formControlType(this, "input");
+        const type = formControlType(inputBrand(this), "input");
         if (!numericConstraints(type))
             throw domException("This input type does not support a numeric value.", "InvalidStateError");
-        this.value = serializeInputNumber(type, value);
+        setInputValue(this, serializeInputNumber(type, value));
     }
     get files() {
-        if (this.type !== "file")
-            return null;
-        let files = formWeakGet(controlFiles, this);
-        if (!files) {
-            files = new FileList(fileListKey, []);
-            controlFiles.set(this, files);
-        }
-        return files;
+        return formControlType(inputBrand(this), "input") === "file" ? filesOf(this) : null;
     }
     set files(value) {
+        const type = formControlType(inputBrand(this), "input");
         if (value !== null && value !== undefined && !fileListState.has(value))
             throw new TypeError("The selected files must be a FileList.");
-        if (this.type === "file" && value) {
-            controlFiles.set(this, value);
-            mh.formValidationChanged(this);
+        if (type === "file" && value) {
+            setFiles(this, value);
         }
     }
 });
-for (const [property, attribute, kind] of [["name"], ["placeholder"], ["autocomplete"], ["min"], ["max"], ["step"], ["pattern"], ["accept"], ["inputMode", "inputmode"], ["src", "src", "url"], ["alt"], ["disabled", "disabled", "boolean"], ["required", "required", "boolean"], ["readOnly", "readonly", "boolean"], ["multiple", "multiple", "boolean"], ["autofocus", "autofocus", "boolean"], ["maxLength", "maxlength", "number"], ["size", "size", "number"]])
+for (const [property, attribute, kind] of [["name"], ["placeholder"], ["min"], ["max"], ["step"], ["pattern"], ["accept"], ["capture"], ["src", "src", "url"], ["alt"], ["disabled", "disabled", "boolean"], ["required", "required", "boolean"], ["readOnly", "readonly", "boolean"], ["multiple", "multiple", "boolean"]])
     reflect(htmlClasses.HTMLInputElement.prototype, property, attribute, kind);
-mixin(htmlClasses.HTMLInputElement.prototype, textSelection);
+mixin(htmlClasses.HTMLInputElement.prototype, textSelection("input"));
 mixin(htmlClasses.HTMLInputElement.prototype, constraintValidation);
-reflect(htmlClasses.HTMLInputElement.prototype, "formNoValidate", "formnovalidate", "boolean");
-reflect(htmlClasses.HTMLInputElement.prototype, "minLength", "minlength", "number");
+mixin(htmlClasses.HTMLInputElement.prototype, labelable);
+mixin(htmlClasses.HTMLInputElement.prototype, autofill);
+for (const entry of submission)
+    reflect(htmlClasses.HTMLInputElement.prototype, ...entry);
+reflect(htmlClasses.HTMLInputElement.prototype, "formEnctype", "formenctype", "enumerated", { values: encodings, invalid: encodings[0] });
+reflect(htmlClasses.HTMLInputElement.prototype, "formMethod", "formmethod", "enumerated", { values: ["get", "post", "dialog"], invalid: "get" });
+reflectAll(htmlClasses.HTMLInputElement.prototype, { length: "maxLength minLength", string: "align useMap" });
+reflect(htmlClasses.HTMLInputElement.prototype, "size", "size", "unsigned", { fallback: 20, positive: true, strict: true });
 reflect(htmlClasses.HTMLInputElement.prototype, "dirName", "dirname");
 defineElementClass("HTMLTextAreaElement", ["textarea"], (base) => class extends base {
     get value() { return valueOf(this); }
@@ -6058,114 +6421,182 @@ defineElementClass("HTMLTextAreaElement", ["textarea"], (base) => class extends 
         else
             mh.setControlValue(this, value);
     }
-    get defaultValue() { return mh.getText(this); }
+    get defaultValue() { return mh.childText(this); }
     set defaultValue(value) { this.textContent = value; }
     get form() { return formOwner(this); }
     get type() { return "textarea"; }
+    get textLength() { return this.value.length; }
 });
-for (const [property, attribute, kind] of [["name"], ["placeholder"], ["disabled", "disabled", "boolean"], ["required", "required", "boolean"], ["readOnly", "readonly", "boolean"], ["rows", "rows", "number"], ["cols", "cols", "number"], ["maxLength", "maxlength", "number"]])
+for (const [property, attribute, kind] of [["name"], ["placeholder"], ["disabled", "disabled", "boolean"], ["required", "required", "boolean"], ["readOnly", "readonly", "boolean"]])
     reflect(htmlClasses.HTMLTextAreaElement.prototype, property, attribute, kind);
-mixin(htmlClasses.HTMLTextAreaElement.prototype, textSelection);
+mixin(htmlClasses.HTMLTextAreaElement.prototype, textSelection("textarea"));
 mixin(htmlClasses.HTMLTextAreaElement.prototype, constraintValidation);
-reflect(htmlClasses.HTMLTextAreaElement.prototype, "minLength", "minlength", "number");
+mixin(htmlClasses.HTMLTextAreaElement.prototype, labelable);
+mixin(htmlClasses.HTMLTextAreaElement.prototype, autofill);
+reflectAll(htmlClasses.HTMLTextAreaElement.prototype, { length: "maxLength minLength", string: "wrap" });
+reflect(htmlClasses.HTMLTextAreaElement.prototype, "rows", "rows", "unsigned", { fallback: 2, positive: true });
+reflect(htmlClasses.HTMLTextAreaElement.prototype, "cols", "cols", "unsigned", { fallback: 20, positive: true });
 reflect(htmlClasses.HTMLTextAreaElement.prototype, "dirName", "dirname");
-defineElementClass("HTMLOptionElement", ["option"], (base) => class extends base {
-    get value() {
-        const value = mh.getAttribute(this, "value");
-        return value === null ? mh.getText(this).trim().replace(/\s+/g, " ") : value;
+const collapsedText = element => {
+    let source = element;
+    const scripts = root => mh.queryAll(root, "script").filter(script => /^http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)$/.test(script.namespaceURI));
+    if (scripts(element).length) {
+        source = mh.clone(element, true);
+        for (const script of scripts(source))
+            mh.remove(script);
     }
-    set value(value) { setAttribute(this, "value", String(value)); }
-    get text() { return mh.getText(this).trim().replace(/\s+/g, " "); }
+    return mh.getText(source).replace(/[\t\n\f\r ]+/g, " ").replace(/^ | $/g, "");
+};
+const selectOptions = mh.selectOptions;
+const chosenOptions = select => {
+    if (select.multiple)
+        return selectOptions(select).filter(option => mh.controlChecked(option));
+    const option = mh.selectedOption(select);
+    return option ? [option] : [];
+};
+const optionValue = option => mh.getAttribute(option, "value", null) ?? collapsedText(option);
+defineElementClass("HTMLOptionElement", ["option"], (base) => class extends base {
+    get value() { return optionValue(this); }
+    set value(value) { setAttribute(this, "value", `${value}`); }
+    get text() { return collapsedText(this); }
     set text(value) { this.textContent = value; }
-    get label() { return mh.getAttribute(this, "label") || this.text; }
+    get label() { return mh.getAttribute(this, "label", null) || this.text; }
+    set label(value) { setAttribute(this, "label", `${value}`); }
     get selected() { return mh.controlChecked(this); }
     set selected(value) {
-        const select = this.closest("select");
+        const select = closestControlAncestor(this, "select");
         if (value && select && !select.multiple) {
-            for (const option of select.options)
-                mh.setControlChecked(option, false);
+            for (const option of selectOptions(select))
+                mh.setControlChecked(option, false, true);
         }
         mh.setControlChecked(this, !!value);
     }
-    get defaultSelected() { return mh.getAttribute(this, "selected") !== null; }
     get index() {
-        const select = this.closest("select");
-        return select ? Array.prototype.indexOf.call(select.options, this) : 0;
+        const select = closestControlAncestor(this, "select");
+        return select ? selectOptions(select).indexOf(this) : 0;
     }
-    get form() { return formOwner(this); }
+    get form() {
+        const select = closestControlAncestor(this, "select");
+        return select && formOwner(select);
+    }
 });
-reflect(htmlClasses.HTMLOptionElement.prototype, "disabled", "disabled", "boolean");
-global.Option = function Option(text, value, defaultSelected, selected) {
+reflectAll(htmlClasses.HTMLOptionElement.prototype, { boolean: "disabled defaultSelected:selected" });
+global.Option = function Option(text = "", value, defaultSelected = false, selected = false) {
     const option = document.createElement("option");
-    if (text !== undefined)
-        option.text = text;
+    text = `${text}`;
+    if (text !== "")
+        option.append(text);
     if (value !== undefined)
-        option.value = value;
+        option.setAttribute("value", `${value}`);
     if (defaultSelected)
         option.setAttribute("selected", "");
-    if (selected)
-        option.selected = true;
+    mh.setControlChecked(option, !!selected, true);
     return option;
 };
-defineElementClass("HTMLSelectElement", ["select"], (base) => class extends base {
-    get options() {
-        const list = nodeList(Array.from(this.querySelectorAll("option")));
-        method(list, "add", (option, before) => this.add(option, before));
-        return list;
+global.Option.prototype = htmlClasses.HTMLOptionElement.prototype;
+const addOption = (select, option, before = null) => {
+    if (!(option instanceof htmlClasses.HTMLOptionElement) && !(option instanceof htmlClasses.HTMLOptGroupElement))
+        throw new TypeError("Expected an option or an option group.");
+    if (before !== null && !(before instanceof HTMLElement))
+        before = selectOptions(select)[before | 0] ?? null;
+    if (before && !select.contains(before))
+        throw domException("The reference element is not inside the list.", "NotFoundError");
+    if (option.contains(select))
+        throw domException("The option contains the list.", "HierarchyRequestError");
+    if (before !== option)
+        insertNode(before ? mh.parent(before) : select, option, before);
+};
+const removeOption = (select, index) => {
+    const option = selectOptions(select)[index | 0];
+    if (option)
+        removeNode(option);
+};
+const resizeOptions = (select, length) => {
+    length >>>= 0;
+    const options = selectOptions(select);
+    if (length > options.length) {
+        if (length > 100000)
+            return;
+        const added = select.ownerDocument.createDocumentFragment();
+        for (let count = options.length; count < length; ++count)
+            added.append(select.ownerDocument.createElement("option"));
+        select.append(added);
     }
-    get selectedOptions() { return this.options.filter((option) => option.selected); }
+    for (let index = options.length; index > length; --index)
+        removeNode(options[index - 1]);
+};
+const replaceOption = (select, index, option) => {
+    if (option === null || option === undefined) {
+        removeOption(select, index);
+        return;
+    }
+    if (!(option instanceof htmlClasses.HTMLOptionElement))
+        throw new TypeError("Expected an option.");
+    const options = selectOptions(select);
+    if (index < options.length) {
+        if (options[index] !== option)
+            replaceNode(mh.parent(options[index]), option, options[index]);
+        return;
+    }
+    resizeOptions(select, index);
+    select.append(option);
+};
+defineElementClass("HTMLSelectElement", ["select"], (base) => class extends base {
+    get options() { return optionsCollection(this); }
+    get selectedOptions() {
+        const data = state(this);
+        return data.selectedOptions || (data.selectedOptions = nodeCollection(() => chosenOptions(this), true));
+    }
     get selectedIndex() {
-        const options = this.options;
-        for (let index = 0; index < options.length; ++index) {
-            if (options[index].selected)
-                return index;
-        }
-        return -1;
+        const option = mh.selectedOption(this);
+        return option ? selectOptions(this).indexOf(option) : -1;
     }
     set selectedIndex(index) {
-        const options = this.options;
-        options.forEach((option, position) => mh.setControlChecked(option, position === Number(index)));
+        index |= 0;
+        selectOptions(this).forEach((option, position) => mh.setControlChecked(option, position === index, position !== index));
     }
-    get value() {
-        const option = this.options[this.selectedIndex];
-        return option ? option.value : "";
-    }
+    get value() { return mh.selectedOption(this)?.value ?? ""; }
     set value(value) {
-        value = String(value);
+        value = `${value}`;
         let matched = false;
-        for (const option of this.options) {
+        for (const option of selectOptions(this)) {
             const selected = !matched && option.value === value;
-            mh.setControlChecked(option, selected);
-            matched = matched || selected;
+            mh.setControlChecked(option, selected, !selected);
+            matched ||= selected;
         }
     }
-    get length() { return this.options.length; }
+    get length() { return selectOptions(this).length; }
+    set length(value) { resizeOptions(this, value); }
     get type() { return this.multiple ? "select-multiple" : "select-one"; }
     get form() { return formOwner(this); }
-    add(option, before) { this.insertBefore(option, typeof before === "number" ? this.options[before] || null : before || null); }
+    add(option, before) { addOption(this, option, before); }
     remove(index) {
-        if (index === undefined)
-            return childNodeMixin.remove.call(this);
-        const option = this.options[index];
-        if (option)
-            removeNode(option);
+        if (arguments.length)
+            removeOption(this, index);
+        else
+            removeNode(this);
     }
-    item(index) { return this.options[index] || null; }
+    item(index) { return this.options.item(index); }
+    namedItem(name) { return this.options.namedItem(name); }
 });
-for (const [property, attribute, kind] of [["name"], ["disabled", "disabled", "boolean"], ["required", "required", "boolean"], ["multiple", "multiple", "boolean"], ["size", "size", "number"]])
-    reflect(htmlClasses.HTMLSelectElement.prototype, property, attribute, kind);
+Object.defineProperty(htmlClasses.HTMLSelectElement.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+reflectAll(htmlClasses.HTMLSelectElement.prototype, { string: "name", boolean: "disabled required multiple", unsigned: "size" });
+mixin(htmlClasses.HTMLSelectElement.prototype, { showPicker() { showControlPicker(tagBrand(this, "select")); } });
 mixin(htmlClasses.HTMLSelectElement.prototype, constraintValidation);
+mixin(htmlClasses.HTMLSelectElement.prototype, labelable);
+mixin(htmlClasses.HTMLSelectElement.prototype, autofill);
 defineElementClass("HTMLButtonElement", ["button"], (base) => class extends base {
-    get type() {
-        return formControlType(this, "button");
-    }
-    set type(value) { setAttribute(this, "type", String(value)); }
+    get type() { return formControlType(this, "button"); }
+    set type(value) { setAttribute(this, "type", `${value}`); }
     get form() { return formOwner(this); }
 });
-for (const [property, attribute, kind] of [["name"], ["value"], ["disabled", "disabled", "boolean"]])
-    reflect(htmlClasses.HTMLButtonElement.prototype, property, attribute, kind);
+reflectAll(htmlClasses.HTMLButtonElement.prototype, { string: "name value", boolean: "disabled" });
 mixin(htmlClasses.HTMLButtonElement.prototype, constraintValidation);
-reflect(htmlClasses.HTMLButtonElement.prototype, "formNoValidate", "formnovalidate", "boolean");
+mixin(htmlClasses.HTMLButtonElement.prototype, labelable);
+for (const entry of submission)
+    reflect(htmlClasses.HTMLButtonElement.prototype, ...entry);
+reflect(htmlClasses.HTMLButtonElement.prototype, "formEnctype", "formenctype", "enumerated", { values: encodings, invalid: encodings[0] });
+reflect(htmlClasses.HTMLButtonElement.prototype, "formMethod", "formmethod", "enumerated", { values: ["get", "post", "dialog"], invalid: "get" });
 
 const collectionToken = Symbol();
 const collectionReaders = new WeakMap();
@@ -6196,6 +6627,9 @@ const collectionProxy = (target, read, named) => {
             const value = lookup(key, read());
             if (value !== undefined) return { value, writable: false, enumerable: collectionIndex(key), configurable: true };
         },
+        defineProperty(target, key, descriptor) {
+            return !(typeof key === "string" && collectionIndex(key)) && Reflect.defineProperty(target, key, descriptor);
+        },
         ownKeys(target) {
             const elements = read(), keys = new Set(elements.map((_, index) => String(index)));
             if (named) {
@@ -6212,25 +6646,12 @@ const collectionProxy = (target, read, named) => {
     return result;
 };
 const nodeCollectionToken = Symbol();
-const readNodeCollection = new WeakMap();
 const indexedProperty = key => typeof key === "string" && collectionIndex(key);
-const readCollection = (collection, key) => {
-    const read = readNodeCollection.get(collection);
-    if (!read) throw new TypeError("Invalid collection receiver.");
-    return read(key);
-};
-const collectionItem = (collection, index) => readCollection(collection, index >>> 0) ?? null;
 const collectionName = (element) => mh.isHtml(element) ? element.getAttribute("name") : null;
-const namedElement = (elements, name) => name ? elements.find(element => element.id === name || collectionName(element) === name) ?? null : null;
 
 class NodeList {
     constructor(key) {
         if (key !== nodeCollectionToken) throw new TypeError("Illegal constructor");
-    }
-    get length() { return readCollection(this, "length"); }
-    item(index) {
-        if (!arguments.length) throw new TypeError("An index is required.");
-        return collectionItem(this, index);
     }
     entries() { return Array.prototype.entries.call(this); }
     keys() { return Array.prototype.keys.call(this); }
@@ -6244,74 +6665,53 @@ class HTMLCollection {
     constructor(key) {
         if (key !== nodeCollectionToken) throw new TypeError("Illegal constructor");
     }
-    get length() { return readCollection(this, "length"); }
-    item(index) {
-        if (!arguments.length) throw new TypeError("An index is required.");
-        return collectionItem(this, index);
-    }
-    namedItem(name) {
-        if (!arguments.length) throw new TypeError("A name is required.");
-        return namedElement(readCollection(this), `${name}`);
-    }
 }
 Object.defineProperty(HTMLCollection.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 Object.defineProperty(HTMLCollection.prototype, Symbol.toStringTag, { value: "HTMLCollection", configurable: true });
+for (const prototype of [NodeList.prototype, HTMLCollection.prototype]) {
+    Object.defineProperty(prototype, "length", { get: mh.collections.length, configurable: true });
+    Object.defineProperty(prototype, "item", { value: mh.collections.item, writable: true, configurable: true });
+}
+Object.defineProperty(HTMLCollection.prototype, "namedItem", { value: mh.collections.namedItem, writable: true, configurable: true });
 
-const nodeCollection = (read, named = false, lookup = key => read()[key]) => {
-    const target = named ? new HTMLCollection(nodeCollectionToken) : new NodeList(nodeCollectionToken);
-    const namedValue = (key) => named && typeof key === "string" && !(key in target) && !indexedProperty(key)
-        ? namedElement(read(), key) ?? undefined : undefined;
-    const descriptor = (key) => {
-        const value = indexedProperty(key) ? lookup(Number(key)) : namedValue(key);
-        return value === undefined ? undefined : { value, writable: false, enumerable: indexedProperty(key), configurable: true };
-    };
-    const result = new Proxy(target, {
-        get(target, key, receiver) {
-            if (indexedProperty(key))
-                return lookup(Number(key));
-            return key in target ? Reflect.get(target, key, receiver) : namedValue(key);
-        },
-        has(target, key) { return key in target || descriptor(key) !== undefined; },
-        getOwnPropertyDescriptor(target, key) { return Reflect.getOwnPropertyDescriptor(target, key) || descriptor(key); },
-        set(target, key, value, receiver) {
-            return !indexedProperty(key) && !namedValue(key) && Reflect.set(target, key, value, receiver);
-        },
-        defineProperty(target, key, value) {
-            if (indexedProperty(key) || namedValue(key)) return false;
-            return Reflect.defineProperty(target, key, value);
-        },
-        deleteProperty(target, key) { return descriptor(key) === undefined && Reflect.deleteProperty(target, key); },
-        ownKeys(target) {
-            const elements = read();
-            const keys = elements.map((_, index) => String(index));
-            if (named) {
-                const seen = new Set();
-                for (const element of elements) {
-                    for (const key of [element.id, collectionName(element)]) {
-                        if (key && !indexedProperty(key) && !(key in target) && !seen.has(key)) {
-                            seen.add(key);
-                            keys.push(key);
-                        }
-                    }
-                }
-            }
-            return keys.concat(Reflect.ownKeys(target));
-        },
-        preventExtensions() { return false; }
-    });
-    readNodeCollection.set(result, key => key === undefined ? read() : lookup(key));
-    return result;
-};
+const createCollection = mh.collections.create;
+const collectionKinds = { childNodes: 1, children: 2, tagName: 3, tagNameNS: 4, className: 5, reader: 6, cachedReader: 7 };
+const collectionPrototype = named => named ? HTMLCollection.prototype : NodeList.prototype;
+const nodeCollection = (read, named = false) => createCollection(collectionPrototype(named), collectionKinds.reader, named, read);
+const cachedNodeCollection = (read, named = false) => createCollection(collectionPrototype(named), collectionKinds.cachedReader, named, read);
 const sameNodeCollection = (root, key, read, named = false) => {
     const data = state(root);
-    return data[key] || (data[key] = nodeCollection(read, named));
+    return data[key] || (data[key] = cachedNodeCollection(read, named));
+};
+const liveChildren = (root, key, named) => {
+    const data = state(root);
+    return data[key] || (data[key] = createCollection(collectionPrototype(named), collectionKinds[key], named, root));
+};
+const descendantListLimit = 16;
+const descendantList = (root, kind, name) => {
+    if (!isNode(root))
+        return createCollection(HTMLCollection.prototype, collectionKinds[kind], true, root, name);
+    const data = state(root);
+    const lists = data.descendantLists ??= { tagName: new Map(), className: new Map() };
+    const known = lists[kind];
+    let list = known.get(name);
+    if (list === undefined) {
+        list = createCollection(HTMLCollection.prototype, collectionKinds[kind], true, root, name);
+        if (known.size >= descendantListLimit)
+            known.clear();
+        known.set(name, list);
+    }
+    return list;
 };
 const allDescendantElements = (root) => mh.queryAll(root, "*");
-const asciiLower = value => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
-const descendantCollection = read => nodeCollection(read, true, read);
+const asciiLower = value => {
+    const lowered = value.toLowerCase();
+    return lowered === value || !/[^\0-\x7f]/.test(value) ? lowered : value.replace(/[A-Z]/g, letter => letter.toLowerCase());
+};
 
-const namedControls = (elements, name) => name ? elements.filter(element => element.id === name || element.getAttribute("name") === name) : [];
+const namedControls = (elements, name) => name ? elements.filter(element => mh.getAttribute(element, "id") === name || mh.getAttribute(element, "name") === name) : [];
 const radioList = (read, name) => collectionProxy(new RadioNodeList(collectionToken), () => namedControls(read(), name));
+const isRadio = element => controlTag(element) === "input" && formControlType(element, "input") === "radio";
 class RadioNodeList {
     constructor(token) {
         if (token !== collectionToken) throw new TypeError("Illegal constructor.");
@@ -6319,10 +6719,14 @@ class RadioNodeList {
     get length() { return collectionReader(this)().length; }
     item(index) { return collectionReader(this)()[index >>> 0] ?? null; }
     [Symbol.iterator]() { return collectionReader(this)().values(); }
-    get value() { return collectionReader(this)().find(element => element.type === "radio" && element.checked)?.value ?? ""; }
+    get value() {
+        const radio = collectionReader(this)().find(element => isRadio(element) && mh.controlChecked(element));
+        return radio ? inputValue(radio) : "";
+    }
     set value(value) {
-        const radio = collectionReader(this)().find(element => element.type === "radio" && element.value === `${value}`);
-        if (radio) radio.checked = true;
+        value = `${value}`;
+        const radio = collectionReader(this)().find(element => isRadio(element) && inputValue(element) === value);
+        if (radio) setChecked(radio, true);
     }
 }
 class HTMLFormControlsCollection {
@@ -6343,141 +6747,321 @@ const getNamedControl = (read, elements, name) => {
 };
 const formControls = read => collectionProxy(new HTMLFormControlsCollection(collectionToken), read, (elements, name) => getNamedControl(read, elements, name));
 Object.setPrototypeOf(HTMLFormControlsCollection.prototype, HTMLCollection.prototype);
+Object.setPrototypeOf(RadioNodeList.prototype, NodeList.prototype);
+const optionLists = new WeakMap();
+const optionList = options => {
+    const select = optionLists.get(options);
+    if (!select)
+        throw illegalInvocation();
+    return select;
+};
+class HTMLOptionsCollection extends HTMLCollection {
+    get length() { return selectOptions(optionList(this)).length; }
+    set length(value) { resizeOptions(optionList(this), value); }
+    get selectedIndex() { return optionList(this).selectedIndex; }
+    set selectedIndex(index) { optionList(this).selectedIndex = index; }
+    add(option, before) { addOption(optionList(this), option, before); }
+    remove(index) {
+        const select = optionList(this);
+        if (!arguments.length)
+            throw new TypeError("An index is required.");
+        removeOption(select, index);
+    }
+}
+Object.defineProperty(HTMLOptionsCollection.prototype, Symbol.toStringTag, { value: "HTMLOptionsCollection", configurable: true });
+const optionsCollection = select => {
+    const data = state(select);
+    if (!data.options) {
+        data.options = createCollection(HTMLOptionsCollection.prototype, collectionKinds.cachedReader, true,
+            () => selectOptions(select), (index, option) => replaceOption(select, index, option));
+        optionLists.set(data.options, select);
+    }
+    return data.options;
+};
+mh.registerFormHooks((form, name) => {
+    const data = state(form);
+    const lists = data.namedControls || (data.namedControls = new Map());
+    if (!lists.has(name))
+        lists.set(name, radioList(() => {
+            const matching = kind => namedControls(kind, name);
+            const listed = matching(formElements(form));
+            return listed.length ? listed : matching(mh.formControls(form, true));
+        }, name));
+    return lists.get(name);
+}, replaceOption);
+const fieldsetElements = fieldset => {
+    if (!formAssociatedDefined)
+        return mh.queryAll(fieldset, listedFormElements);
+    const listed = new Set(mh.queryAll(fieldset, listedFormElements));
+    return allDescendantElements(fieldset).filter(element => listed.has(element) || isFormAssociated(element));
+};
+const formElements = form => ownedFormControls(form).filter(element => !(controlTag(element) === "input" && formControlType(element, "input") === "image"));
 defineElementClass("HTMLFieldSetElement", ["fieldset"], (base) => class extends base {
     get form() { return formOwner(this); }
     get type() { return "fieldset"; }
     get elements() {
         const data = state(this);
-        return data.formElements || (data.formElements = formControls(() => mh.queryAll(this, listedFormElements)));
+        return data.formElements || (data.formElements = formControls(() => fieldsetElements(this)));
     }
 });
 reflect(htmlClasses.HTMLFieldSetElement.prototype, "disabled", "disabled", "boolean");
 reflect(htmlClasses.HTMLFieldSetElement.prototype, "name");
 mixin(htmlClasses.HTMLFieldSetElement.prototype, constraintValidation);
 
-const encodeForm = (pairs) => pairs.map(([name, value]) => encodeURIComponent(name).replace(/%20/g, "+") + "=" + encodeURIComponent(value).replace(/%20/g, "+")).join("&");
+const namedKeyCodes = { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 };
+const punctuationKeys = [["Backquote", 192, "`~"], ["Minus", 189, "-_"], ["Equal", 187, "=+"], ["BracketLeft", 219, "[{"], ["BracketRight", 221, "]}"], ["Backslash", 220, "\\|"],
+    ["Semicolon", 186, ";:"], ["Quote", 222, "'\""], ["Comma", 188, ",<"], ["Period", 190, ".>"], ["Slash", 191, "/?"], ["Space", 32, " "]];
+const physicalKey = key => {
+    if (namedKeyCodes[key] !== undefined)
+        return [key, namedKeyCodes[key]];
+    if (/^[a-z]$/i.test(key))
+        return [`Key${key.toUpperCase()}`, key.toUpperCase().charCodeAt(0)];
+    const digit = key.length === 1 ? Math.max("0123456789".indexOf(key), ")!@#$%^&*(".indexOf(key)) : -1;
+    if (digit >= 0)
+        return [`Digit${digit}`, 48 + digit];
+    const found = punctuationKeys.find(entry => entry[2].includes(key));
+    return found ? [found[0], found[1]] : ["", 0];
+};
+const keyEvent = (type, key, init) => {
+    const [code, keyCode] = physicalKey(key);
+    const charCode = type === "keypress" ? key === "Enter" ? 13 : key.codePointAt(0) : 0;
+    return trustEvent(new KeyboardEvent(type, { key, code, bubbles: true, composed: true, view: global, keyCode: charCode || keyCode, charCode, ...init }));
+};
+const pressKey = (element, key) => {
+    const target = activeElement && !frameFocused ? activeElement : element;
+    if (!dispatch(target, keyEvent("keydown", key, { cancelable: true })))
+        return false;
+    if (key !== "Enter" && namedKeyCodes[key] !== undefined || activeElement !== target)
+        return activeElement === target;
+    return dispatch(target, keyEvent("keypress", key, { cancelable: true }));
+};
+const blocksImplicitSubmission = control => controlTag(control) === "input"
+    && ["text", "search", "url", "tel", "email", "password", "date", "month", "week", "time", "datetime-local", "number"].includes(formControlType(control, "input"));
+const submitImplicitly = form => {
+    const controls = ownedFormControls(form);
+    const button = controls.find(isSubmitter);
+    if (button) {
+        if (!mh.controlDisabled(button))
+            clickActivation(button, trustEvent(new PointerEvent("click", syntheticClickInit)), false);
+    } else if (controls.filter(blocksImplicitSubmission).length < 2)
+        requestFormSubmission(form, null);
+};
+const requestFormSubmission = (form, submitter) => {
+    const data = state(form);
+    if (!isInDocument(form) || nodeDocument(form) !== document || !mh.allowsForms() || data.submittingFromEvent)
+        return;
+    data.submittingFromEvent = true;
+    try {
+        if (mh.getAttribute(form, "novalidate") === null && !(submitter && mh.getAttribute(submitter, "formnovalidate") !== null)
+            && !validateControls(ownedFormControls(form), true, form))
+            return;
+        if (!dispatch(form, trustEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }))))
+            return;
+    } finally {
+        data.submittingFromEvent = false;
+    }
+    submitForm(form, submitter);
+};
+const textContentSetter = Object.getOwnPropertyDescriptor(Node.prototype, "textContent").set;
+const setNodeText = (node, text) => textContentSetter.call(node, text);
+const resetForm = form => {
+    if (!dispatch(form, trustEvent(new Event("reset", { bubbles: true, cancelable: true }))))
+        return;
+    for (const element of ownedFormControls(form)) {
+        if (isFormAssociated(element)) {
+            const callback = state(element).customDefinition.callbacks.formResetCallback;
+            if (callback && reactionQueue)
+                enqueueReaction(element, callback, []);
+            else if (callback) {
+                (state(element).customReactions ??= []).push([callback, []]);
+                queueMicrotask(() => runReactions(element));
+            }
+            continue;
+        }
+        const tag = controlTag(element);
+        if (tag === "output") {
+            setNodeText(element, outputDefaults.get(element) ?? mh.getText(element));
+            outputDefaults.delete(element);
+            continue;
+        }
+        if (tag === "input" && formControlType(element, "input") === "file")
+            setInputValue(element, "");
+        mh.resetControl(element);
+        if (tag === "select") {
+            for (const option of selectOptions(element))
+                mh.resetControl(option);
+        }
+    }
+};
 defineElementClass("HTMLFormElement", ["form"], (base) => class extends base {
     get elements() {
         const data = state(this);
-        return data.formElements || (data.formElements = formControls(() => ownedFormControls(this)
-            .filter(element => !(element.localName === "input" && element.type === "image"))));
+        return data.formElements || (data.formElements = formControls(() => formElements(this)));
     }
-    get length() { return this.elements.length; }
-    submit() { submitForm(this, null); }
+    get length() { return formElements(this).length; }
+    submit() { submitForm(tagBrand(this, "form"), null); }
     requestSubmit(submitter = null) {
-        validateSubmitter(this, submitter);
-        const data = state(this);
-        if (!this.isConnected || this.ownerDocument !== document || !mh.allowsForms() || data.submittingFromEvent)
-            return;
-        data.submittingFromEvent = true;
-        try {
-            if (!this.noValidate && !submitter?.formNoValidate && !validateControls(ownedFormControls(this), true, this))
-                return;
-            const event = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter });
-            trustEvent(event);
-            if (!dispatch(this, event))
-                return;
-        } finally {
-            data.submittingFromEvent = false;
-        }
-        submitForm(this, submitter);
+        validateSubmitter(tagBrand(this, "form"), submitter);
+        requestFormSubmission(this, submitter);
     }
     reset() {
-        if (!dispatch(this, new Event("reset", { bubbles: true, cancelable: true })))
-            return;
-        for (const element of this.elements) {
-            if (element.localName === "input" && element.type === "file")
-                element.value = "";
-            mh.resetControl(element);
-            if (element.localName === "select") {
-                for (const option of element.options)
-                    mh.resetControl(option);
-            }
-        }
+        tagBrand(this, "form");
+        withReactions(() => resetForm(this));
     }
     checkValidity() { return validateControls(ownedFormControls(this), false, this); }
     reportValidity() { return validateControls(ownedFormControls(this), true, this); }
 });
-for (const [property, attribute, kind] of [["name"], ["method"], ["enctype"], ["target"], ["acceptCharset", "accept-charset"], ["action", "action", "url"], ["noValidate", "novalidate", "boolean"], ["autocomplete"]])
+for (const [property, attribute, kind] of [["name"], ["target"], ["rel"], ["acceptCharset", "accept-charset"], ["action", "action", "action"], ["noValidate", "novalidate", "boolean"]])
     reflect(htmlClasses.HTMLFormElement.prototype, property, attribute, kind);
+defineTokenList(htmlClasses.HTMLFormElement.prototype, "relList", "rel");
+Object.defineProperty(htmlClasses.HTMLFormElement.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+for (const property of ["enctype", "encoding"])
+    reflect(htmlClasses.HTMLFormElement.prototype, property, "enctype", "enumerated", { values: encodings, missing: encodings[0] });
+reflect(htmlClasses.HTMLFormElement.prototype, "method", "method", "enumerated", { values: ["get", "post", "dialog"], missing: "get" });
+reflect(htmlClasses.HTMLFormElement.prototype, "autocomplete", "autocomplete", "enumerated", { values: ["on", "off"], missing: "on" });
 
-const formPairs = (form, submitter) => {
+const elementDirection = element => mh.matches(element, ":dir(rtl)") ? "rtl" : "ltr";
+const directionTypes = new Set(["hidden", "text", "search", "tel", "url", "email", "password", "submit", "reset", "button"]);
+const wrapLines = (text, width) => text.split("\n").map(line => {
+    const characters = Array.from(line), lines = [];
+    let start = 0;
+    while (characters.length - start > width) {
+        let end = start + width;
+        if (characters[end] !== " ") {
+            const space = characters.lastIndexOf(" ", end - 1);
+            if (space >= start)
+                end = space + 1;
+        }
+        lines.push(characters.slice(start, end).join(""));
+        start = end;
+    }
+    lines.push(characters.slice(start).join(""));
+    return lines.join("\n");
+}).join("\n");
+const formPairs = (form, submitter, encoding = "UTF-8") => {
     const pairs = [];
     for (const element of ownedFormControls(form)) {
         const name = mh.getAttribute(element, "name");
-        if (mh.controlDisabled(element) || element.closest("datalist"))
+        const tag = controlTag(element);
+        if (tag === "output" || tag === "object" || tag === "fieldset" || mh.controlDisabled(element) || closestControlAncestor(element, "datalist"))
             continue;
-        const tag = element.localName;
-        if (tag === "input" && element.type === "image") {
+        if (isFormAssociated(element)) {
+            const value = internalsByElement.get(element)?.value ?? null;
+            if (Array.isArray(value))
+                pairs.push(...value);
+            else if (value !== null && name)
+                pairs.push([name, value]);
+            continue;
+        }
+        const type = tag === "input" || tag === "button" ? formControlType(element, tag) : tag;
+        if (type === "image") {
             if (element === submitter) {
                 const prefix = name ? name + "." : "";
-                pairs.push([prefix + "x", "0"], [prefix + "y", "0"]);
+                const [x, y] = activationPoints.get(element) ?? [0, 0];
+                pairs.push([prefix + "x", `${x}`], [prefix + "y", `${y}`]);
             }
             continue;
         }
+        if (/^(submit|button|reset)$/.test(type) && element !== submitter)
+            continue;
+        if ((type === "checkbox" || type === "radio") && !mh.controlChecked(element))
+            continue;
         if (!name)
             continue;
-        if (tag === "button" || (tag === "input" && /^(submit|image|button|reset)$/.test(element.type))) {
-            if (element === submitter && element.type !== "reset" && element.type !== "button")
-                pairs.push([name, element.value]);
+        if (type === "select") {
+            for (const option of chosenOptions(element)) {
+                if (!mh.controlDisabled(option))
+                    pairs.push([name, optionValue(option)]);
+            }
             continue;
         }
-        if (tag === "input" && (element.type === "checkbox" || element.type === "radio")) {
-            if (element.checked)
-                pairs.push([name, element.value]);
-            continue;
-        }
-        if (tag === "input" && element.type === "file") {
-            const files = element.files;
-            if (files.length) {
-                for (const file of files)
-                    pairs.push([name, file]);
-            } else {
+        if (type === "file") {
+            const { files } = element;
+            for (const file of files)
+                pairs.push([name, file]);
+            if (!files.length)
                 pairs.push([name, new File([], "", { type: "application/octet-stream" })]);
-            }
             continue;
         }
-        if (tag === "select") {
-            for (const option of element.options) {
-                if (option.selected && !mh.controlDisabled(option))
-                    pairs.push([name, option.value]);
-            }
-            continue;
-        }
-        if (tag === "input" || tag === "textarea")
-            pairs.push([name, element.value]);
+        pairs.push([name, type === "hidden" && asciiLower(name) === "_charset_" ? encoding
+            : tag === "textarea" && asciiLower(element.wrap) === "hard" ? wrapLines(element.value, element.cols) : element.value]);
+        const direction = tag === "textarea" || (tag === "input" && directionTypes.has(type)) ? mh.getAttribute(element, "dirname") : null;
+        if (direction)
+            pairs.push([direction, elementDirection(element)]);
     }
     return pairs;
 };
+const formEncoding = form => {
+    const labels = (mh.getAttribute(form, "accept-charset") ?? "").split(/[\t\n\f\r ]+/);
+    for (const label of labels) {
+        const name = label && mh.outputEncoding(label);
+        if (name && (name !== "UTF-8" || /^(unicode-1-1-utf-8|unicode11utf8|unicode20utf8|utf-?8|x-unicode20utf8)$/i.test(label)))
+            return name;
+    }
+    return mh.outputEncoding("");
+};
+const encodeFormBytes = (text, encoding) => {
+    if (encoding === "UTF-8")
+        return encodeFormComponent(text);
+    let output = "";
+    for (const byte of new Uint8Array(mh.encodeText(text, encoding))) {
+        const character = String.fromCharCode(byte);
+        output += byte === 0x20 ? "+" : /[A-Za-z0-9*._-]/.test(character) ? character : "%" + byte.toString(16).toUpperCase().padStart(2, "0");
+    }
+    return output;
+};
 const submitForm = (form, submitter) => {
-    if (!form.isConnected || form.ownerDocument !== document || !mh.allowsForms() || constructingForms.has(form))
+    if (!isInDocument(form) || nodeDocument(form) !== document || !mh.allowsForms() || constructingForms.has(form))
         return;
-    const pairs = new FormData(form, submitter)._list;
-    const action = (submitter && mh.getAttribute(submitter, "formaction")) || mh.getAttribute(form, "action") || location.href;
-    const methodName = ((submitter && mh.getAttribute(submitter, "formmethod")) || mh.getAttribute(form, "method") || "get").toLowerCase();
-    if (methodName === "dialog") {
-        const dialog = form.closest("dialog");
-        if (dialog)
-            dialog.close(submitter ? submitter.value : undefined);
+    const encoding = formEncoding(form);
+    const pairs = collectForm(form, submitter, encoding);
+    if (!isInDocument(form) || nodeDocument(form) !== document)
         return;
-    }
-    const target = new URL(action, document.baseURI);
-    if (target.protocol === "javascript:")
-        return;
-    const textPairs = () => pairs.map(([name, value]) => [name, fileState.has(value) ? value.name : value]);
-    if (methodName !== "post") {
-        target.search = encodeForm(textPairs());
-        mh.navigate(target.href, false);
+    const own = (attribute, fallback) => (submitter && mh.getAttribute(submitter, attribute)) ?? mh.getAttribute(form, fallback);
+    const chosen = (values, value, missing) => values.includes(value = asciiLower(value ?? "")) ? value : missing;
+    const method = chosen(["get", "post", "dialog"], own("formmethod", "method"), "get");
+    if (method === "dialog") {
+        const dialog = closestControlAncestor(form, "dialog");
+        if (dialog && isOpen(dialog))
+            closeDialog(dialog, submitter ? controlTag(submitter) === "input" && formControlType(submitter, "input") === "image"
+                ? (activationPoints.get(submitter) ?? [0, 0]).join(",") : mh.getAttribute(submitter, "value") ?? undefined : undefined);
         return;
     }
-    const enctype = ((submitter && mh.getAttribute(submitter, "formenctype")) || mh.getAttribute(form, "enctype") || "").toLowerCase();
+    const address = mh.resolve(own("formaction", "action") || document.URL);
+    if (address === null)
+        return;
+    const [target, noopener, noreferrer] = chosenTarget(form, submitter && mh.getAttribute(submitter, "formtarget") || mh.getAttribute(form, "target"));
+    const navigate = (href, body, type) => {
+        const start = () => mh.submit(href, target, noreferrer ? "no-referrer" : "", noopener, body, type);
+        if (!heldSubmissions.has(form)) {
+            start();
+        } else if (submitter) {
+            heldSubmissions.set(form, null);
+            start();
+        } else {
+            heldSubmissions.set(form, start);
+        }
+    };
+    const enctype = chosen(encodings, own("formenctype", "enctype"), encodings[0]);
+    const lines = () => pairs.map(([name, value]) => [name, fileState.has(value) ? value.name : value].map(multipartNewlines));
+    const urlencoded = () => lines().map(pair => pair.map(text => encodeFormBytes(text, encoding)).join("=")).join("&");
+    const plain = () => lines().map(pair => pair.join("=") + "\r\n").join("");
+    const scheme = urlParts(address)[1];
+    if (scheme === "javascript") {
+        navigate(address, null, "");
+        return;
+    }
+    if (method === "get") {
+        navigate(/^(https?|file|mailto)$/.test(scheme) ? mh.setUrlPart(address, urlPart.search, urlencoded())[0] : address, null, "");
+        return;
+    }
     if (enctype === "multipart/form-data") {
-        const encoded = encodeMultipart(pairs);
-        mh.submit(target.href, encoded.body, encoded.type);
+        const encoded = encodeMultipart(pairs, encoding);
+        navigate(address, encoded.body, encoded.type);
     } else if (enctype === "text/plain") {
-        mh.submit(target.href, textPairs().map(([name, value]) => name + "=" + value + "\r\n").join(""), "text/plain");
+        navigate(address, mh.encodeText(plain(), encoding), "text/plain");
     } else {
-        mh.submit(target.href, encodeForm(textPairs()), "application/x-www-form-urlencoded");
+        navigate(address, urlencoded(), "application/x-www-form-urlencoded");
     }
 };
 
@@ -6486,25 +7070,43 @@ defineElementClass("HTMLScriptElement", ["script"], (base) => class extends base
     get text() { return mh.getText(this); }
     set text(value) { this.textContent = value; }
 });
-for (const [property, attribute, kind] of [["src", "src", "url"], ["type"], ["charset"], ["crossOrigin", "crossorigin"], ["integrity"], ["referrerPolicy", "referrerpolicy"], ["async", "async", "boolean"], ["defer", "defer", "boolean"], ["noModule", "nomodule", "boolean"]])
+for (const [property, attribute, kind] of [["src", "src", "url"], ["type"], ["charset"], ["integrity"], ["event"], ["htmlFor", "for"], ["async", "async", "boolean"], ["defer", "defer", "boolean"], ["noModule", "nomodule", "boolean"]])
     reflect(htmlClasses.HTMLScriptElement.prototype, property, attribute, kind);
 const cssomKey = Symbol();
 const pendingStyleSheets = new Set();
 const stylesheetLists = new WeakMap();
 const activeStylesheetLists = new Map();
 const adoptedSheetCounts = new WeakMap();
+const changedAdoptedRoots = new Set();
 let adoptedSheetsDirty = false;
+let adoptedSheetTextsDirty = false;
 let stylesheetSequence = 0;
 let styleFlushScheduled = false;
 const scheduleStyleFlush = () => {
     if (!styleFlushScheduled) {
         styleFlushScheduled = true;
+        mh.mutationFlag(mutationFlags.styles, true);
         Promise.resolve().then(flushStyleSheets);
     }
 };
-const adoptionChanged = () => {
+const adoptionChanged = root => {
+    if (root === undefined)
+        adoptedSheetTextsDirty = true;
+    else
+        changedAdoptedRoots.add(root);
     adoptedSheetsDirty = true;
     scheduleStyleFlush();
+};
+const sendAdoptedSheets = (root, withTexts) => {
+    const sheets = [], ids = [];
+    for (const sheet of activeStylesheetLists.get(root) ?? sheets) {
+        if (!sheet.disabled) {
+            sheets.push(sheet);
+            ids.push(sheet._id);
+        }
+    }
+    if (withTexts || !mh.adoptStyleSheets(root, ids))
+        mh.adoptStyleSheets(root, ids, sheets.map(sheet => sheet._source));
 };
 const flushStyleSheets = () => {
     styleFlushScheduled = false;
@@ -6514,15 +7116,17 @@ const flushStyleSheets = () => {
     }
     if (adoptedSheetsDirty) {
         adoptedSheetsDirty = false;
-        const entries = [];
-        for (const [root, sheets] of activeStylesheetLists) {
-            for (const sheet of sheets) {
-                if (!sheet.disabled)
-                    entries.push([sheet._id, sheet._source, root]);
-            }
+        for (const root of changedAdoptedRoots)
+            sendAdoptedSheets(root, false);
+        changedAdoptedRoots.clear();
+        if (adoptedSheetTextsDirty) {
+            adoptedSheetTextsDirty = false;
+            for (const root of activeStylesheetLists.keys())
+                sendAdoptedSheets(root, true);
         }
-        mh.adoptStyleSheets(entries);
+        mh.applyAdoptedSheets();
     }
+    mh.mutationFlag(mutationFlags.styles, stylesPending());
 };
 class CSSRule {
     constructor(key, sheet, text) {
@@ -6542,11 +7146,19 @@ class CSSRule {
     }
 }
 class RuleStyleDeclaration extends CSSStyleDeclaration {
+    _rule;
     constructor(rule) { super(null); this._rule = rule; }
-    _read() { return parseDeclarations(this._rule._text.slice(this._rule._text.indexOf("{") + 1, this._rule._text.lastIndexOf("}"))); }
+    _read() {
+        const source = this._rule._text;
+        if (this._parsed === null || source !== this._parsedText) {
+            this._parsed = parseDeclarations(source.slice(source.indexOf("{") + 1, source.lastIndexOf("}")));
+            this._parsedText = source;
+        }
+        return this._parsed;
+    }
     _write(list) {
         const rule = this._rule;
-        const declarations = list.map((entry) => entry.name + ": " + entry.value + (entry.priority ? " !important" : "") + ";").join(" ");
+        const declarations = serializeDeclarations(list);
         const text = (rule instanceof CSSKeyframeRule ? rule.keyText : rule.selectorText) + " { " + declarations + " }";
         if (rule instanceof CSSKeyframeRule)
             rule._replaceText(text);
@@ -6558,7 +7170,7 @@ class RuleStyleDeclaration extends CSSStyleDeclaration {
 class CSSStyleRule extends CSSRule {
     get selectorText() { return this._text.slice(0, this._text.indexOf("{")).trim(); }
     set selectorText(value) { this._sheet._replace(this, String(value) + " " + this._text.slice(this._text.indexOf("{"))); }
-    get style() { return this._style || (this._style = styleProxy(new RuleStyleDeclaration(this))); }
+    get style() { return this._style || (this._style = new RuleStyleDeclaration(this)); }
 }
 const keyframeCssOffsets = text => {
     const offsets = mh.keyframeSelectors(text);
@@ -6588,7 +7200,7 @@ class CSSKeyframeRule extends CSSRule {
         const style = this.style.cssText;
         return this._offsets + " {" + (style ? " " + style + " " : " ") + "}";
     }
-    get style() { return this._style ??= styleProxy(new RuleStyleDeclaration(this)); }
+    get style() { return this._style ??= new RuleStyleDeclaration(this); }
 }
 class CSSKeyframesRule extends CSSRule {
     constructor(key, sheet, text) {
@@ -6697,7 +7309,7 @@ class CSSStyleSheet {
             throw domException("Cannot modify a cross-origin stylesheet.", "SecurityError");
         this._dirty = false;
         if (!this._owner && adoptedSheetCounts.has(this))
-            adoptedSheetsDirty = true;
+            adoptionChanged();
     }
     _replace(rule, text) {
         this._refresh();
@@ -6792,22 +7404,35 @@ const trackAdopted = (sheet, delta) => {
     else
         adoptedSheetCounts.delete(sheet);
 };
-const stylesheetList = (owner) => {
+const stylesheetList = owner => {
     let list = stylesheetLists.get(owner);
-    if (list)
-        return list;
-    const target = [];
-    const root = owner instanceof ShadowRoot ? owner : null;
+    if (!list) {
+        list = { target: [], proxy: null };
+        stylesheetLists.set(owner, list);
+    }
+    return list;
+};
+const activateStylesheets = (owner, target) => {
+    if (nodeDocument(owner) !== document)
+        return undefined;
+    const root = owner === document ? null : owner;
+    if (target.length)
+        activeStylesheetLists.set(root, target);
+    else
+        activeStylesheetLists.delete(root);
+    return root;
+};
+const adoptedStylesheets = owner => {
+    const list = stylesheetList(owner);
+    if (list.proxy)
+        return list.proxy;
+    const { target } = list;
     const changed = () => {
-        if ((owner.ownerDocument || owner) !== document)
-            return;
-        if (target.length)
-            activeStylesheetLists.set(root, target);
-        else
-            activeStylesheetLists.delete(root);
-        adoptionChanged();
+        const root = activateStylesheets(owner, target);
+        if (root !== undefined)
+            adoptionChanged(root);
     };
-    const proxy = new Proxy(target, {
+    return list.proxy = new Proxy(target, {
     set(target, property, value) {
         if (property === "length") {
             const length = Number(value);
@@ -6843,13 +7468,12 @@ const stylesheetList = (owner) => {
         return Reflect.deleteProperty(target, property);
     },
     });
-    list = { target, proxy, changed };
-    stylesheetLists.set(owner, list);
-    return list;
 };
 const setAdoptedStyleSheets = (owner, value) => {
-    const next = Array.from(value, validateAdoptedSheet);
-    const { target, changed } = stylesheetList(owner);
+    const next = Array.isArray(value) ? [...value] : Array.from(value);
+    for (const sheet of next)
+        validateAdoptedSheet(sheet);
+    const { target } = stylesheetList(owner);
     for (const sheet of target)
         trackAdopted(sheet, -1);
     target.length = 0;
@@ -6857,7 +7481,15 @@ const setAdoptedStyleSheets = (owner, value) => {
         target.push(sheet);
         trackAdopted(sheet, 1);
     }
-    changed();
+    const root = activateStylesheets(owner, target);
+    if (root === undefined)
+        return;
+    if (stylesPending())
+        adoptionChanged(root);
+    else {
+        sendAdoptedSheets(root, false);
+        mh.applyAdoptedSheets();
+    }
 };
 for (const [name, value] of [["STYLE_RULE", 1], ["IMPORT_RULE", 3], ["MEDIA_RULE", 4], ["FONT_FACE_RULE", 5], ["PAGE_RULE", 6], ["KEYFRAMES_RULE", 7], ["NAMESPACE_RULE", 10], ["SUPPORTS_RULE", 12]]) {
     Object.defineProperty(CSSRule, name, { value, enumerable: true });
@@ -6877,18 +7509,27 @@ const elementSheet = owner => {
     }
     return data.sheet;
 };
-for (const name of ["rect", "elementFromPoint", "elementsFromPoint", "elementMetric", "computedStyle", "setText", "setInnerHtml", "insert", "remove"]) {
+const stylesPending = () => styleFlushScheduled || adoptedSheetsDirty || pendingStyleSheets.size;
+for (const name of ["rect", "clientRects", "textClientRects", "svgBounds", "svgTransform", "caretPosition", "elementFromPoint", "elementsFromPoint", "offsetParent", "reveal", "computedStyle",
+    "elementScrollPosition", "elementScrollTo", "renderedText"]) {
     const operation = mh[name];
-    mh[name] = (...arguments_) => { flushStyleSheets(); return operation(...arguments_); };
+    mh[name] = (...arguments_) => { if (stylesPending()) flushStyleSheets(); return operation(...arguments_); };
+}
+{
+    const { boundingRect, elementMetric, setText, setInnerHtml, insert, remove } = mh;
+    mh.boundingRect = element => { if (stylesPending()) flushStyleSheets(); return boundingRect(element); };
+    mh.elementMetric = (element, metric) => { if (stylesPending()) flushStyleSheets(); return elementMetric(element, metric); };
+    mh.setText = (node, value) => { if (stylesPending()) flushStyleSheets(); return setText(node, value); };
+    mh.setInnerHtml = (node, value) => { if (stylesPending()) flushStyleSheets(); return setInnerHtml(node, value); };
+    mh.insert = (parent, node, reference, followUpDeferred) => { if (stylesPending()) flushStyleSheets(); return insert(parent, node, reference, followUpDeferred); };
+    mh.remove = node => { if (stylesPending()) flushStyleSheets(); return remove(node); };
 }
 defineElementClass("HTMLLinkElement", ["link"], (base) => class extends base {
-    get relList() {
-        const data = state(this);
-        return data.relList || (data.relList = new DOMTokenList(this, "rel"));
-    }
     get sheet() { return elementSheet(this); }
 });
-for (const [property, attribute, kind] of [["href", "href", "url"], ["rel"], ["type"], ["media"], ["as"], ["crossOrigin", "crossorigin"], ["integrity"], ["disabled", "disabled", "boolean"]])
+defineTokenList(htmlClasses.HTMLLinkElement.prototype, "relList", "rel");
+defineTokenList(htmlClasses.HTMLLinkElement.prototype, "sizes", "sizes");
+for (const [property, attribute, kind] of [["href", "href", "url"], ["rel"], ["type"], ["media"], ["integrity"], ["disabled", "disabled", "boolean"]])
     reflect(htmlClasses.HTMLLinkElement.prototype, property, attribute, kind);
 defineElementClass("HTMLStyleElement", ["style"], (base) => class extends base {
     get sheet() { return elementSheet(this); }
@@ -6897,17 +7538,12 @@ reflect(htmlClasses.HTMLStyleElement.prototype, "media");
 reflect(htmlClasses.HTMLStyleElement.prototype, "type");
 reflect(htmlClasses.HTMLStyleElement.prototype, "disabled", "disabled", "boolean");
 defineElementClass("HTMLMetaElement", ["meta"]);
-for (const property of ["name", "content", "charset"])
+for (const property of ["name", "content", "media", "scheme"])
     reflect(htmlClasses.HTMLMetaElement.prototype, property);
 reflect(htmlClasses.HTMLMetaElement.prototype, "httpEquiv", "http-equiv");
 const iframeWindow = id => mh.windowProxy(id);
 const frameSecurityError = () => domException("Access to this window is restricted by its origin.", "SecurityError");
 defineElementClass("HTMLIFrameElement", ["iframe"], (base) => class extends base {
-    get sandbox() {
-        const data = state(this);
-        return data.sandbox || (data.sandbox = new DOMTokenList(this, "sandbox"));
-    }
-    set sandbox(value) { this.setAttribute("sandbox", value); }
     get contentWindow() {
         const id = mh.frameId(this);
         return id ? iframeWindow(id) : null;
@@ -6917,8 +7553,9 @@ defineElementClass("HTMLIFrameElement", ["iframe"], (base) => class extends base
         return id ? mh.frameDocument(id) ?? null : null;
     }
 });
-for (const [property, attribute, kind] of [["src", "src", "url"], ["name"], ["width"], ["height"], ["allow"], ["loading"], ["srcdoc"], ["referrerPolicy", "referrerpolicy"]])
+for (const [property, attribute, kind] of [["src", "src", "url"], ["name"], ["width"], ["height"], ["allow"], ["srcdoc"]])
     reflect(htmlClasses.HTMLIFrameElement.prototype, property, attribute, kind);
+defineTokenList(htmlClasses.HTMLIFrameElement.prototype, "sandbox", "sandbox");
 defineElementClass("HTMLFrameElement", ["frame"], (base) => class extends base {
     get contentWindow() {
         const id = mh.frameId(this);
@@ -6929,7 +7566,7 @@ defineElementClass("HTMLFrameElement", ["frame"], (base) => class extends base {
         return id ? mh.frameDocument(id) ?? null : null;
     }
 });
-for (const [property, attribute, kind] of [["name"], ["scrolling"], ["src", "src", "url"], ["frameBorder", "frameborder"], ["longDesc", "longdesc", "url"], ["noResize", "noresize", "boolean"], ["marginHeight", "marginheight"], ["marginWidth", "marginwidth"]])
+for (const [property, attribute, kind] of [["name"], ["scrolling"], ["src", "src", "url"], ["frameBorder", "frameborder"], ["longDesc", "longdesc", "url"], ["noResize", "noresize", "boolean"], ["marginHeight", "marginheight", "legacyString"], ["marginWidth", "marginwidth", "legacyString"]])
     reflect(htmlClasses.HTMLFrameElement.prototype, property, attribute, kind);
 defineElementClass("HTMLFrameSetElement", ["frameset"]);
 reflect(htmlClasses.HTMLFrameSetElement.prototype, "cols");
@@ -6953,27 +7590,76 @@ defineElementClass("HTMLTemplateElement", ["template"], (base) => class extends 
 for (const [property, attribute, kind] of [["shadowRootDelegatesFocus", "shadowrootdelegatesfocus", "boolean"], ["shadowRootClonable", "shadowrootclonable", "boolean"], ["shadowRootSerializable", "shadowrootserializable", "boolean"]])
     reflect(htmlClasses.HTMLTemplateElement.prototype, property, attribute, kind);
 defineElementClass("HTMLLabelElement", ["label"], (base) => class extends base {
-    get control() {
-        const target = mh.getAttribute(this, "for");
-        return target ? this.ownerDocument.getElementById(target) : this.querySelector("input, select, textarea, button");
+    get control() { return labeledControl(this); }
+    get form() {
+        const control = labeledControl(this);
+        return control && formOwner(control);
     }
-    get form() { return formOwner(this); }
 });
 reflect(htmlClasses.HTMLLabelElement.prototype, "htmlFor", "for");
 const mediaElements = new WeakMap();
-let attachMediaSource, detachMediaSource;
+let attachMediaSource, detachMediaSource, mediaSourceReadiness;
 const isMediaSourceUrl = source => /^blob:.*\/matterhorn-mse-/.test(source || "");
+const mediaErrorState = new WeakMap();
+const mediaErrorToken = {};
+class MediaError {
+    constructor(token, code, message) {
+        if (token !== mediaErrorToken)
+            throw new TypeError("Illegal constructor");
+        mediaErrorState.set(this, { code, message });
+    }
+    get code() { return mediaErrorState.get(this).code; }
+    get message() { return mediaErrorState.get(this).message; }
+}
+["ABORTED", "NETWORK", "DECODE", "SRC_NOT_SUPPORTED"].forEach((name, index) => {
+    for (const target of [MediaError, MediaError.prototype])
+        Object.defineProperty(target, `MEDIA_ERR_${name}`, { value: index + 1, enumerable: true });
+});
+for (const name of ["code", "message"])
+    Object.defineProperty(MediaError.prototype, name, { enumerable: true });
+Object.defineProperty(MediaError.prototype, Symbol.toStringTag, { value: "MediaError", configurable: true });
+Object.defineProperty(global, "MediaError", { value: MediaError, writable: true, configurable: true });
+const mediaFailure = (code, message) => new MediaError(mediaErrorToken, code, message);
+const mediaFailures = { 2: "The media resource could not be loaded because of a network error.", 3: "The media resource could not be decoded.",
+    4: "The media resource could not be loaded or its format is not supported." };
 const mediaElementState = element => {
     let state = mediaElements.get(element);
     if (!state) {
         state = { source: "", url: "", paused: true, ready: 0, network: 0, time: 0,
             duration: NaN, width: 0, height: 0, ended: false, volume: 1, rate: 1, defaultRate: 1,
-            seeking: false, pending: [], timer: 0, error: null };
+            seeking: false, pending: [], timer: 0, error: null, maximumRate: Infinity };
         mediaElements.set(element, state);
     }
     return state;
 };
-const mediaDispatch = (element, type) => dispatch(element, new Event(type));
+const mediaDispatch = (element, type) => dispatch(element, trustEvent(new Event(type)));
+const mediaQueue = (element, type, after) => {
+    const state = mediaElementState(element);
+    const { generation } = state;
+    setTimeout(() => {
+        if (state.generation !== generation)
+            return;
+        after?.();
+        mediaDispatch(element, type);
+    }, 0);
+};
+const applyMediaVolume = element => {
+    const state = mediaElementState(element);
+    if (state.url)
+        mh.media(element, 5, +element.muted, state.volume);
+};
+const changeMediaVolume = element => {
+    applyMediaVolume(element);
+    mediaQueue(element, "volumechange");
+};
+const defaultMutedChanged = element => {
+    const state = mediaElements.get(element);
+    if (!state || state.muted !== undefined)
+        return;
+    applyMediaVolume(element);
+    if (mediaControls.has(element))
+        paintMediaControls(element, mediaControls.get(element));
+};
 const mediaReject = (state, name, detail) => {
     for (const operation of state.pending.splice(0))
         operation.reject(domException(detail, name));
@@ -6983,26 +7669,35 @@ const mediaStop = (element, state) => {
     state.timer = 0;
     mh.media(element, 6);
 };
+const mediaMilestones = [[1, "loadedmetadata"], [2, "loadeddata"], [3, "canplay"], [4, "canplaythrough"]];
 const mediaPoll = element => {
     const state = mediaElementState(element);
     state.timer = 0;
     const generation = state.generation;
     const native = mh.media(element, 0);
     if (!native) return;
-    const [status, time, duration, width, height, playing, ended] = native;
+    const [status, time, duration, width, height, playing, ended, relocating, layered, maximumRate] = native;
+    let delay = state.paused ? 60 : layered ? 100 : 16;
     if (status >= 2) {
-        state.network = status === 2 ? 3 : 1;
+        const code = !state.ready ? 4 : status === 3 ? 2 : 3;
+        state.network = code === 4 ? 3 : 1;
         state.paused = true;
-        const code = status === 3 ? 2 : status === 4 ? 3 : 4;
-        state.error = { code, message: "Unable to decode or load the media resource." };
+        state.error = mediaFailure(code, mediaFailures[code]);
         mediaStop(element, state);
         mediaReject(state, "NotSupportedError", state.error.message);
         mediaDispatch(element, "error");
         return;
     }
     if (status === 1) {
+        const { seeking } = state;
         if (!ended)
             state.ended = false;
+        state.maximumRate = maximumRate || Infinity;
+        if (state.rate > state.maximumRate) {
+            state.rate = state.maximumRate;
+            mh.media(element, 8, state.rate);
+            mediaQueue(element, "ratechange");
+        }
         if (!Object.is(state.duration, duration)) {
             state.duration = duration;
             mediaDispatch(element, "durationchange");
@@ -7014,38 +7709,56 @@ const mediaPoll = element => {
             mediaDispatch(element, "resize");
             if (state.generation !== generation) return;
         }
-        if (!state.ready) {
-            state.ready = 1;
+        const supplied = mediaSourceReadiness?.(element, time) ?? 4;
+        state.starved = supplied === 3 && !state.paused && !relocating && !playing && !ended && time === state.time && (state.playing || state.starved);
+        const readiness = state.starved ? 2 : state.ready < 2 && textTracks?.loading(element) ? 1 : supplied;
+        if (!state.ready)
             state.network = 1;
-            mediaDispatch(element, "loadedmetadata");
-            if (state.generation !== generation) return;
-            state.ready = 2;
-            mediaDispatch(element, "loadeddata");
-            if (state.generation !== generation) return;
-            state.ready = 3;
-            mediaDispatch(element, "canplay");
-            if (state.generation !== generation) return;
-            state.ready = 4;
-            mediaDispatch(element, "canplaythrough");
+        if (readiness < state.ready) {
+            const interrupted = state.ready >= 3 && readiness < 3 && !state.paused && !state.seeking && !ended;
+            state.ready = readiness;
+            if (interrupted) {
+                state.playing = false;
+                mediaDispatch(element, "timeupdate");
+                mediaDispatch(element, "waiting");
+                if (state.generation !== generation) return;
+            }
+        }
+        for (const [level, event] of mediaMilestones) {
+            if (level > readiness || level <= state.ready) continue;
+            state.ready = level;
+            if (level <= state.announced && level < 3) continue;
+            state.announced = Math.max(state.announced, level);
+            mediaDispatch(element, event);
             if (state.generation !== generation) return;
         }
-        if (state.seeking) {
+        if (state.seeking && !seeking) return;
+        if (state.ready && !state.tracked) {
+            state.tracked = true;
+            textTracks?.metadata(element);
+        }
+        const moved = time !== state.time;
+        state.time = time;
+        if (textTracks) {
+            textTracks.moved(element, !state.paused && !state.seeking);
+            if (state.generation !== generation) return;
+            if (!state.paused)
+                delay = Math.max(4, Math.min(delay, textTracks.delay(element, time, state.rate)));
+        }
+        if (state.seeking && !relocating && !state.seekQueued) {
             state.seeking = false;
             mediaDispatch(element, "seeked");
             if (state.generation !== generation) return;
         }
-        if (!state.paused && playing && !state.playing) {
+        if (!state.paused && playing && !state.playing && state.ready >= 3) {
             state.playing = true;
             mediaDispatch(element, "playing");
             for (const operation of state.pending.splice(0))
                 operation.resolve();
         }
-        if (time !== state.time) {
-            state.time = time;
-            if (state.lastUpdate === undefined || Math.abs(time - state.lastUpdate) >= .2) {
-                state.lastUpdate = time;
-                mediaDispatch(element, "timeupdate");
-            }
+        if (moved && (state.lastUpdate === undefined || Math.abs(time - state.lastUpdate) >= .2)) {
+            state.lastUpdate = time;
+            mediaDispatch(element, "timeupdate");
         }
         if (ended && !state.paused) {
             if (element.loop) {
@@ -7062,28 +7775,36 @@ const mediaPoll = element => {
     }
     if (state.generation !== generation || state.timer) return;
     if (state.url && (state.network === 2 || !state.paused || state.seeking || (element.localName === "video" && state.posterPoll++ < 60)))
-        state.timer = setTimeout(() => mediaPoll(element), state.paused ? 60 : 16);
+        state.timer = setTimeout(() => mediaPoll(element), state.paused ? 60 : delay);
 };
 const mediaSchedule = (element, state) => {
     if (!state.timer)
         state.timer = setTimeout(() => mediaPoll(element), 0);
 };
+const impliedMediaCodecs = { __proto__: null, "audio/mpeg": /^mp3$/i, "audio/mp3": /^mp3$/i, "audio/wav": /^1$/, "audio/x-wav": /^1$/ };
 const mediaLoad = (element, force) => {
     const state = mediaElementState(element);
     const direct = element.getAttribute("src");
     const source = state.objectSource ?? (direct === null ? Array.from(element.children).find(child => child.localName === "source"
         && child.getAttribute("src") && (!child.type || element.canPlayType(child.type)))?.getAttribute("src") || "" : direct);
     if (!force && state.source === source) return state;
+    adoptTextTracks(element);
+    const { network } = state;
     state.generation = (state.generation || 0) + 1;
     mediaStop(element, state);
     detachMediaSource?.(element);
     mediaReject(state, "AbortError", "The media source changed.");
     Object.assign(state, { source, url: "", paused: true, playing: false, seeking: false, ready: 0, network: 0,
-        time: 0, duration: NaN, width: 0, height: 0, ended: false, posterPoll: 0, error: null, lastUpdate: undefined });
-    if (!source) return state;
+        time: 0, duration: NaN, width: 0, height: 0, ended: false, posterPoll: 0, error: null, lastUpdate: undefined, announced: 0, tracked: false, started: false, seekQueued: false, maximumRate: Infinity });
+    if (network === 1 || network === 2)
+        mediaQueue(element, "abort");
+    if (network)
+        mediaQueue(element, "emptied");
+    textTracks?.reset(element);
+    if (!source && direct !== "") return state;
     const mse = isMediaSourceUrl(source);
-    const attach = mse && attachMediaSource?.(element, source, state.objectSource != null);
-    if (!mse || attach)
+    const attach = source && mse && attachMediaSource?.(element, source, state.objectSource != null);
+    if (source && (!mse || attach))
         state.url = mh.media(element, 1, source) || "";
     if (attach && state.url)
         attach();
@@ -7092,11 +7813,16 @@ const mediaLoad = (element, force) => {
         mh.media(element, 5, +element.muted, state.volume);
         if (state.rate !== 1) mh.media(element, 8, state.rate);
         mediaSchedule(element, state);
-        setTimeout(() => mediaDispatch(element, "loadstart"), 0);
+        mediaQueue(element, "loadstart");
     } else {
         state.network = 3;
-        state.error = { code: 4, message: "The media source is unsupported." };
-        setTimeout(() => mediaDispatch(element, "error"), 0);
+        const { generation } = state;
+        setTimeout(() => {
+            if (state.generation !== generation)
+                return;
+            state.error = mediaFailure(4, source ? mediaFailures[4] : "The media element has an empty src attribute.");
+            mediaDispatch(element, "error");
+        }, 0);
     }
     return state;
 };
@@ -7115,12 +7841,14 @@ defineElementClass("HTMLMediaElement", [], (base) => class extends base {
         if (!Number.isFinite(time)) throw new TypeError("Expected a finite playback position.");
         const state = mediaLoad(this, false);
         if (!state.url) return;
+        state.started = true;
         state.time = Math.max(0, time);
         state.ended = false;
         state.seeking = true;
         state.posterPoll = 0;
         mh.media(this, 4, state.time);
-        mediaDispatch(this, "seeking");
+        state.seekQueued = true;
+        mediaQueue(this, "seeking", () => { state.seekQueued = false; });
         mediaSchedule(this, state);
     }
     get duration() { return mediaElementState(this).duration; }
@@ -7130,13 +7858,13 @@ defineElementClass("HTMLMediaElement", [], (base) => class extends base {
     get playbackRate() { return mediaElementState(this).rate; }
     set playbackRate(value) {
         const r = Number(value);
-        if (!Number.isFinite(r) || r <= 0 || r > 16)
-            throw domException("Unsupported playbackRate.", "NotSupportedError");
         const state = mediaElementState(this);
+        if (!Number.isFinite(r) || r <= 0 || r > Math.min(16, state.maximumRate))
+            throw domException("Unsupported playbackRate.", "NotSupportedError");
         if (state.rate !== r) {
             state.rate = r;
             if (state.url) mh.media(this, 8, r);
-            mediaDispatch(this, "ratechange");
+            mediaQueue(this, "ratechange");
         }
     }
     get defaultPlaybackRate() { return mediaElementState(this).defaultRate; }
@@ -7146,30 +7874,42 @@ defineElementClass("HTMLMediaElement", [], (base) => class extends base {
         mediaElementState(this).defaultRate = r;
     }
     get volume() { return mediaElementState(this).volume; }
+    get muted() {
+        const state = mediaElementState(this);
+        return state.muted ?? mh.getAttribute(this, "muted") !== null;
+    }
+    set muted(value) {
+        const muted = !!value, changed = this.muted !== muted;
+        mediaElementState(this).muted = muted;
+        if (changed)
+            changeMediaVolume(this);
+    }
     set volume(value) {
         const volume = Number(value);
         if (!Number.isFinite(volume) || volume < 0 || volume > 1)
             throw domException("Volume is outside the interval [0, 1].", "IndexSizeError");
         const state = mediaElementState(this);
+        if (state.volume === volume)
+            return;
         state.volume = volume;
-        mh.media(this, 5, +this.muted, volume);
-        mediaDispatch(this, "volumechange");
+        changeMediaVolume(this);
     }
     play() {
         const state = mediaLoad(this, false);
-        if (!state.url) return Promise.reject(domException("The media source is unsupported.", "NotSupportedError"));
+        if (!state.url || state.error?.code === 4) return Promise.reject(domException("The media source is unsupported.", "NotSupportedError"));
         if (state.playing) return Promise.resolve();
+        state.started = true;
         if (state.ended) mh.media(this, 4, 0);
         state.ended = false;
         if (state.paused) {
             state.paused = false;
             mh.media(this, 2);
-            setTimeout(() => mediaDispatch(this, "play"), 0);
+            mediaQueue(this, "play");
         }
         mediaSchedule(this, state);
         if (state.ready >= 3) {
             state.playing = true;
-            setTimeout(() => mediaDispatch(this, "playing"), 0);
+            mediaQueue(this, "playing");
             return Promise.resolve();
         }
         return new Promise((resolve, reject) => state.pending.push({ resolve, reject }));
@@ -7183,18 +7923,16 @@ defineElementClass("HTMLMediaElement", [], (base) => class extends base {
         const native = mh.media(this, 7);
         if (native?.[0] === 1) state.time = native[1];
         mediaReject(state, "AbortError", "Playback was paused.");
-        setTimeout(() => mediaDispatch(this, "pause"), 0);
+        mediaQueue(this, "pause");
     }
     load() { mediaLoad(this, true); }
     canPlayType(type) {
-        if (!mh.mediaAvailable()) return "";
-        const [mime, ...parameters] = String(type).toLowerCase().split(";");
-        const trimmedMime = mime.trim();
-        if (!["audio/mpeg", "audio/mp3", "audio/aac", "audio/mp4", "audio/webm", "audio/ogg", "audio/wav", "audio/x-wav",
-            "video/mp4", "video/webm", "video/3gpp", "video/quicktime", "application/vnd.apple.mpegurl", "application/x-mpegurl"].includes(trimmedMime))
-            return "";
-        const codecs = parameters.join(";").match(/(?:^|[;\s])codecs\s*=\s*["']?([^"';]+)/);
-        if (codecs && !codecs[1].split(",").every(codec => /^(?:avc1|avc3|hev1|hvc1|vp8|vp9|vp09|av01|mp4a|opus|vorbis|flac|aac|mp3)(?:\.[0-9a-z.\-]+)*$/i.test(codec.trim())))
+        const [mime, ...parameters] = `${type}`.split(";");
+        const name = asciiLower(mime.trim());
+        const match = /(?:^|;)\s*codecs\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;]+))/i.exec(parameters.join(";"));
+        const codecs = match ? (match[1] ?? match[2] ?? match[3]).trim() : "";
+        const implied = impliedMediaCodecs[name]?.test(codecs);
+        if (!mh.mediaPlays(name, implied ? "" : codecs))
             return "";
         return codecs ? "probably" : "maybe";
     }
@@ -7204,10 +7942,19 @@ for (const [k, v] of [["NETWORK_EMPTY", 0], ["NETWORK_IDLE", 1], ["NETWORK_LOADI
     Object.defineProperty(htmlClasses.HTMLMediaElement, k, { value: v, enumerable: true });
     Object.defineProperty(htmlClasses.HTMLMediaElement.prototype, k, { value: v, enumerable: true });
 }
-for (const [property, attribute, kind] of [["src", "src", "url"], ["autoplay", "autoplay", "boolean"], ["loop", "loop", "boolean"],
-    ["muted", "muted", "boolean"], ["defaultMuted", "muted", "boolean"], ["controls", "controls", "boolean"],
-    ["playsInline", "playsinline", "boolean"], ["crossOrigin", "crossorigin"], ["preload"], ["poster", "poster", "url"]])
-    reflect(htmlClasses.HTMLMediaElement.prototype, property, attribute, kind);
+for (const [property, attribute, kind, options] of [["src", "src", "url"], ["autoplay", "autoplay", "boolean"], ["loop", "loop", "boolean"],
+    ["defaultMuted", "muted", "boolean"], ["controls", "controls", "boolean"],
+    ["preload", "preload", "enumerated", { values: ["none", "metadata", "auto"], missing: "metadata", aliases: { "": "auto" } }]])
+    reflect(htmlClasses.HTMLMediaElement.prototype, property, attribute, kind, options);
+const reflectedMediaSource = Object.getOwnPropertyDescriptor(htmlClasses.HTMLMediaElement.prototype, "src");
+Object.defineProperty(htmlClasses.HTMLMediaElement.prototype, "src", {
+    ...reflectedMediaSource,
+    set(value) {
+        reflectedMediaSource.set.call(this, value);
+        if (!this.isConnected && mediaElements.get(this)?.source)
+            mediaLoad(this, false);
+    },
+});
 defineElementClass("HTMLVideoElement", ["video"], (base) => class extends base {
     get videoWidth() { return mediaElementState(this).width; }
     get videoHeight() { return mediaElementState(this).height; }
@@ -7230,7 +7977,21 @@ defineElementClass("HTMLVideoElement", ["video"], (base) => class extends base {
     }
 }, htmlClasses.HTMLMediaElement);
 defineElementClass("HTMLAudioElement", ["audio"], null, htmlClasses.HTMLMediaElement);
+global.Audio = function Audio(source) {
+    if (!new.target)
+        throw new TypeError("The constructor requires 'new'.");
+    const audio = document.createElement("audio");
+    audio.setAttribute("preload", "auto");
+    if (source !== undefined)
+        audio.setAttribute("src", `${source}`);
+    return audio;
+};
+global.Audio.prototype = htmlClasses.HTMLAudioElement.prototype;
+global.Image.prototype = htmlClasses.HTMLImageElement.prototype;
 const mediaInitialize = element => {
+    adoptTextTracks(element);
+    if (mediaControls.has(element) !== mediaControlsWanted(element))
+        updateMediaControls(element);
     const rawSrc = element.getAttribute("src") || "";
     const isBlobMse = /^blob:/i.test(rawSrc);
     if (!element.isConnected && !isBlobMse) return;
@@ -7244,21 +8005,18 @@ const mediaVisit = (node, callback) => {
     if (node.querySelectorAll) Array.from(node.querySelectorAll("audio, video"), callback);
 };
 const mediaObserve = () => {
-    if (!mh.mediaAvailable()) return;
     mediaVisit(document, mediaInitialize);
     new MutationObserver(records => {
         for (const record of records) {
             const element = record.target.closest?.("audio, video");
             if (element) {
-                if (record.attributeName === "muted") {
-                    const state = mediaElements.get(element);
-                    if (state?.url) mh.media(element, 5, +element.muted, state.volume);
-                }
                 mediaInitialize(element);
             }
             for (const node of record.addedNodes) mediaVisit(node, mediaInitialize);
             for (const node of record.removedNodes) mediaVisit(node, removed => {
                 const state = mediaElements.get(removed);
+                if (!removed.isConnected && mediaControls.has(removed))
+                    updateMediaControls(removed);
                 if (removed.isConnected || !state?.url) return;
                 mediaStop(removed, state);
                 detachMediaSource?.(removed);
@@ -7268,12 +8026,16 @@ const mediaObserve = () => {
                 state.playing = false;
             });
         }
-    }).observe(document, { childList: true, subtree: true, attributeFilter: ["src", "type", "muted", "autoplay", "preload"] });
+    }).observe(document, { childList: true, subtree: true, attributeFilter: ["src", "type", "autoplay", "preload", "controls"] });
 };
-defineElementClass("HTMLSourceElement", ["source"]);
-for (const [property, attribute, kind] of [["src", "src", "url"], ["srcset"], ["sizes"], ["type"], ["media"]])
+)js"
+#include "script/track_owner.inc"
+#include "script/media_controls_prelude.inc"
+R"js(defineElementClass("HTMLSourceElement", ["source"]);
+for (const [property, attribute, kind] of [["src", "src", "url"], ["srcset"], ["sizes"], ["type"], ["media"], ["width", "width", "unsigned"], ["height", "height", "unsigned"]])
     reflect(htmlClasses.HTMLSourceElement.prototype, property, attribute, kind);
 )js"
+#include "script/image_data_prelude.inc"
 #include "script/canvas_prelude.inc"
 R"js(const htmlChildrenWithNames = (parent, names) =>
     elementChildren(parent).filter(child => mh.isHtml(child) && names.includes(child.localName));
@@ -7385,32 +8147,97 @@ defineElementClass("HTMLTableCellElement", ["td", "th"], (base) => class extends
         return row instanceof htmlClasses.HTMLTableRowElement ? Array.prototype.indexOf.call(row.cells, this) : -1;
     }
 });
-const spanReflection = (prototype, property, attribute, minimum, maximum) => {
-    Object.defineProperty(prototype, property, {
-        enumerable: true, configurable: true,
-        get() {
-            const value = this.getAttribute(attribute);
-            const match = value && /^[\t\n\f\r ]*\+?([0-9]+)/.exec(value);
-            if (!match) return 1;
-            const number = Number(match[1]);
-            return number < minimum ? 1 : Math.min(number, maximum);
-        },
-        set(value) {
-            const count = value >>> 0;
-            this.setAttribute(attribute, String(Math.min(maximum, Math.max(minimum, count))));
-        }
-    });
+const toggleTasks = new WeakMap();
+const queueToggle = (element, oldState, newState, source = null) => {
+    const pending = toggleTasks.get(element);
+    if (pending) {
+        clearTimeout(pending.timer);
+        oldState = pending.oldState;
+    }
+    const timer = setTimeout(() => {
+        toggleTasks.delete(element);
+        dispatch(element, trustEvent(new ToggleEvent("toggle", { oldState, newState, source })));
+    }, 0);
+    toggleTasks.set(element, { oldState, timer });
 };
-spanReflection(htmlClasses.HTMLTableCellElement.prototype, "colSpan", "colspan", 1, 1000);
-spanReflection(htmlClasses.HTMLTableCellElement.prototype, "rowSpan", "rowspan", 0, 65534);
+const summaryDetails = element => {
+    const isSummary = child => mh.localName(child) === "summary";
+    if (mh.localName(element) === "details")
+        return isOpen(element) || children(element).some(isSummary) ? null : element;
+    const details = isSummary(element) ? mh.parent(element) : null;
+    return details && mh.localName(details) === "details" && children(details).find(isSummary) === element ? details : null;
+};
+const setDetailsOpen = (details, open) => {
+    if (open)
+        setAttribute(details, "open", "");
+    else
+        removeAttribute(details, "open");
+};
+const repeatedDetails = details => {
+    const name = mh.getAttribute(details, "name");
+    if (!name || !isOpen(details))
+        return [];
+    return mh.queryAll(mh.composedRoot(details, false), "details[open][name]")
+        .filter(other => other !== details && mh.getAttribute(other, "name") === name);
+};
+const closeRepeatedDetails = details => {
+    if (repeatedDetails(details).length)
+        setDetailsOpen(details, false);
+};
+let groupsDetails = false;
+const settleParsedDetails = () => {
+    const parsed = mh.parsedDetails();
+    for (const details of parsed) {
+        if (details.open && !toggleTasks.has(details))
+            queueToggle(details, "closed", "open");
+    }
+    closeGroupedDetails(parsed.filter(details => details.hasAttribute("name")));
+};
+const settleDetails = (added) => {
+    settleParsedDetails();
+    const inserted = [];
+    for (const root of added) {
+        if (root.localName === "details" && root.hasAttribute("name"))
+            inserted.push(root);
+        if (root.nodeType === 1)
+            inserted.push(...root.querySelectorAll("details[name]"));
+    }
+    closeGroupedDetails(inserted);
+};
+const closeGroupedDetails = (inserted) => {
+    if (!inserted.length)
+        return;
+    groupDetails();
+    const following = new Set(inserted);
+    for (const details of inserted) {
+        following.delete(details);
+        if (repeatedDetails(details).some(other => !following.has(other)))
+            setDetailsOpen(details, false);
+    }
+};
+const groupDetails = () => {
+    if (!groupsDetails)
+        mh.mutationFlag(mutationFlags.details, groupsDetails = true);
+};
+const detailsToggled = (details, open) => {
+    queueToggle(details, open ? "closed" : "open", open ? "open" : "closed");
+    for (const other of repeatedDetails(details))
+        setDetailsOpen(other, false);
+};
 defineElementClass("HTMLDetailsElement", ["details"]);
+mh.parsedDetails(settleParsedDetails);
 reflect(htmlClasses.HTMLDetailsElement.prototype, "open", "open", "boolean");
+reflect(htmlClasses.HTMLDetailsElement.prototype, "name");
 const modalDialogs = [];
+const openPopovers = new Map();
+const popoverTargets = new WeakMap();
+const topLayerOccupied = () => modalDialogs.length > 0 || openPopovers.size > 0 || fullscreenElements.length > 0;
+const noteTopLayer = () => mh.mutationFlag(mutationFlags.dialogs, topLayerOccupied());
 const flatParent = (node) => mh.assignedSlot(node) || mh.parent(node) || mh.shadowHost(node);
 const dialogInert = (node) => {
     const modal = modalDialogs[modalDialogs.length - 1];
     for (let current = node; current; current = flatParent(current)) {
-        if (current.nodeType === 1 && current.hasAttribute("inert"))
+        if (mh.nodeType(current) === 1 && mh.getAttribute(current, "inert") !== null)
             return true;
         if (current === modal)
             return false;
@@ -7422,61 +8249,362 @@ const forgetModal = (dialog) => {
     if (index < 0)
         return;
     modalDialogs.splice(index, 1);
+    noteTopLayer();
     mh.setModal(dialog, false);
     delete state(dialog).dialogPrevious;
 };
-const dialogFocusable = (element) => element.isConnected && !dialogInert(element) && !mh.controlDisabled(element) &&
-    element.getClientRects().length && mh.computedStyle(element, "visibility") !== "hidden" &&
-    (element.hasAttribute("tabindex") || /^(button|select|textarea)$/.test(element.localName) ||
-    element.localName === "input" && element.type !== "hidden" || element.localName === "a" && element.hasAttribute("href"));
+const focusableKind = element => {
+    if (!Number.isNaN(parseInteger(mh.getAttribute(element, "tabindex"))))
+        return true;
+    if (mh.isHtml(element)) {
+        switch (mh.localName(element)) {
+        case "a": case "area":
+            return mh.getAttribute(element, "href") !== null;
+        case "input":
+            return formControlType(element, "input") !== "hidden";
+        case "button": case "select": case "textarea": case "iframe": case "frame": case "dialog":
+            return true;
+        case "summary":
+            return summaryDetails(element) !== null;
+        case "audio": case "video":
+            if (mh.getAttribute(element, "controls") !== null)
+                return true;
+        }
+        return /^(true|plaintext-only|)$/i.test(mh.getAttribute(element, "contenteditable") ?? "false");
+    }
+    return element.localName === "a" && (element.hasAttribute("href") || element.hasAttributeNS("http://www.w3.org/1999/xlink", "href"));
+};
+const isShown = (element, checksVisibility, checksOpacity) => {
+    if (nodeDocument(element) !== document || !isInDocument(element) || mh.computedStyle(element, "display") === "contents")
+        return false;
+    if (checksVisibility && mh.computedStyle(element, "visibility") !== "visible")
+        return false;
+    for (let current = element; current && mh.nodeType(current) !== 9; current = flatParent(current)) {
+        if (mh.nodeType(current) !== 1)
+            continue;
+        if (mh.computedStyle(current, "display") === "none" || (current !== element && mh.computedStyle(current, "content-visibility") === "hidden"))
+            return false;
+        if (checksOpacity && mh.computedStyle(current, "opacity") === "0")
+            return false;
+    }
+    return true;
+};
+const focusable = element => {
+    if (dialogInert(element) || mh.controlDisabled(element) || !focusableKind(element))
+        return false;
+    if (controlTag(element) === "area")
+        return true;
+    return isShown(element, true, false);
+};
+const focusTarget = element => {
+    const root = mh.shadowRoot(element);
+    if (!root || !rootState(root).delegatesFocus)
+        return focusable(element) ? element : null;
+    if (dialogInert(element) || (activeElement && !frameFocused && withinShadow(activeElement, root)))
+        return null;
+    const candidates = [];
+    const collect = parent => {
+        for (const child of parent.children) {
+            const inner = mh.shadowRoot(child);
+            const target = inner && rootState(inner).delegatesFocus ? focusTarget(child) : focusable(child) ? child : null;
+            if (target)
+                candidates.push([child, target]);
+            collect(child);
+        }
+    };
+    collect(root);
+    const chosen = candidates.find(([child]) => child.hasAttribute("autofocus")) ?? candidates[0];
+    return chosen ? chosen[1] : null;
+};
+const dialogFocusable = (element) => isInDocument(element) && mh.localName(element) !== "dialog" && focusable(element);
 const dialogCandidates = (dialog) => Array.from(shadowIncludingElements(dialog)).filter(element => element !== dialog && dialogFocusable(element));
+const hasAutofocus = element => mh.getAttribute(element, "autofocus") !== null;
 const focusDialog = (dialog) => {
     const candidates = dialogCandidates(dialog);
-    const target = dialog.hasAttribute("autofocus") ? dialog : candidates.find(element => element.hasAttribute("autofocus")) || candidates[0] || dialog;
-    target.focus();
+    const target = hasAutofocus(dialog) ? dialog : candidates.find(hasAutofocus) || candidates[0] || dialog;
+    focusElement(target);
 };
+const announceToggle = (element, opens, source = null) => dispatch(element, trustEvent(new ToggleEvent("beforetoggle", {
+    cancelable: opens, oldState: opens ? "closed" : "open", newState: opens ? "open" : "closed", source,
+})));
+const isOpen = element => mh.getAttribute(element, "open") !== null;
 const openDialog = (dialog, modal) => {
-    if (dialog.open) {
+    if (isOpen(dialog)) {
         if (modalDialogs.includes(dialog) !== modal)
             throw domException("Dialog is already open in a different mode.", "InvalidStateError");
         return;
     }
-    if (modal && !dialog.isConnected)
+    if (modal && !isInDocument(dialog))
         throw domException("Dialog is not connected.", "InvalidStateError");
-    state(dialog).dialogPrevious = activeElement;
-    dialog.setAttribute("open", "");
+    if (modal && openPopovers.has(dialog))
+        throw domException("Dialog is already open as a popover.", "InvalidStateError");
+    if (!announceToggle(dialog, true) || isOpen(dialog) || (modal && (!isInDocument(dialog) || openPopovers.has(dialog))))
+        return;
+    queueToggle(dialog, "closed", "open");
+    setAttribute(dialog, "open", "");
     if (modal) {
         modalDialogs.push(dialog);
+        noteTopLayer();
         mh.setModal(dialog, true);
     }
-    focusDialog(dialog);
+    state(dialog).dialogPrevious = activeElement;
+    hidePopoversAbove(enclosingPopover(flatParent(dialog), dismissiblePopovers()), false, true);
+    if (isOpen(dialog))
+        focusDialog(dialog);
+};
+const popoverKind = value => {
+    if (value === null)
+        return null;
+    const kind = asciiLower(value);
+    return kind === "" || kind === "auto" ? "auto" : kind === "hint" ? "hint" : "manual";
+};
+const popoverMode = element => mh.isHtml(element) ? popoverKind(mh.getAttribute(element, "popover")) : null;
+const dismissiblePopovers = kind => Array.from(openPopovers).filter(([, shown]) => kind ? shown.mode === kind : shown.mode !== "manual").map(([popover]) => popover);
+const popoverShowable = (element, throws) => {
+    const refuse = (message, name) => {
+        if (throws)
+            throw domException(message, name);
+        return false;
+    };
+    if (popoverMode(element) === null)
+        return refuse("The element is not a popover.", "NotSupportedError");
+    if (openPopovers.has(element))
+        return false;
+    if (!element.isConnected || element.ownerDocument !== document)
+        return refuse("The popover is not connected.", "InvalidStateError");
+    if (modalDialogs.includes(element))
+        return refuse("The dialog is already open as modal.", "InvalidStateError");
+    if (fullscreenElements.includes(element))
+        return refuse("The element is shown in fullscreen.", "InvalidStateError");
+    return true;
+};
+const popoverInvoker = element => {
+    if (mh.getAttribute(element, "popovertarget") === null)
+        return null;
+    if (!/^(button|input)$/.test(element.localName) || mh.controlDisabled(element)
+        || (element.localName === "input" && !["button", "submit", "reset", "image"].includes(element.type)))
+        return null;
+    const chosen = popoverTargets.get(element)?.deref();
+    const target = chosen ? chosen.getRootNode({ composed: true }) === element.getRootNode({ composed: true }) ? chosen : null
+        : element.getRootNode().getElementById?.(mh.getAttribute(element, "popovertarget"));
+    return target && popoverMode(target) !== null ? target : null;
+};
+const enclosingPopover = (node, list) => {
+    for (let current = node; current; current = flatParent(current)) {
+        if (list.includes(current))
+            return current;
+    }
+    return null;
+};
+const laterPopover = (list, first, second) => list.indexOf(first) > list.indexOf(second) ? first : second;
+const pressedPopover = node => {
+    const list = dismissiblePopovers();
+    let invoked = null;
+    for (let current = node; current && !invoked; current = flatParent(current)) {
+        const target = current.nodeType === 1 ? popoverInvoker(current) : null;
+        if (list.includes(target))
+            invoked = target;
+    }
+    return laterPopover(list, enclosingPopover(node, list), invoked);
+};
+const hidePopoversAbove = (boundary, restoresFocus, notifies, kind) => {
+    for (;;) {
+        const list = dismissiblePopovers(kind);
+        const last = list[list.length - 1];
+        if (!last || last === boundary || (boundary && !list.includes(boundary)))
+            return;
+        hidePopover(last, restoresFocus, notifies);
+    }
+};
+const hidePopover = (popover, restoresFocus, notifies, source = null) => {
+    const shown = openPopovers.get(popover);
+    if (!shown || shown.hiding)
+        return;
+    source = source && retarget(source, popover);
+    shown.hiding = notifies;
+    if (shown.mode !== "manual") {
+        const list = dismissiblePopovers();
+        for (const above of list.slice(list.indexOf(popover) + 1).reverse()) {
+            if (openPopovers.get(above)?.ancestor === popover || shown.mode === openPopovers.get(above)?.mode)
+                hidePopover(above, restoresFocus, notifies);
+        }
+    }
+    if (notifies) {
+        announceToggle(popover, false, source);
+        if (openPopovers.get(popover) !== shown)
+            return;
+    }
+    openPopovers.delete(popover);
+    mh.setPopover(popover, false);
+    noteTopLayer();
+    if (notifies)
+        queueToggle(popover, "open", "closed", source);
+    const previous = shown.previousFocus;
+    if (restoresFocus && previous && isInDocument(previous)) {
+        let focused = activeElement;
+        while (focused && focused !== popover)
+            focused = flatParent(focused);
+        if (focused === popover)
+            focusElement(previous);
+    }
+};
+const showPopover = (popover, throws, source = null) => {
+    if (!popoverShowable(popover, throws))
+        return;
+    const mode = popoverMode(popover);
+    if (mode !== "manual" && Array.from(openPopovers.values()).some(shown => shown.hiding && shown.mode !== "manual")) {
+        if (throws)
+            throw domException("Another popover is being hidden.", "InvalidStateError");
+        return;
+    }
+    const announcedSource = source && retarget(source, popover);
+    if (!announceToggle(popover, true, announcedSource))
+        return;
+    if (!popoverShowable(popover, throws))
+        return;
+    let ancestor = null, restoresFocus = false, shownMode = mode;
+    if (mode !== "manual") {
+        const list = dismissiblePopovers();
+        ancestor = laterPopover(list, enclosingPopover(flatParent(popover), list), enclosingPopover(source, list));
+        if (openPopovers.get(ancestor)?.mode === "hint")
+            shownMode = "hint";
+        if (shownMode === "auto") {
+            hidePopoversAbove(null, false, true, "hint");
+            hidePopoversAbove(ancestor, false, true, "auto");
+        } else {
+            hidePopoversAbove(openPopovers.get(ancestor)?.mode === "hint" ? ancestor : null, false, true, "hint");
+        }
+        if (popoverMode(popover) !== mode) {
+            if (throws)
+                throw domException("The popover changed while it was being shown.", "InvalidStateError");
+            return;
+        }
+        if (!popoverShowable(popover, throws))
+            return;
+        restoresFocus = !dismissiblePopovers().length;
+    }
+    const previousFocus = activeElement;
+    openPopovers.set(popover, { mode: shownMode, ancestor, previousFocus: null, hiding: false });
+    noteTopLayer();
+    mh.setPopover(popover, true);
+    const target = hasAutofocus(popover) ? popover : dialogCandidates(popover).find(hasAutofocus);
+    if (target)
+        focusElement(target);
+    else if (popover.localName === "dialog")
+        focusDialog(popover);
+    if (openPopovers.has(popover)) {
+        if (restoresFocus)
+            openPopovers.get(popover).previousFocus = previousFocus;
+        queueToggle(popover, "closed", "open", announcedSource);
+    }
+};
+const popoverAttributeChanged = (popover, previous) => {
+    if (openPopovers.has(popover) && popoverKind(previous) !== popoverMode(popover))
+        hidePopover(popover, true, true);
+};
+const popoverAction = element => {
+    const action = asciiLower(mh.getAttribute(element, "popovertargetaction") ?? "");
+    return action === "show" || action === "hide" ? action : "toggle";
+};
+const activatePopoverTarget = (invoker, pressed) => {
+    const popover = popoverInvoker(invoker);
+    if (popover !== invoker && enclosingPopover(pressed, [popover]) && enclosingPopover(popover, [invoker]))
+        return;
+    const action = popoverAction(invoker);
+    if (openPopovers.has(popover)) {
+        if (action !== "show")
+            hidePopover(popover, true, true, invoker);
+    } else if (action !== "hide") {
+        showPopover(popover, false, invoker);
+    }
+};
+const popoverSource = options => {
+    const source = options?.source;
+    if (source !== undefined && !(source instanceof HTMLElement))
+        throw new TypeError("The popover source must be an HTML element.");
+    return source ?? null;
+};
+method(HTMLElement.prototype, "showPopover", function (options) { showPopover(this, true, popoverSource(options)); });
+method(HTMLElement.prototype, "hidePopover", function () {
+    if (popoverMode(this) === null)
+        throw domException("The element is not a popover.", "NotSupportedError");
+    hidePopover(this, true, true);
+});
+method(HTMLElement.prototype, "togglePopover", function (options) {
+    const force = typeof options === "object" ? options?.force : options;
+    if (popoverMode(this) === null)
+        throw domException("The element is not a popover.", "NotSupportedError");
+    if (openPopovers.has(this) && !force)
+        this.hidePopover();
+    else if (!openPopovers.has(this) && (force === undefined || force))
+        showPopover(this, true, popoverSource(typeof options === "object" ? options : null));
+    else if (!this.isConnected)
+        throw domException("The popover is not connected.", "InvalidStateError");
+    return openPopovers.has(this);
+});
+getter(HTMLElement.prototype, "popover", function () { return popoverMode(this); }, function (value) {
+    if (value === null || value === undefined)
+        removeAttribute(this, "popover");
+    else
+        setAttribute(this, "popover", String(value));
+});
+for (const name of ["HTMLButtonElement", "HTMLInputElement"]) {
+    const { prototype } = htmlClasses[name];
+    getter(prototype, "popoverTargetElement", function () {
+        const chosen = popoverTargets.get(this)?.deref();
+        if (chosen)
+            return chosen.getRootNode({ composed: true }) === this.getRootNode({ composed: true }) ? chosen : null;
+        const identifier = mh.getAttribute(this, "popovertarget");
+        return identifier === null ? null : this.getRootNode().getElementById?.(identifier) ?? null;
+    }, function (value) {
+        if (value === null || value === undefined) {
+            removeAttribute(this, "popovertarget");
+            popoverTargets.delete(this);
+            return;
+        }
+        if (!(value instanceof Element))
+            throw new TypeError("The popover target must be an element.");
+        setAttribute(this, "popovertarget", "");
+        popoverTargets.set(this, new WeakRef(value));
+    });
+    getter(prototype, "popoverTargetAction", function () { return popoverAction(this); }, function (value) {
+        setAttribute(this, "popovertargetaction", String(value));
+    });
+}
+const closeDialog = (dialog, value) => {
+    if (!isOpen(dialog))
+        return;
+    announceToggle(dialog, false);
+    if (!isOpen(dialog))
+        return;
+    if (value !== undefined)
+        state(dialog).dialogReturnValue = String(value);
+    queueToggle(dialog, "open", "closed");
+    const previous = state(dialog).dialogPrevious;
+    const wasModal = modalDialogs.includes(dialog);
+    const top = modalDialogs[modalDialogs.length - 1] === dialog;
+    removeAttribute(dialog, "open");
+    if ((!wasModal || top) && previous && isInDocument(previous) && !dialogInert(previous))
+        focusElement(previous);
+    else if (top && modalDialogs.length)
+        focusDialog(modalDialogs[modalDialogs.length - 1]);
+    else if (activeElement && (dialog === activeElement || mh.contains(dialog, activeElement)))
+        blurElement(activeElement);
+    delete state(dialog).dialogPrevious;
+    setTimeout(() => dispatch(dialog, trustEvent(new Event("close"))), 0);
+};
+const requestDialogClose = (dialog, value) => {
+    if (isOpen(dialog) && dispatch(dialog, trustEvent(new Event("cancel", { cancelable: true }))))
+        closeDialog(dialog, value);
 };
 defineElementClass("HTMLDialogElement", ["dialog"], (base) => class extends base {
     get returnValue() { return state(this).dialogReturnValue ?? ""; }
     set returnValue(value) { state(this).dialogReturnValue = String(value); }
-    show() { openDialog(this, false); }
-    showModal() { openDialog(this, true); }
-    close(value) {
-        if (!this.open)
-            return;
-        if (value !== undefined)
-            this.returnValue = value;
-        const previous = state(this).dialogPrevious;
-        const wasModal = modalDialogs.includes(this);
-        const top = modalDialogs[modalDialogs.length - 1] === this;
-        this.removeAttribute("open");
-        if ((!wasModal || top) && previous && previous.isConnected && !dialogInert(previous))
-            previous.focus();
-        else if (top && modalDialogs.length)
-            focusDialog(modalDialogs[modalDialogs.length - 1]);
-        else if (activeElement && this.contains(activeElement))
-            activeElement.blur();
-        delete state(this).dialogPrevious;
-        setTimeout(() => dispatch(this, new Event("close")), 0);
-    }
+    show() { openDialog(tagBrand(this, "dialog"), false); }
+    showModal() { openDialog(tagBrand(this, "dialog"), true); }
+    close(value) { closeDialog(tagBrand(this, "dialog"), value); }
     requestClose(value) {
-        if (this.open && dispatch(this, new Event("cancel", { cancelable: true })))
-            this.close(value);
+        requestDialogClose(tagBrand(this, "dialog"), value);
     }
 });
 reflect(htmlClasses.HTMLDialogElement.prototype, "open", "open", "boolean");
@@ -7484,7 +8612,7 @@ for (const [name, tags] of [["HTMLHtmlElement", ["html"]], ["HTMLHeadElement", [
     if (!htmlClasses[name])
         defineElementClass(name, tags);
 }
-spanReflection(htmlClasses.HTMLTableColElement.prototype, "span", "span", 1, 1000);
+defineTokenList(htmlClasses.HTMLOutputElement.prototype, "htmlFor", "for");
 defineElementClass("HTMLSlotElement", ["slot"], (base) => class extends base {
     assign(...nodes) {
         if (!(this instanceof htmlClasses.HTMLSlotElement) || nodes.some(node => !(node instanceof Element) && !(node instanceof Text)))
@@ -7510,13 +8638,164 @@ defineElementClass("HTMLSlotElement", ["slot"], (base) => class extends base {
 });
 reflect(htmlClasses.HTMLSlotElement.prototype, "name");
 defineElementClass("HTMLBodyElement", ["body"]);
+defineElementClass("HTMLParamElement", ["param"]);
+defineElementClass("HTMLFontElement", ["font"]);
+defineElementClass("HTMLDirectoryElement", ["dir"]);
+const outputDefaults = new WeakMap();
+Object.defineProperties(htmlClasses.HTMLOutputElement.prototype, Object.getOwnPropertyDescriptors({
+    get type() { return "output"; },
+    get form() { return formOwner(this); },
+    get defaultValue() { return outputDefaults.get(this) ?? mh.getText(this); },
+    set defaultValue(value) {
+        value = `${value}`;
+        if (outputDefaults.has(this))
+            outputDefaults.set(this, value);
+        else
+            this.textContent = value;
+    },
+    get value() { return mh.getText(this); },
+    set value(value) {
+        value = `${value}`;
+        outputDefaults.set(this, this.defaultValue);
+        this.textContent = value;
+    },
+}));
+const progressMaximum = element => {
+    const maximum = parseDecimal(mh.getAttribute(element, "max"));
+    return maximum > 0 ? maximum : 1;
+};
+Object.defineProperties(htmlClasses.HTMLProgressElement.prototype, Object.getOwnPropertyDescriptors({
+    get value() {
+        const value = parseDecimal(mh.getAttribute(this, "value"));
+        return value > 0 ? Math.min(value, progressMaximum(this)) : 0;
+    },
+    set value(value) { setAttribute(this, "value", `${finiteNumber(value)}`); },
+    get max() { return progressMaximum(this); },
+    set max(value) {
+        value = finiteNumber(value);
+        if (value > 0)
+            setAttribute(this, "max", `${value}`);
+    },
+    get position() { return mh.getAttribute(this, "value") === null ? -1 : this.value / progressMaximum(this); },
+}));
+const meterState = element => {
+    const read = (name, fallback) => {
+        const value = parseDecimal(mh.getAttribute(element, name));
+        return Number.isNaN(value) ? fallback : value;
+    };
+    const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+    const min = read("min", 0), max = Math.max(min, read("max", 1));
+    const low = clamp(read("low", min), min, max), high = clamp(read("high", max), low, max);
+    return { min, max, low, high, value: clamp(read("value", 0), min, max), optimum: clamp(read("optimum", min + (max - min) / 2), min, max) };
+};
+for (const name of ["value", "min", "max", "low", "high", "optimum"])
+    getter(htmlClasses.HTMLMeterElement.prototype, name, function () { return meterState(this)[name]; },
+        function (value) { setAttribute(this, name, `${finiteNumber(value)}`); });
+for (const name of ["Meter", "Output", "Progress"])
+    mixin(htmlClasses[`HTML${name}Element`].prototype, labelable);
+for (const name of ["Object", "Output"])
+    mixin(htmlClasses[`HTML${name}Element`].prototype, constraintValidation);
+getter(htmlClasses.HTMLObjectElement.prototype, "form", function () { return formOwner(this); });
+getter(htmlClasses.HTMLLegendElement.prototype, "form", function () {
+    const parent = mh.parent(this);
+    return parent && controlTag(parent) === "fieldset" ? formOwner(parent) : null;
+});
+getter(htmlClasses.HTMLDataListElement.prototype, "options", function () { return sameNodeCollection(this, "options", () => mh.queryAll(this, "option"), true); });
+getter(htmlClasses.HTMLMapElement.prototype, "areas", function () { return sameNodeCollection(this, "areas", () => mh.queryAll(this, "area"), true); });
+getter(htmlClasses.HTMLTitleElement.prototype, "text", function () { return mh.getText(this); }, function (value) { this.textContent = value; });
+getter(htmlClasses.HTMLBaseElement.prototype, "href", function () {
+    const value = mh.getAttribute(this, "href") ?? "";
+    return urlParts(value, this.ownerDocument.URL)?.[0] ?? value;
+}, function (value) { setAttribute(this, "href", usvString(value)); });
+const reflections = {
+    Anchor: { string: "charset coords name ping rev shape" },
+    Area: { string: "alt coords ping shape", boolean: "noHref" },
+    BR: { string: "clear" },
+    Base: { string: "target" },
+    Body: { legacyString: "text link vLink aLink bgColor", string: "background" },
+    DList: { boolean: "compact" },
+    Data: { string: "value" },
+    Directory: { boolean: "compact" },
+    Div: { string: "align" },
+    Embed: { string: "align height name type width", url: "src" },
+    Font: { legacyString: "color", string: "face size" },
+    HR: { string: "align color size width", boolean: "noShade" },
+    Heading: { string: "align" },
+    Html: { string: "version" },
+    IFrame: { string: "align frameBorder scrolling", url: "longDesc", boolean: "allowFullscreen", legacyString: "marginHeight marginWidth" },
+    Image: { string: "align name", url: "longDesc lowsrc", unsigned: "hspace vspace", legacyString: "border" },
+    LI: { string: "type", long: "value" },
+    Legend: { string: "align" },
+    Link: { string: "charset hreflang rev target" },
+    Map: { string: "name" },
+    Menu: { boolean: "compact" },
+    Mod: { string: "dateTime", url: "cite" },
+    OList: { string: "type", boolean: "compact reversed" },
+    Object: { string: "align archive code codeType height name standby type useMap width", url: "codeBase data", boolean: "declare", unsigned: "hspace vspace", legacyString: "border" },
+    OptGroup: { string: "label", boolean: "disabled" },
+    Output: { string: "name" },
+    Paragraph: { string: "align" },
+    Param: { string: "name type value valueType" },
+    Pre: { long: "width" },
+    Quote: { url: "cite" },
+    Table: { string: "align border frame rules summary width", legacyString: "bgColor cellPadding cellSpacing" },
+    TableCaption: { string: "align" },
+    TableCell: { string: "abbr align axis ch:char chOff:charoff headers height vAlign width", legacyString: "bgColor", boolean: "noWrap" },
+    TableCol: { string: "align ch:char chOff:charoff vAlign width" },
+    TableRow: { string: "align ch:char chOff:charoff vAlign", legacyString: "bgColor" },
+    TableSection: { string: "align ch:char chOff:charoff vAlign" },
+    Time: { string: "dateTime" },
+    UList: { string: "type", boolean: "compact" },
+    Video: { unsigned: "width height", url: "poster", boolean: "playsInline" },
+};
+for (const [name, kinds] of Object.entries(reflections))
+    reflectAll(htmlClasses[`HTML${name}Element`].prototype, kinds);
+reflect(htmlClasses.HTMLOListElement.prototype, "start", "start", "long", { fallback: 1 });
+reflect(htmlClasses.HTMLTableColElement.prototype, "span", "span", "clamped", { fallback: 1, minimum: 1, maximum: 1000 });
+reflect(htmlClasses.HTMLTableCellElement.prototype, "colSpan", "colspan", "clamped", { fallback: 1, minimum: 1, maximum: 1000 });
+reflect(htmlClasses.HTMLTableCellElement.prototype, "rowSpan", "rowspan", "clamped", { fallback: 1, minimum: 0, maximum: 65534 });
+reflect(htmlClasses.HTMLTableCellElement.prototype, "scope", "scope", "enumerated", { values: ["row", "col", "rowgroup", "colgroup"] });
+reflect(htmlClasses.HTMLImageElement.prototype, "decoding", "decoding", "enumerated", { values: ["sync", "async", "auto"], missing: "auto" });
+reflect(htmlClasses.HTMLLinkElement.prototype, "as", "as", "enumerated", { values: ["fetch", "audio", "document", "embed", "font", "image", "manifest",
+    "object", "report", "script", "sharedworker", "style", "track", "video", "worker", "xslt"] });
+for (const name of ["Image", "IFrame"])
+    reflect(htmlClasses[`HTML${name}Element`].prototype, "loading", "loading", "enumerated", { values: ["lazy", "eager"], missing: "eager" });
+for (const name of ["Image", "Link", "Media", "Script"])
+    reflect(htmlClasses[`HTML${name}Element`].prototype, "crossOrigin", "crossorigin", "enumerated",
+        { values: ["anonymous", "use-credentials"], missing: null, invalid: "anonymous" });
+for (const name of ["Anchor", "Area", "IFrame", "Image", "Link", "Script"])
+    reflect(htmlClasses[`HTML${name}Element`].prototype, "referrerPolicy", "referrerpolicy", "enumerated", { values: ["", "no-referrer", "no-referrer-when-downgrade",
+        "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url"] });
 global.HTMLElement = HTMLElement;
 global.SVGElement = SVGElement;
-global.SVGSVGElement = class SVGSVGElement extends SVGElement {};
-global.SVGGraphicsElement = class SVGGraphicsElement extends SVGElement {};
+global.SVGGraphicsElement = SVGGraphicsElement;
+global.SVGSVGElement = SVGSVGElement;
 
-const knownHtmlTags = new Set(["a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body", "br", "button", "canvas", "caption", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input", "ins", "kbd", "label", "legend", "li", "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript", "object", "ol", "optgroup", "option", "output", "p", "picture", "pre", "progress", "q", "rp", "rt", "ruby", "s", "samp", "script", "search", "section", "select", "slot", "small", "source", "span", "strong", "style", "sub", "summary", "sup", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "time", "title", "tr", "track", "u", "ul", "var", "video", "wbr", "center", "font", "nobr", "marquee", "tt", "big", "strike", "listing", "xmp"]);
+const knownHtmlTags = new Set(["a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body", "br", "button", "canvas", "caption", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input", "ins", "kbd", "label", "legend", "li", "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript", "object", "ol", "optgroup", "option", "output", "p", "picture", "pre", "progress", "q", "rp", "rt", "ruby", "s", "samp", "script", "search", "section", "select", "slot", "small", "source", "span", "strong", "style", "sub", "summary", "sup", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "time", "title", "tr", "track", "u", "ul", "var", "video", "wbr", "acronym", "basefont", "noembed", "noframes", "plaintext", "rb", "rtc", "center", "font", "nobr", "marquee", "tt", "big", "strike", "listing", "xmp"]);
 
+const ordinaryElementTags = new Map();
+const legacyEventInterfaces = {
+    __proto__: null,
+    beforeunloadevent: () => new BeforeUnloadEvent(beforeUnloadKey, ""),
+    compositionevent: () => new CompositionEvent(""),
+    customevent: () => new CustomEvent(""),
+    event: () => new Event(""),
+    events: () => new Event(""),
+    focusevent: () => new FocusEvent(""),
+    hashchangeevent: () => new HashChangeEvent(""),
+    htmlevents: () => new Event(""),
+    keyboardevent: () => new KeyboardEvent(""),
+    messageevent: () => new MessageEvent(""),
+    mouseevent: () => new MouseEvent(""),
+    mouseevents: () => new MouseEvent(""),
+    storageevent: () => new StorageEvent(""),
+    svgevents: () => new Event(""),
+    touchevent: () => new TouchEvent(""),
+    uievent: () => new UIEvent(""),
+    uievents: () => new UIEvent(""),
+    devicemotionevent: () => createDeviceEvent("DeviceMotionEvent"),
+    deviceorientationevent: () => createDeviceEvent("DeviceOrientationEvent"),
+};
 class Document extends Node {
     constructor() {
         const node = mh.createXmlDocument();
@@ -7526,6 +8805,10 @@ class Document extends Node {
         return node;
     }
     get documentElement() { return elementChildren(this)[0] || null; }
+    get rootElement() {
+        const root = this.documentElement;
+        return root && root.localName === "svg" && root.namespaceURI === "http://www.w3.org/2000/svg" ? root : null;
+    }
     get head() { return mh.query(this, "html > head"); }
     get body() { return mh.query(this, "html > body") || mh.query(this, "html > frameset"); }
     set body(value) {
@@ -7557,7 +8840,9 @@ class Document extends Node {
         if (this === document) return mh.baseHref();
         const base = this.querySelector("base[href]");
         if (base) {
-            try { return new URL(base.getAttribute("href"), this.URL).href; } catch (_) {}
+            const parts = urlParts(base.getAttribute("href"), this.URL);
+            if (parts && parts[1] !== "data" && parts[1] !== "javascript")
+                return parts[0];
         }
         return this.URL;
     }
@@ -7566,6 +8851,11 @@ class Document extends Node {
     get cookie() { return this === document ? mh.cookie() : ""; }
     set cookie(value) { if (this === document) mh.setCookie(String(value)); }
     get domain() { return this === document && !mh.opaqueOrigin() ? location.hostname : ""; }
+    set domain(value) {
+        value = asciiLower(`${value}`);
+        if (this !== document || !mh.domainSettable(value))
+            throw domException("The domain cannot be set to this value.", "SecurityError");
+    }
     get referrer() { return this === document ? mh.documentReferrer() : ""; }
     get lastModified() {
         const stored = this === document ? mh.documentLastModified() : NaN;
@@ -7580,16 +8870,37 @@ class Document extends Node {
     get inputEncoding() { return this.characterSet; }
     get contentType() { return this === document ? mh.documentContentType() : state(this).documentType || "text/html"; }
     get compatMode() { return mh.documentMode(this) ? "BackCompat" : "CSS1Compat"; }
-    get defaultView() { return this === document ? homeWindow : null; }
-    get activeElement() { return this === document ? (activeElement && activeElement.isConnected ? retarget(activeElement, this) : this.body) : null; }
+    get defaultView() { return this === document && mh.currentFrameId() !== undefined ? homeWindow : null; }
+    get activeElement() { return this === document ? (activeElement && isInDocument(activeElement) ? retarget(activeElement, this) : this.body) : null; }
     get visibilityState() { return this === document && mh.documentVisible() ? "visible" : "hidden"; }
     get hidden() { return this === document ? !mh.documentVisible() : true; }
     get doctype() { return children(this).find((node) => mh.nodeType(node) === 10) || null; }
-    get scrollingElement() { return this.documentElement; }
+    get scrollingElement() {
+        if (!mh.documentMode(this))
+            return this.documentElement;
+        const body = this.body;
+        if (!body || body.localName !== "body" || this !== document)
+            return body;
+        const scrolls = element => ["overflow-x", "overflow-y"].every(property => !/^(visible|clip)$/.test(mh.computedStyle(element, property)));
+        return mh.computedStyle(body, "display") !== "none" && scrolls(body) && scrolls(this.documentElement) ? null : body;
+    }
     getSelection() { return documentSelection(this); }
     get forms() { return sameNodeCollection(this, "forms", () => mh.queryAll(this, "form"), true); }
     get images() { return sameNodeCollection(this, "images", () => mh.queryAll(this, "img"), true); }
     get links() { return sameNodeCollection(this, "links", () => mh.queryAll(this, "a[href], area[href]"), true); }
+    get embeds() { return sameNodeCollection(this, "embeds", () => mh.queryAll(this, "embed"), true); }
+    get plugins() { return this.embeds; }
+    get anchors() { return sameNodeCollection(this, "anchors", () => mh.queryAll(this, "a[name]"), true); }
+    get applets() { return sameNodeCollection(this, "applets", () => [], true); }
+    get dir() {
+        const html = this.documentElement;
+        return html && controlTag(html) === "html" ? html.dir : "";
+    }
+    set dir(value) {
+        const html = this.documentElement;
+        if (html && controlTag(html) === "html")
+            html.dir = value;
+    }
     get scripts() { return sameNodeCollection(this, "scripts", () => mh.queryAll(this, "script"), true); }
     get currentScript() { return this === document ? currentScript : null; }
     get fonts() { return fontFaceSet; }
@@ -7605,23 +8916,39 @@ class Document extends Node {
             if (child instanceof ProcessingInstruction && child.target === "xml-stylesheet") owners.unshift(child);
         return nodeList(owners.map(owner => owner.sheet).filter(sheet => sheet !== null));
     }
-    get adoptedStyleSheets() { return stylesheetList(this).proxy; }
+    get adoptedStyleSheets() { return adoptedStylesheets(this); }
     set adoptedStyleSheets(value) { setAdoptedStyleSheets(this, value); }
     createElement(name, options) {
         name = String(name);
-        if (!/^[a-zA-Z][^\s"'>\/=]*$/.test(name))
+        const ordinary = options === undefined && this === document;
+        const tag = ordinary ? ordinaryElementTags.get(name) : undefined;
+        if (tag !== undefined)
+            return tag === 0 ? mh.createElement(name, this) : mh.createTagged(tag);
+        const html = this instanceof HTMLDocument;
+        if (ordinary && html && customElementRegistry.has(name)) {
+            const cls = customElementRegistry.get(name), definition = customElementDefinitions.get(cls);
+            if (definition.localName === name)
+                return constructCustomElement(mh.createElement(name, this, definition.prototype), definition);
+        }
+        if (!validElementName.test(name))
             throw domException("The tag name provided ('" + name + "') is not a valid name.", "InvalidCharacterError");
-        if (!(this instanceof XMLDocument)) name = name.toLowerCase();
+        if (html)
+            name = asciiLower(name);
+        else if (this.contentType !== "application/xhtml+xml")
+            return mh.createElementNS(name, null, null, this);
         const customName = options && options.is !== undefined ? String(options.is) : name;
+        const create = () => html ? mh.createElement(name, this) : mh.createElementNS(name, xhtmlNamespace, null, this);
         const cls = customElementRegistry.get(customName);
         const definition = cls && customElementDefinitions.get(cls);
         if (this === document && definition && definition.localName === name) {
-            const element = constructCustomElement(mh.createElement(name, this), definition);
+            const element = constructCustomElement(html && customName === name ? mh.createElement(name, this, definition.prototype) : create(), definition);
             if (customName !== name)
                 setAttribute(element, "is", customName);
             return element;
         }
-        const element = mh.createElement(name, this);
+        if (ordinary && html && !name.includes("-") && ordinaryElementTags.size < 512)
+            ordinaryElementTags.set(name, mh.elementTag(name));
+        const element = create();
         if (customName !== name)
             mh.setAttribute(element, "is", customName);
         return element;
@@ -7632,13 +8959,13 @@ class Document extends Node {
         namespace = namespace == null ? null : `${namespace}` || null;
         const qualifiedName = `${name}`;
         const [prefix, localName] = validateQualifiedName(namespace, qualifiedName);
-        if (!(this instanceof XMLDocument) && namespace === "http://www.w3.org/1999/xhtml" && !prefix && localName === localName.toLowerCase())
+        if (this instanceof HTMLDocument && namespace === "http://www.w3.org/1999/xhtml" && !prefix && localName === localName.toLowerCase())
             return this.createElement(localName, options);
         return mh.createElementNS(localName, namespace, prefix, this);
     }
     createAttribute(name) {
         if (!arguments.length) throw new TypeError("An attribute name is required.");
-        const qualified = asciiLower(`${name}`);
+        const qualified = this instanceof HTMLDocument ? asciiLower(`${name}`) : `${name}`;
         if (!validAttributeName.test(qualified))
             throw domException("Invalid attribute name.", "InvalidCharacterError");
         return mh.createAttribute(this, qualified);
@@ -7662,19 +8989,32 @@ class Document extends Node {
     }
     createDocumentFragment() { return mh.createFragment(this); }
     createEvent(type) {
-        const name = String(type).toLowerCase();
-        const event = name.indexOf("mouse") === 0 ? new MouseEvent("") : name.indexOf("custom") === 0 ? new CustomEvent("") : name.indexOf("keyboard") === 0 ? new KeyboardEvent("") : new Event("");
-        uninitializedEvents.add(event);
+        if (!arguments.length)
+            throw new TypeError("An event interface is required.");
+        const create = legacyEventInterfaces[asciiLower(`${type}`)];
+        if (!create)
+            throw domException("The event interface is not supported.", "NotSupportedError");
+        const event = create();
+        if (!event)
+            throw domException("The event interface is not supported.", "NotSupportedError");
+        eventSlot(event).uninitialized = true;
         return event;
     }
     createRange() { return initializeRange(new Range(), this); }
-    createTreeWalker(root, whatToShow, filter) { return new TreeWalker(root, whatToShow === undefined ? 0xFFFFFFFF : whatToShow, filter || null); }
-    createNodeIterator(root, whatToShow, filter) { return new TreeWalker(root, whatToShow === undefined ? 0xFFFFFFFF : whatToShow, filter || null); }
-    getElementById(id) { return mh.byId(String(id), this); }
+    createTreeWalker(root, whatToShow = 0xFFFFFFFF, filter = null) {
+        return new TreeWalker(traversalKey, traversalNode(root), whatToShow >>> 0, traversalFilter(filter));
+    }
+    createNodeIterator(root, whatToShow = 0xFFFFFFFF, filter = null) {
+        return new NodeIterator(traversalKey, traversalNode(root), whatToShow >>> 0, traversalFilter(filter));
+    }
+    getElementById(id) {
+        if (!arguments.length) throw new TypeError("An identifier is required.");
+        return mh.byId(`${id}`, this);
+    }
     getElementsByName(name) {
         if (!arguments.length) throw new TypeError("A name is required.");
         const expected = `${name}`;
-        return nodeCollection(() => allDescendantElements(this).filter(element => collectionName(element) === expected));
+        return cachedNodeCollection(() => allDescendantElements(this).filter(element => collectionName(element) === expected));
     }
     hasFocus() {
         if (this !== document)
@@ -7686,39 +9026,42 @@ class Document extends Node {
         const relations = mh.frameRelations();
         return !relations || relations[0] === mh.currentFrameId();
     }
-    elementFromPoint(x, y) {
-        if (arguments.length < 2)
-            throw new TypeError("Two coordinates are required.");
-        return this === document ? retarget(mh.elementFromPoint(Number(x), Number(y)), this) : null;
-    }
-    elementsFromPoint(x, y) {
-        if (arguments.length < 2)
-            throw new TypeError("Two coordinates are required.");
-        if (this !== document)
-            return [];
-        const result = [];
-        for (const element of mh.elementsFromPoint(Number(x), Number(y))) {
-            const target = retarget(element, this);
-            if (!result.includes(target))
-                result.push(target);
+    elementFromPoint(x, y) { return elementAtPoint(this, arguments); }
+    elementsFromPoint(x, y) { return elementsAtPoint(this, arguments); }
+    caretRangeFromPoint(x = 0, y = 0) {
+        const caret = this === document ? mh.caretPosition(Number(x), Number(y)) : null;
+        if (!caret) return null;
+        let [node, offset] = caret;
+        for (let root = node.getRootNode(); root instanceof ShadowRoot; root = node.getRootNode()) {
+            node = root.host.parentNode;
+            offset = rangeIndex(root.host);
         }
-        return result;
+        const range = new Range();
+        range.setStart(node, offset);
+        range.collapse(true);
+        return range;
     }
     importNode(node, deep) {
-        if (!(node instanceof Node)) throw new TypeError("A Node is required.");
-        if (node.nodeType === 9 || node instanceof ShadowRoot) throw domException("Cannot import this node.", "NotSupportedError");
-        const copy = mh.clone(node, !!deep, this);
+        if (!isNode(node)) throw new TypeError("A Node is required.");
+        if (node.nodeType === 9 || mh.shadowHost(node)) throw domException("Cannot import this node.", "NotSupportedError");
+        const copy = isOwnNode(node) ? mh.clone(node, !!deep, this) : mh.importForeign(this, node, !!deep);
         connected(copy, true);
         return copy;
     }
     adoptNode(node) {
-        if (!(node instanceof Node)) throw new TypeError("A Node is required.");
-        if (node.nodeType === 9 || node instanceof ShadowRoot) throw domException("Cannot adopt this node.", "NotSupportedError");
+        if (!isNode(node)) throw new TypeError("A Node is required.");
+        if (node.nodeType === 9 || mh.shadowHost(node)) throw domException("Cannot adopt this node.", "NotSupportedError");
+        if (!isOwnNode(node))
+            return receiveNode(node, this);
         if (node instanceof Attr && node.ownerElement)
             node.ownerElement.removeAttributeNode(node);
         else
             removeNode(node);
-        return mh.adoptNode(this, node);
+        const former = nodeDocument(node);
+        mh.adoptNode(this, node);
+        if (former !== this)
+            withReactions(() => adopted(node, former, this));
+        return node;
     }
     open(...args) {
         if (args.length >= 3) {
@@ -7729,7 +9072,7 @@ class Document extends Node {
         documentOpen(this);
         return this;
     }
-    close() { mh.closeMarkup(this); }
+    close() { settleParsed(mh.closeMarkup(this)); }
     write(...parts) {
         documentWrite(this, parts.join(""));
     }
@@ -7739,7 +9082,29 @@ class Document extends Node {
     queryCommandEnabled(command) { return this === document && `${command}`.toLowerCase() === "copy" && selectedText() !== ""; }
 }
 mixin(Document.prototype, parentNodeMixin);
+for (const [interface_, names] of [
+    [Element, ["slot", "prepend", "append", "replaceChildren", "before", "after", "replaceWith", "remove"]],
+    [Document, ["prepend", "append", "replaceChildren"]],
+    [DocumentFragment, ["prepend", "append", "replaceChildren"]],
+    [CharacterData, ["before", "after", "replaceWith", "remove"]],
+    [DocumentType, ["before", "after", "replaceWith", "remove"]],
+])
+    Object.defineProperty(interface_.prototype, Symbol.unscopables, { configurable: true, value: Object.assign(Object.create(null), Object.fromEntries(names.map(name => [name, true]))) });
 installHandlers(Document.prototype);
+for (const [property, attribute] of [["fgColor", "text"], ["linkColor", "link"], ["vlinkColor", "vlink"], ["alinkColor", "alink"], ["bgColor", "bgcolor"]]) {
+    const body = page => {
+        const { body } = page;
+        return body && controlTag(body) === "body" ? body : null;
+    };
+    getter(Document.prototype, property, function () {
+        const element = body(this);
+        return element ? mh.getAttribute(element, attribute) ?? "" : "";
+    }, function (value) {
+        const element = body(this);
+        if (element)
+            setAttribute(element, attribute, value === null ? "" : `${value}`);
+    });
+}
 const HTMLDocument = interfaceObject("HTMLDocument", Document);
 class XMLDocument extends Document {}
 
@@ -7758,13 +9123,16 @@ class DOMImplementation {
     createDocumentType(name, publicId, systemId) {
         const owner = domImplementationDocuments.get(this);
         if (!owner || arguments.length < 3) throw new TypeError("A name and identifiers are required.");
-        return mh.createDocumentType(`${name}`, `${publicId}`, `${systemId}`, owner);
+        name = `${name}`;
+        if (/[\t\n\f\r >\0]/.test(name))
+            throw domException("Invalid document type name.", "InvalidCharacterError");
+        return mh.createDocumentType(name, `${publicId}`, `${systemId}`, owner);
     }
     createDocument(namespace, qualifiedName, doctype = null) {
         if (!domImplementationDocuments.has(this) || arguments.length < 2 || (doctype !== null && !(doctype instanceof DocumentType)))
             throw new TypeError("A namespace and qualified name are required.");
         const ns = optionalNamespace(namespace);
-        const name = qualifiedName == null ? "" : `${qualifiedName}`;
+        const name = qualifiedName === null ? "" : `${qualifiedName}`;
         if (name) validateQualifiedName(ns, name);
         const result = mh.createXmlDocument();
         state(result).documentType = ns === "http://www.w3.org/1999/xhtml" ? "application/xhtml+xml"
@@ -7777,7 +9145,8 @@ class DOMImplementation {
     createHTMLDocument(title) {
         if (!domImplementationDocuments.has(this)) throw new TypeError("Illegal invocation.");
         const result = mh.parseHtml("<!doctype html><html><head></head><body></body></html>");
-        if (title !== undefined) result.title = `${title}`;
+        if (title !== undefined)
+            result.head.appendChild(result.createElement("title")).appendChild(result.createTextNode(`${title}`));
         return result;
     }
 }
@@ -7814,6 +9183,7 @@ const documentOpen = targetDocument => {
         inlineHandlers.delete(target);
     };
     if (targetDocument === document) {
+        windowHandlerElements.clear();
         clear(global);
         if (homeWindow !== global) clear(homeWindow);
     }
@@ -7837,97 +9207,349 @@ const documentOpen = targetDocument => {
         readyState = "loading";
     }
 };
-const documentWrite = (targetDocument, html) => {
-    if (!mh.writeMarkup(targetDocument, html)) {
-        documentOpen(targetDocument);
-        mh.writeMarkup(targetDocument, html);
+const recordParsedSubtree = root => {
+    const pending = [root];
+    while (pending.length) {
+        const node = pending.pop();
+        recordMutation(mutationRecord("childList", mh.parent(node), { addedNodes: [node], previousSibling: mh.previousSibling(node), nextSibling: null }));
+        pending.push(...children(node).reverse());
     }
 };
-
-class TreeWalker {
-    constructor(root, whatToShow, filter) {
-        this.root = root;
-        this.whatToShow = whatToShow;
-        this.filter = filter;
-        this.currentNode = root;
+const settleParsed = changes => {
+    if (!Array.isArray(changes) || !changes.length)
+        return;
+    withReactions(() => {
+        for (let index = 0; index < changes.length; index += 2) {
+            const node = changes[index], oldValue = changes[index + 1];
+            if (oldValue !== null) {
+                if (observers.length)
+                    recordMutation(mutationRecord("characterData", node, { oldValue }));
+                continue;
+            }
+            const roots = rootsForSlotChanges(mh.parent(node), node);
+            if (roots.length)
+                updateSlots(roots);
+            if (observers.length)
+                recordParsedSubtree(node);
+            if (groupsDetails)
+                settleDetails([node]);
+            connected(node);
+        }
+        mh.runInsertedElements();
+    });
+};
+const documentWrite = (targetDocument, html) => {
+    let parsed = mh.writeMarkup(targetDocument, html);
+    if (!parsed) {
+        documentOpen(targetDocument);
+        parsed = mh.writeMarkup(targetDocument, html);
     }
-    _accept(node) {
-        const type = mh.nodeType(node);
-        if (!(this.whatToShow & (1 << (type - 1))))
-            return 3;
-        if (!this.filter)
-            return 1;
-        const result = typeof this.filter === "function" ? this.filter(node) : this.filter.acceptNode(node);
+    settleParsed(parsed);
+};
+
+const traversalNode = value => {
+    if (!isNode(value))
+        throw new TypeError("A root node is required.");
+    return value;
+};
+const traversalFilter = value => {
+    if (value === undefined || value === null)
+        return null;
+    if (typeof value !== "object" && typeof value !== "function")
+        throw new TypeError("The filter must be an object or a function.");
+    return value;
+};
+const lastDescendant = node => {
+    for (let child = mh.lastChild(node); child; child = mh.lastChild(child))
+        node = child;
+    return node;
+};
+const filterNode = (traversal, node) => {
+    if (traversal.active)
+        throw domException("The node filter is already running.", "InvalidStateError");
+    if (!(traversal.whatToShow & (1 << (mh.nodeType(node) - 1))))
+        return 3;
+    const { filter } = traversal;
+    if (!filter)
+        return 1;
+    traversal.active = true;
+    try {
+        if (typeof filter === "function")
+            return filter(node) & 0xffff;
+        const { acceptNode } = filter;
+        if (typeof acceptNode !== "function")
+            throw new TypeError("The node filter has no callable acceptNode member.");
+        return Reflect.apply(acceptNode, filter, [node]) & 0xffff;
+    } finally {
+        traversal.active = false;
+    }
+};
+const traversalKey = Symbol();
+class TreeWalker {
+    #state;
+    #current;
+    constructor(key, root, whatToShow, filter) {
+        if (key !== traversalKey)
+            throw new TypeError("Illegal constructor");
+        this.#state = { root, whatToShow, filter, active: false };
+        this.#current = root;
+    }
+    get root() { return this.#state.root; }
+    get whatToShow() { return this.#state.whatToShow; }
+    get filter() { return this.#state.filter; }
+    get currentNode() { return this.#current; }
+    set currentNode(node) { this.#current = traversalNode(node); }
+    #accept(node) {
+        const result = filterNode(this.#state, node);
+        if (result === 1)
+            this.#current = node;
         return result;
     }
-    _following(node) {
-        const first = mh.firstChild(node);
-        if (first)
-            return first;
-        for (let current = node; current && current !== this.root; current = mh.parent(current)) {
-            const next = mh.nextSibling(current);
-            if (next)
-                return next;
-        }
-        return null;
-    }
     nextNode() {
-        for (let node = this._following(this.currentNode); node; node = this._following(node)) {
-            if (this._accept(node) === 1) {
-                this.currentNode = node;
-                return node;
+        const { root, whatToShow, filter } = this.#state;
+        let node = this.#current;
+        for (;;) {
+            node = mh.nextShown(root, node, whatToShow);
+            if (!node)
+                return null;
+            const result = filter ? this.#accept(node) : 1;
+            if (result === 1)
+                return this.#current = node;
+            if (result === 2)
+                node = lastDescendant(node);
+        }
+    }
+    previousNode() {
+        const { root } = this.#state;
+        let node = this.#current;
+        while (node !== root) {
+            for (let sibling = mh.previousSibling(node); sibling; sibling = mh.previousSibling(node)) {
+                node = sibling;
+                let result = this.#accept(node);
+                for (let child = mh.lastChild(node); result !== 2 && child; child = mh.lastChild(node)) {
+                    node = child;
+                    result = this.#accept(node);
+                }
+                if (result === 1)
+                    return node;
             }
+            const parent = node === root ? null : mh.parent(node);
+            if (!parent)
+                return null;
+            node = parent;
+            if (this.#accept(node) === 1)
+                return node;
         }
         return null;
     }
     parentNode() {
-        for (let node = mh.parent(this.currentNode); node && node !== mh.parent(this.root); node = mh.parent(node)) {
-            if (this._accept(node) === 1) {
-                this.currentNode = node;
+        const { root } = this.#state;
+        for (let node = this.#current; node && node !== root;) {
+            node = mh.parent(node);
+            if (node && this.#accept(node) === 1)
                 return node;
+        }
+        return null;
+    }
+    #child(first) {
+        const { root } = this.#state;
+        const edge = first ? mh.firstChild : mh.lastChild;
+        const next = first ? mh.nextSibling : mh.previousSibling;
+        for (let node = edge(this.#current); node;) {
+            const result = this.#accept(node);
+            if (result === 1)
+                return node;
+            const child = result === 3 ? edge(node) : null;
+            if (child) {
+                node = child;
+                continue;
+            }
+            while (node) {
+                const sibling = next(node);
+                if (sibling) {
+                    node = sibling;
+                    break;
+                }
+                const parent = mh.parent(node);
+                if (!parent || parent === root || parent === this.#current)
+                    return null;
+                node = parent;
             }
         }
         return null;
     }
-    firstChild() {
-        for (let node = mh.firstChild(this.currentNode); node; node = mh.nextSibling(node)) {
-            if (this._accept(node) === 1) {
-                this.currentNode = node;
-                return node;
+    #sibling(forward) {
+        const { root } = this.#state;
+        const edge = forward ? mh.firstChild : mh.lastChild;
+        const next = forward ? mh.nextSibling : mh.previousSibling;
+        let node = this.#current;
+        if (node === root)
+            return null;
+        for (;;) {
+            for (let sibling = next(node); sibling;) {
+                node = sibling;
+                const result = this.#accept(node);
+                if (result === 1)
+                    return node;
+                sibling = result === 2 ? null : edge(node);
+                if (!sibling)
+                    sibling = next(node);
             }
+            node = mh.parent(node);
+            if (!node || node === root || filterNode(this.#state, node) === 1)
+                return null;
         }
-        return null;
     }
-    nextSibling() {
-        for (let node = mh.nextSibling(this.currentNode); node; node = mh.nextSibling(node)) {
-            if (this._accept(node) === 1) {
-                this.currentNode = node;
-                return node;
-            }
-        }
-        return null;
-    }
-    previousSibling() {
-        for (let node = mh.previousSibling(this.currentNode); node; node = mh.previousSibling(node)) {
-            if (this._accept(node) === 1) {
-                this.currentNode = node;
-                return node;
-            }
-        }
-        return null;
-    }
+    firstChild() { return this.#child(true); }
+    lastChild() { return this.#child(false); }
+    nextSibling() { return this.#sibling(true); }
+    previousSibling() { return this.#sibling(false); }
 }
-const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_FRAGMENT: 1024 };
+Object.defineProperty(TreeWalker.prototype, Symbol.toStringTag, { configurable: true, value: "TreeWalker" });
+const liveIterators = new Set();
+const iteratorStates = new WeakMap();
+const forgetIterator = reference => {
+    liveIterators.delete(reference);
+    noteIterators();
+};
+const iteratorFinalizer = new FinalizationRegistry(forgetIterator);
+const detachIterators = (first, last) => {
+    const parent = liveIterators.size ? mh.parent(first) : null;
+    if (!parent)
+        return;
+    const removed = [];
+    for (let node = first; node; node = node === last ? null : mh.nextSibling(node))
+        removed.push(node);
+    for (const reference of liveIterators) {
+        const iterator = reference.deref();
+        if (!iterator) {
+            forgetIterator(reference);
+            continue;
+        }
+        const state = iteratorStates.get(iterator);
+        if (removed.some(node => mh.contains(node, state.root) || node === state.root)
+            || !removed.some(node => node === state.reference || mh.contains(node, state.reference)))
+            continue;
+        if (state.before) {
+            const following = mh.nextShown(state.root, lastDescendant(last), 0xffffffff);
+            if (following) {
+                state.reference = following;
+                continue;
+            }
+            state.before = false;
+        }
+        const previous = mh.previousSibling(first);
+        state.reference = previous ? lastDescendant(previous) : parent;
+    }
+};
+const iteratorState = iterator => {
+    const state = iteratorStates.get(iterator);
+    if (!state)
+        throw illegalInvocation();
+    return state;
+};
+const precedingNode = (root, node) => {
+    if (node === root)
+        return null;
+    const previous = mh.previousSibling(node);
+    return previous ? lastDescendant(previous) : mh.parent(node);
+};
+class NodeIterator {
+    constructor(key, root, whatToShow, filter) {
+        if (key !== traversalKey)
+            throw new TypeError("Illegal constructor");
+        iteratorStates.set(this, { root, whatToShow, filter, active: false, reference: root, before: true });
+        const reference = new WeakRef(this);
+        liveIterators.add(reference);
+        iteratorFinalizer.register(this, reference);
+        noteIterators();
+    }
+    get root() { return iteratorState(this).root; }
+    get whatToShow() { return iteratorState(this).whatToShow; }
+    get filter() { return iteratorState(this).filter; }
+    get referenceNode() { return iteratorState(this).reference; }
+    get pointerBeforeReferenceNode() { return iteratorState(this).before; }
+    nextNode() {
+        const state = iteratorState(this);
+        let node = state.reference, before = state.before;
+        for (;;) {
+            if (before)
+                before = false;
+            else {
+                node = mh.nextShown(state.root, node, 0xffffffff);
+                if (!node)
+                    return null;
+            }
+            if (filterNode(state, node) === 1)
+                break;
+        }
+        state.reference = node;
+        state.before = before;
+        return node;
+    }
+    previousNode() {
+        const state = iteratorState(this);
+        let node = state.reference, before = state.before;
+        for (;;) {
+            if (!before)
+                before = true;
+            else {
+                node = precedingNode(state.root, node);
+                if (!node)
+                    return null;
+            }
+            if (filterNode(state, node) === 1)
+                break;
+        }
+        state.reference = node;
+        state.before = before;
+        return node;
+    }
+    detach() {}
+}
+Object.defineProperty(NodeIterator.prototype, Symbol.toStringTag, { configurable: true, value: "NodeIterator" });
+const NodeFilter = function NodeFilter() { throw new TypeError("Illegal constructor"); };
+for (const [name, value] of [["FILTER_ACCEPT", 1], ["FILTER_REJECT", 2], ["FILTER_SKIP", 3], ["SHOW_ALL", 0xFFFFFFFF], ["SHOW_ELEMENT", 1],
+    ["SHOW_ATTRIBUTE", 2], ["SHOW_TEXT", 4], ["SHOW_CDATA_SECTION", 8], ["SHOW_ENTITY_REFERENCE", 16], ["SHOW_ENTITY", 32],
+    ["SHOW_PROCESSING_INSTRUCTION", 64], ["SHOW_COMMENT", 128], ["SHOW_DOCUMENT", 256], ["SHOW_DOCUMENT_TYPE", 512],
+    ["SHOW_DOCUMENT_FRAGMENT", 1024], ["SHOW_NOTATION", 2048]])
+    Object.defineProperty(NodeFilter, name, { value, enumerable: true });
+
+const accelerateMembers = (prototype, names) => {
+    for (const name of names) {
+        const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+        if (descriptor.value)
+            descriptor.value = mh.member(name, descriptor.value);
+        else {
+            descriptor.get = mh.member("get " + name, descriptor.get);
+            if (descriptor.set)
+                descriptor.set = mh.member("set " + name, descriptor.set);
+        }
+        Object.defineProperty(prototype, name, descriptor);
+    }
+};
+accelerateMembers(Node.prototype, ["appendChild", "insertBefore", "removeChild", "contains", "textContent", "nodeValue", "isConnected", "parentElement"]);
+accelerateMembers(CharacterData.prototype, ["data"]);
+accelerateMembers(Element.prototype, ["remove", "getAttribute", "setAttribute", "hasAttribute", "removeAttribute", "matches", "closest",
+    "querySelector", "id", "className", "tagName", "localName"]);
+accelerateMembers(Document.prototype, ["querySelector", "createElementNS"]);
+accelerateMembers(DocumentFragment.prototype, ["querySelector"]);
+accelerateMembers(htmlClasses.HTMLInputElement.prototype, ["value", "checked"]);
 
 const rangeStates = new WeakMap();
 const selectedRanges = new WeakMap();
 const liveRanges = new Set();
-const rangeFinalizer = new FinalizationRegistry(ref => liveRanges.delete(ref));
+const forgetRange = ref => {
+    liveRanges.delete(ref);
+    mh.mutationFlag(mutationFlags.ranges, liveRanges.size > 0);
+};
+const rangeFinalizer = new FinalizationRegistry(forgetRange);
 const initializeRange = (range, owner) => {
     const point = { node: owner, offset: 0 };
     if (!rangeStates.has(range)) {
         const ref = new WeakRef(range);
         liveRanges.add(ref);
+        mh.mutationFlag(mutationFlags.ranges, true);
         rangeFinalizer.register(range, ref);
     }
     rangeStates.set(range, { start: point, end: point });
@@ -7948,19 +9570,28 @@ const updateLiveRanges = map => {
     for (const ref of liveRanges) {
         const range = ref.deref();
         if (!range) {
-            liveRanges.delete(ref);
+            forgetRange(ref);
             continue;
         }
         const {start, end} = rangeStates.get(range);
         updateRangePoints(range, map(start), map(end));
     }
 };
-const rangeRemoval = node => {
-    const parent = mh.parent(node);
-    if (!parent || !liveRanges.size)
-        return null;
-    return { node, parent, index: rangeIndex(node) };
+const reachesRange = (parent, root) => {
+    if (!liveRanges.size)
+        return false;
+    const reaches = ({ node }) => node === parent || mh.contains(root, node);
+    for (const ref of liveRanges) {
+        const range = ref.deref();
+        if (!range)
+            continue;
+        const { start, end } = rangeStates.get(range);
+        if (reaches(start) || (end.node !== start.node && reaches(end)))
+            return true;
+    }
+    return false;
 };
+const rangeRemoval = (parent, node) => reachesRange(parent, node) ? { node, parent, index: rangeIndex(node) } : null;
 const adjustRemovedRange = ({node, parent, index}) => {
     updateLiveRanges(point => {
         if (node.contains(point.node))
@@ -7970,8 +9601,16 @@ const adjustRemovedRange = ({node, parent, index}) => {
         return point;
     });
 };
-const adjustInsertedRange = (parent, index, count) => updateLiveRanges(point =>
-    point.node === parent && point.offset > index ? { node: parent, offset: point.offset + count } : point);
+const adjustInsertedRange = (parent, first, count) => {
+    let index = -1;
+    updateLiveRanges(point => {
+        if (point.node !== parent)
+            return point;
+        if (index < 0)
+            index = rangeIndex(first);
+        return point.offset > index ? { node: parent, offset: point.offset + count } : point;
+    });
+};
 const adjustCharacterRange = (node, offset, removed, inserted) => updateLiveRanges(point => {
     if (point.node !== node || point.offset <= offset)
         return point;
@@ -8038,33 +9677,72 @@ const forRangeChildren = (node, start, end, visit) => {
         child = next;
     }
 };
-const copyRange = (node, start, end, destination) => {
+const transferRange = (node, start, end, destination, removes) => {
     if (node instanceof CharacterData) {
         if (destination) {
             const copy = node.cloneNode(false);
             copy.data = node.data.slice(start.offset, end.offset);
             destination.appendChild(copy);
-        } else {
-            node.deleteData(start.offset, end.offset - start.offset);
         }
+        if (removes)
+            node.deleteData(start.offset, end.offset - start.offset);
         return;
     }
     forRangeChildren(node, start, end, (child, begin, finish) => {
         if (begin) {
             if (!destination || child instanceof CharacterData) {
-                copyRange(child, begin, finish, destination);
+                transferRange(child, begin, finish, destination, removes);
             } else {
                 const copy = child.cloneNode(false);
                 destination.appendChild(copy);
-                copyRange(child, begin, finish, copy);
+                transferRange(child, begin, finish, copy, removes);
             }
         } else if (destination) {
-            if (child.nodeType === 10) throw domException("A doctype cannot be cloned into a fragment", "HierarchyRequestError");
-            destination.appendChild(child.cloneNode(true));
+            destination.appendChild(removes ? child : child.cloneNode(true));
         } else {
             removeNode(child);
         }
     });
+};
+const rangeFragment = (range, removes) => {
+    const { start, end } = rangeStates.get(range);
+    const fragment = (start.node.ownerDocument || start.node).createDocumentFragment();
+    const ancestor = rangeAncestor(start, end);
+    if (!ancestor || range.collapsed)
+        return fragment;
+    if (!(ancestor instanceof CharacterData)) {
+        forRangeChildren(ancestor, start, end, child => {
+            if (child.nodeType === 10)
+                throw domException("A doctype cannot be placed into a fragment", "HierarchyRequestError");
+        });
+    }
+    if (removes)
+        removeRange(range, fragment);
+    else
+        transferRange(ancestor, start, end, fragment, false);
+    return fragment;
+};
+const removeRange = (range, destination) => {
+    const { start, end } = rangeStates.get(range);
+    const ancestor = rangeAncestor(start, end);
+    const first = rangeChild(ancestor, start.node);
+    const point = first ? { node: ancestor, offset: rangeIndex(first) + 1 } : start;
+    transferRange(ancestor, start, end, destination, true);
+    updateRangePoints(range, point, point);
+};
+const comparePointToRange = (range, node, offset) => {
+    if (node.nodeType === 10)
+        throw domException("A doctype cannot be a range boundary", "InvalidNodeTypeError");
+    const point = { node, offset: offset >>> 0 };
+    if (point.offset > rangeLength(node))
+        throw domException("Boundary exceeds the node length", "IndexSizeError");
+    const { start, end } = rangeStates.get(range);
+    return compareRange(point, start) < 0 ? -1 : compareRange(point, end) > 0 ? 1 : 0;
+};
+const requireNode = node => {
+    if (!(node instanceof Node))
+        throw new TypeError("Expected a node");
+    return node;
 };
 const rangeText = (node, start, end, output) => {
     if (node instanceof Text) output.push(node.data.slice(start.offset, end.offset));
@@ -8095,10 +9773,24 @@ const collectRangeRects = (node, start, end, rects, enclosed) => {
     for (let child = mh.firstChild(node); child; child = mh.nextSibling(child))
         collectRangeRects(child, null, null, rects, enclosed);
 };
+const rangeRects = range => {
+    const { start, end } = rangeStates.get(range);
+    const ancestor = rangeAncestor(start, end), rects = [];
+    if (ancestor?.isConnected)
+        collectRangeRects(ancestor, start, end, rects, false);
+    return rects;
+};
 
 const staticRanges = new WeakMap();
-class StaticRange {
+class AbstractRange {
+    constructor() {
+        if (new.target === AbstractRange)
+            throw new TypeError("Illegal constructor");
+    }
+}
+class StaticRange extends AbstractRange {
     constructor(init) {
+        super();
         if (!init || !(init.startContainer instanceof Node) || !(init.endContainer instanceof Node)
             || init.startOffset === undefined || init.endOffset === undefined)
             throw new TypeError("Both range boundaries are required.");
@@ -8112,8 +9804,11 @@ class StaticRange {
     get endOffset() { return staticRanges.get(this)[3]; }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
 }
-class Range {
-    constructor() { initializeRange(this, document); }
+class Range extends AbstractRange {
+    constructor() {
+        super();
+        initializeRange(this, document);
+    }
     get startContainer() { return rangeStates.get(this).start.node; }
     get startOffset() { return rangeStates.get(this).start.offset; }
     get endContainer() { return rangeStates.get(this).end.node; }
@@ -8141,47 +9836,98 @@ class Range {
         rangeStates.set(range, Object.assign({}, rangeStates.get(this)));
         return range;
     }
-    cloneContents() {
-        const { start, end } = rangeStates.get(this);
-        const fragment = (start.node.ownerDocument || start.node).createDocumentFragment();
-        const ancestor = rangeAncestor(start, end);
-        if (ancestor && !this.collapsed) copyRange(ancestor, start, end, fragment);
-        return fragment;
-    }
+    cloneContents() { return rangeFragment(this, false); }
+    extractContents() { return rangeFragment(this, true); }
     deleteContents() {
-        if (this.collapsed) return;
-        const record = rangeStates.get(this), { start, end } = record;
-        const ancestor = rangeAncestor(start, end);
-        if (!ancestor) return;
-        const first = rangeChild(ancestor, start.node);
-        const point = first ? { node: ancestor, offset: rangeIndex(first) + 1 } : start;
-        copyRange(ancestor, start, end, null);
-        updateRangePoints(this, point, point);
+        if (!this.collapsed)
+            removeRange(this, null);
     }
+    insertNode(node) {
+        requireNode(node);
+        const { start } = rangeStates.get(this);
+        const text = start.node instanceof Text;
+        if (start.node === node || (text ? !mh.parent(start.node) : start.node instanceof CharacterData))
+            throw domException("The node cannot be inserted at the start of the range", "HierarchyRequestError");
+        const parent = text ? mh.parent(start.node) : start.node;
+        let reference = text ? start.node : children(parent)[start.offset] || null;
+        mh.checkInsertion(parent, node, reference);
+        if (text)
+            reference = start.node.splitText(start.offset);
+        if (reference === node)
+            reference = mh.nextSibling(node);
+        removeNode(node);
+        const offset = (reference ? rangeIndex(reference) : rangeLength(parent)) + (node.nodeType === 11 ? rangeLength(node) : 1);
+        parent.insertBefore(node, reference);
+        if (this.collapsed)
+            setRangePoint(this, false, parent, offset);
+    }
+    surroundContents(parent) {
+        requireNode(parent);
+        const { start, end } = rangeStates.get(this);
+        const holder = point => point.node instanceof Text ? mh.parent(point.node) : point.node;
+        if (start.node !== end.node && holder(start) !== holder(end))
+            throw domException("The range partially contains a node that is not text", "InvalidStateError");
+        if ([9, 10, 11].includes(parent.nodeType))
+            throw domException("The node cannot surround a range", "InvalidNodeTypeError");
+        const fragment = this.extractContents();
+        if (parent.hasChildNodes())
+            parent.replaceChildren();
+        this.insertNode(parent);
+        parent.appendChild(fragment);
+        this.selectNode(parent);
+    }
+    compareBoundaryPoints(how, source) {
+        if (!(source instanceof Range))
+            throw new TypeError("Expected a range");
+        const comparison = [["start", "start"], ["end", "start"], ["end", "end"], ["start", "end"]][how & 0xffff];
+        if (!comparison)
+            throw domException("The comparison method is not supported", "NotSupportedError");
+        const own = rangeStates.get(this)[comparison[0]], other = rangeStates.get(source)[comparison[1]];
+        if (own.node.getRootNode() !== other.node.getRootNode())
+            throw domException("The ranges belong to different trees", "WrongDocumentError");
+        return Math.sign(compareRange(own, other));
+    }
+    comparePoint(node, offset) {
+        if (requireNode(node).getRootNode() !== this.startContainer.getRootNode())
+            throw domException("The point belongs to a different tree", "WrongDocumentError");
+        return comparePointToRange(this, node, offset);
+    }
+    isPointInRange(node, offset) {
+        return requireNode(node).getRootNode() === this.startContainer.getRootNode() && comparePointToRange(this, node, offset) === 0;
+    }
+    intersectsNode(node) {
+        if (requireNode(node).getRootNode() !== this.startContainer.getRootNode())
+            return false;
+        const parent = mh.parent(node);
+        if (!parent)
+            return true;
+        const { start, end } = rangeStates.get(this), offset = rangeIndex(node);
+        return compareRange({ node: parent, offset }, end) < 0 && compareRange({ node: parent, offset: offset + 1 }, start) > 0;
+    }
+    detach() {}
     toString() {
         const { start, end } = rangeStates.get(this), output = [];
         const ancestor = rangeAncestor(start, end);
         if (ancestor && !this.collapsed) rangeText(ancestor, start, end, output);
         return output.join("");
     }
-    getBoundingClientRect() { return boundingClientRect(this.getClientRects()); }
-    getClientRects() {
-        const { start, end } = rangeStates.get(this);
-        const ancestor = rangeAncestor(start, end);
-        const rects = [];
-        if (ancestor?.isConnected)
-            collectRangeRects(ancestor, start, end, rects, false);
-        return new DOMRectList(rectListToken, rects);
-    }
+    getBoundingClientRect() { return boundingClientRect(rangeRects(this)); }
+    getClientRects() { return new DOMRectList(rectListToken, rangeRects(this)); }
     createContextualFragment(html) {
+        if (!arguments.length) throw new TypeError("Failed to execute 'createContextualFragment' on 'Range': 1 argument required, but only 0 present.");
         const owner = this.startContainer.ownerDocument || this.startContainer;
         let context = this.startContainer instanceof Element ? this.startContainer : this.startContainer.parentElement;
         if (!context || mh.isHtml(context) && context.localName === "html")
             context = owner.createElement("body");
-        const fragment = parseContextFragment(context, String(html));
+        const fragment = parseContextFragment(context, String(html), true);
         connected(fragment, true);
         return fragment;
     }
+}
+
+for (const [name, value] of [["START_TO_START", 0], ["START_TO_END", 1], ["END_TO_END", 2], ["END_TO_START", 3]]) {
+    Object.defineProperty(Range, name, { value, enumerable: true });
+    Object.defineProperty(Range.prototype, name, { value, enumerable: true });
 }
 
 const selectionStates = new WeakMap();
@@ -8512,7 +10258,8 @@ const prototypeFor = (type, name, namespace) => {
     switch (type) {
     case 1: {
         if (namespace === 1)
-            return name === "svg" ? global.SVGSVGElement.prototype : global.SVGElement.prototype;
+            return name === "svg" ? SVGSVGElement.prototype
+                : svgGraphicsTags.has(name.toLowerCase()) ? SVGGraphicsElement.prototype : SVGElement.prototype;
         if (namespace === 2)
             return Element.prototype;
         const cls = tagClasses[name];
@@ -8544,28 +10291,242 @@ const prototypeFor = (type, name, namespace) => {
 };
 
 const customElementRegistry = new Map();
+let customElementsPresent = false;
 const customElementWaiters = new Map();
 const customElementDefinitions = new Map();
-const customNameValid = (name) => /^[a-z][.0-9_a-z\-\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u.test(name) && name.includes("-") && !["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"].includes(name);
-const reportCustomError = error => {
-    const event = new ErrorEvent("error", { cancelable: true, message: String(error), error });
-    trustEvent(event);
-    if (dispatch(global, event))
-        reportError(error);
+const internalsByElement = new WeakMap();
+const internalsState = new WeakMap();
+const formReferrers = new Set();
+let formAssociatedDefined = false;
+const isFormAssociated = element => formAssociatedDefined && applyFormIntrinsic(formStringIndexOf, controlTag(element), ["-"]) > 0
+    && state(element).customState === "custom" && !!state(element).customDefinition.formAssociated;
+const internalsOf = internals => {
+    const internal = internalsState.get(internals);
+    if (!internal)
+        throw illegalInvocation();
+    return internal;
 };
-const customCallback = (element, name, arguments_) => {
-    const data = state(element), definition = data.customDefinition;
-    const callback = definition && definition.callbacks[name];
-    if (!callback)
+const formInternals = internals => {
+    const internal = internalsOf(internals);
+    if (!state(internal.element).customDefinition?.formAssociated)
+        throw domException("The custom element is not associated with forms.", "NotSupportedError");
+    return internal;
+};
+const normalizeMessage = message => message.replace(/\r\n?/g, "\n");
+class ElementInternals {
+    constructor(key, element) {
+        if (key !== validityKey)
+            throw new TypeError("Illegal constructor");
+        const internal = { element, value: null, flags: null, message: "", states: null };
+        internalsState.set(this, internal);
+        internalsByElement.set(element, internal);
+    }
+    get shadowRoot() {
+        const root = mh.shadowRoot(internalsOf(this).element);
+        return root && (rootState(root).internal || mh.shadowFlags(root) & 16) ? root : null;
+    }
+    get states() {
+        const internal = internalsOf(this);
+        return internal.states ??= new CustomStateSet(validityKey, internal.element);
+    }
+    get form() { return formOwner(formInternals(this).element); }
+    get labels() { return labelsOf(formInternals(this).element); }
+    get willValidate() { return willValidateControl(formInternals(this).element); }
+    get validity() {
+        const data = state(formInternals(this).element);
+        return data.validity ||= new ValidityState(validityKey, internalsOf(this).element);
+    }
+    get validationMessage() { return formInternals(this).message; }
+    setFormValue(value) {
+        if (!arguments.length)
+            throw new TypeError("A form value is required.");
+        const internal = formInternals(this);
+        if (value == null)
+            internal.value = null;
+        else if (formStates.has(value))
+            internal.value = formState(value).list.map(pair => pair.slice());
+        else
+            internal.value = blobState.has(value) ? formEntry(value) : formString(value);
+    }
+    setValidity(flags = {}, message = "", anchor = undefined) {
+        const internal = formInternals(this);
+        const next = {};
+        for (const name of validityFlags)
+            next[name] = !!flags?.[name];
+        message = `${message}`;
+        const invalid = invalidFlags(next);
+        if (invalid && !message)
+            throw new TypeError("A validation message is required.");
+        if (anchor !== undefined) {
+            if (!(anchor instanceof HTMLElement))
+                throw new TypeError("The anchor must be an HTML element.");
+            let node = anchor;
+            while (node && node !== internal.element)
+                node = mh.parent(node) ?? mh.shadowHost(node);
+            if (!node)
+                throw domException("The anchor is outside the custom element.", "NotFoundError");
+        }
+        internal.flags = invalid ? next : null;
+        internal.message = invalid ? normalizeMessage(message) : "";
+        mh.formValidationChanged(internal.element);
+    }
+    checkValidity() { return validateControls([formInternals(this).element], false); }
+    reportValidity() { return validateControls([formInternals(this).element], true); }
+}
+Object.defineProperty(ElementInternals.prototype, Symbol.toStringTag, { value: "ElementInternals", configurable: true });
+const customStateSets = new WeakMap();
+const statesOf = set => {
+    const states = customStateSets.get(set);
+    if (!states)
+        throw illegalInvocation();
+    return states;
+};
+const statesChanged = ({ element, values }) => mh.setCustomStates(element, Array.from(values));
+class CustomStateSet {
+    constructor(key, element) {
+        if (key !== validityKey)
+            throw new TypeError("Illegal constructor");
+        customStateSets.set(this, { element, values: new Set() });
+    }
+    get size() { return statesOf(this).values.size; }
+    has(name) { return statesOf(this).values.has(`${name}`); }
+    add(name) {
+        const states = statesOf(this);
+        name = `${name}`;
+        if (!states.values.has(name)) {
+            states.values.add(name);
+            statesChanged(states);
+        }
+        return this;
+    }
+    delete(name) {
+        const states = statesOf(this);
+        const removed = states.values.delete(`${name}`);
+        if (removed)
+            statesChanged(states);
+        return removed;
+    }
+    clear() {
+        const states = statesOf(this);
+        if (!states.values.size)
+            return;
+        states.values.clear();
+        statesChanged(states);
+    }
+    forEach(callback, self) { statesOf(this).values.forEach(value => callback.call(self, value, value, this)); }
+    keys() { return statesOf(this).values.values(); }
+    values() { return statesOf(this).values.values(); }
+    entries() { return statesOf(this).values.entries(); }
+}
+Object.defineProperty(CustomStateSet.prototype, Symbol.iterator, { value: CustomStateSet.prototype.values, writable: true, configurable: true });
+Object.defineProperty(CustomStateSet.prototype, Symbol.toStringTag, { value: "CustomStateSet", configurable: true });
+const customNameValid = (name) => /^[a-z][.0-9_a-z\-\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u.test(name) && name.includes("-") && !["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"].includes(name);
+let reactionQueue = null;
+let reactionsDeferred = false;
+const deferReactions = active => {
+    reactionsDeferred = active;
+    mh.mutationFlag(mutationFlags.reactions, active);
+};
+const runReactions = element => {
+    const { customReactions } = state(element);
+    while (customReactions.length) {
+        const [callback, arguments_] = customReactions.shift();
+        try { Reflect.apply(callback, element, arguments_); } catch (error) { reportError(error); }
+    }
+};
+const withReactions = operation => {
+    if (!customElementsPresent)
+        return operation();
+    const outer = reactionQueue, deferred = reactionsDeferred;
+    const queue = reactionQueue = { first: null, elements: null };
+    if (!deferred)
+        deferReactions(true);
+    try {
+        return operation();
+    } finally {
+        reactionQueue = outer;
+        try {
+            if (queue.elements !== null) {
+                for (const element of queue.elements)
+                    runReactions(element);
+            } else if (queue.first !== null)
+                runReactions(queue.first);
+        } finally {
+            if (!deferred)
+                deferReactions(false);
+        }
+    }
+};
+const enqueueReaction = (element, callback, arguments_) => {
+    const data = state(element);
+    const pending = data.customReactions;
+    if (reactionQueue === null && !pending?.length) {
+        try { Reflect.apply(callback, element, arguments_); } catch (error) { reportError(error); }
         return;
-    try { callback.apply(element, arguments_ || []); } catch (error) { reportCustomError(error); }
+    }
+    if (pending)
+        pending.push([callback, arguments_]);
+    else
+        data.customReactions = [[callback, arguments_]];
+    if (reactionQueue === null)
+        runReactions(element);
+    else if (reactionQueue.first === null)
+        reactionQueue.first = element;
+    else if (reactionQueue.elements !== null)
+        reactionQueue.elements.add(element);
+    else if (reactionQueue.first !== element)
+        reactionQueue.elements = new Set([reactionQueue.first, element]);
+};
+const noArguments = [];
+const customCallback = (element, name, arguments_ = noArguments) => {
+    const callback = state(element).customDefinition?.callbacks[name];
+    if (callback)
+        enqueueReaction(element, callback, arguments_);
 };
 const customAttributeChanged = (element, name, oldValue, value, namespace = null) => {
+    const realm = customNodesLeft && mh.foreignRealm(element);
+    if (realm)
+        return realm.attributeChanged(element, name, oldValue, value, namespace);
     const data = state(element), definition = data.customDefinition;
-    if (!definition || !definition.observed.includes(name))
+    if (definition && data.customState === "custom" && definition.observed.includes(name))
+        enqueueReaction(element, definition.callbacks.attributeChangedCallback, [name, oldValue, value, namespace]);
+    if (!formAssociatedDefined || namespace !== null)
         return;
-    if (data.customState === "custom")
-        customCallback(element, "attributeChangedCallback", [name, oldValue, value, namespace]);
+    if (name === "disabled" && controlTag(element) === "fieldset") {
+        for (const control of mh.customElements(element, true, false) || [])
+            syncFormAssociation(control);
+    } else if (name === "form" || name === "disabled")
+        syncFormAssociation(element);
+    else if (name === "id")
+        syncFormReferrers();
+};
+const customized = (element, data = state(element)) => {
+    data.customState = "custom";
+    mh.setCustomElement(element, data.customDefinition.formAssociated, data.customDefinition.reactions);
+};
+const syncFormAssociation = element => {
+    const data = state(element);
+    if (!data.customDefinition?.formAssociated || data.customState !== "custom")
+        return;
+    if (element.isConnected && mh.getAttribute(element, "form") !== null)
+        formReferrers.add(element);
+    else
+        formReferrers.delete(element);
+    mh.mutationFlag(mutationFlags.formReferrers, formReferrers.size > 0);
+    const owner = formOwner(element);
+    if (owner !== (data.associatedForm ?? null)) {
+        data.associatedForm = owner;
+        customCallback(element, "formAssociatedCallback", [owner]);
+    }
+    const disabled = mh.controlDisabled(element);
+    if (disabled !== !!data.associatedDisabled) {
+        data.associatedDisabled = disabled;
+        customCallback(element, "formDisabledCallback", [disabled]);
+    }
+};
+const syncFormReferrers = () => {
+    for (const element of Array.from(formReferrers))
+        syncFormAssociation(element);
 };
 const customDefinitionFor = (element, is = mh.getAttribute(element, "is")) => {
     if (!mh.isHtml(element))
@@ -8579,7 +10540,6 @@ const constructCustomElement = (element, definition, parsing = false) => {
     const data = state(element);
     data.customState = "precustomized";
     data.customDefinition = definition;
-    data.customReactions = [];
     const owner = mh.ownerDocument(element);
     const entry = { element, used: false };
     definition.stack.push(entry);
@@ -8587,18 +10547,16 @@ const constructCustomElement = (element, definition, parsing = false) => {
         const result = Reflect.construct(definition.cls, []);
         if (result !== element || !entry.used)
             throw new TypeError("The custom element constructor returned a different object.");
-        if (definition.name === definition.localName && (mh.attributes(element, true).length || mh.firstChild(element)
-            || mh.parent(element) || mh.ownerDocument(element) !== owner || !mh.isHtml(element)
-            || mh.localName(element) !== definition.localName))
+        if (definition.name === definition.localName && !mh.untouchedElement(element, owner, definition.localName))
             throw domException("The constructor returned an invalid element.", "NotSupportedError");
-        data.customState = "custom";
+        customized(element, data);
         if (parsing)
             data.parserAttributes = new Map(mh.attributes(element).filter(attr => mh.attributeNamespace(attr) === null)
                 .map(attr => [mh.attributeLocalName(attr), mh.getText(attr)]));
         return element;
     } catch (error) {
         data.customState = "failed";
-        reportCustomError(error);
+        reportError(error);
         if (definition.name !== definition.localName)
             return element;
         const failed = mh.createElement(definition.localName, owner);
@@ -8607,8 +10565,13 @@ const constructCustomElement = (element, definition, parsing = false) => {
         return failed;
     } finally {
         definition.stack.pop();
-        delete data.customReactions;
     }
+};
+const reportConnection = (element, definition) => {
+    if (mh.connectionChanged(element, true) && definition.callbacks.connectedCallback)
+        enqueueReaction(element, definition.callbacks.connectedCallback, noArguments);
+    if (definition.formAssociated)
+        syncFormAssociation(element);
 };
 const upgrade = (element) => {
     const data = state(element);
@@ -8618,11 +10581,11 @@ const upgrade = (element) => {
     if (data.customState !== "custom") {
         data.customState = "precustomized";
         data.customDefinition = definition;
-        data.customReactions = [];
+        const reactions = [];
         for (const attr of mh.attributes(element)) {
             const name = mh.attributeLocalName(attr);
             if (definition.observed.includes(name))
-                data.customReactions.push([name, null, mh.getText(attr), mh.attributeNamespace(attr)]);
+                reactions.push([name, null, mh.getText(attr), mh.attributeNamespace(attr)]);
         }
         const entry = { element, used: false };
         definition.stack.push(entry);
@@ -8630,24 +10593,19 @@ const upgrade = (element) => {
             const result = Reflect.construct(definition.cls, []);
             if (result !== element || !entry.used)
                 throw new TypeError("The custom element constructor returned a different object.");
-            data.customState = "custom";
+            customized(element, data);
         } catch (error) {
             data.customState = "failed";
-            reportCustomError(error);
+            reportError(error);
         } finally {
             definition.stack.pop();
         }
-        const reactions = data.customReactions;
-        delete data.customReactions;
         if (data.customState !== "custom")
             return;
         for (const arguments_ of reactions)
             customCallback(element, "attributeChangedCallback", arguments_);
     }
-    if (element.isConnected && !data.customConnected) {
-        data.customConnected = true;
-        customCallback(element, "connectedCallback");
-    }
+    reportConnection(element, definition);
 };
 function* shadowIncludingElements(node) {
     const candidates = (mh.nodeType(node) === 1 ? [node] : []).concat(mh.queryAll(node, "*"));
@@ -8659,27 +10617,93 @@ function* shadowIncludingElements(node) {
     }
 }
 
-const connected = (node, upgradeDetached = false) => {
-    if (!node || !customElementRegistry.size || (node.ownerDocument || node) !== document || (!upgradeDetached && !node.isConnected))
+const upgradeAll = elements => {
+    if (!elements)
         return;
-    for (const element of shadowIncludingElements(node)) {
-        if (mh.localName(element).indexOf("-") > 0 || mh.getAttribute(element, "is") || state(element).customIsValue || state(element).customDefinition)
+    for (const element of elements) {
+        const rendered = mh.shadowRoot(element);
+        upgrade(element);
+        const root = rendered ? null : mh.shadowRoot(element);
+        if (root)
+            upgradeAll(mh.customElements(root, true, extendsBuiltInElements));
+    }
+};
+const connected = (node, upgradeDetached = false) => {
+    if (!node || !customElementsPresent)
+        return;
+    if (formReferrers.size)
+        syncFormReferrers();
+    if (!upgradeDetached && !node.isConnected) {
+        if (formAssociatedDefined) {
+            for (const element of mh.customElements(node, false, false) || [])
+                syncFormAssociation(element);
+        }
+        return;
+    }
+    const elements = mh.customElements(node, false, extendsBuiltInElements);
+    if (!elements)
+        return;
+    if (mh.ownerDocument(node) === document) {
+        if (reactionQueue) {
+            for (const element of elements) {
+                const { customState, customDefinition } = state(element);
+                if (customState === "custom")
+                    reportConnection(element, customDefinition);
+                else
+                    enqueueReaction(element, upgradeAll, [[element]]);
+            }
+        } else
+            upgradeAll(elements);
+        return;
+    }
+    for (const element of elements) {
+        if (state(element).customState === "custom")
             upgrade(element);
     }
 };
-const disconnected = (node) => {
-    for (const dialog of modalDialogs.slice()) {
-        if (!dialog.isConnected || node === dialog || node && node.contains(dialog))
-            forgetModal(dialog);
-    }
-    if (!node || !customElementRegistry.size)
+const adopted = (node, former, destination) => {
+    if (!customElementsPresent)
         return;
-    for (const element of shadowIncludingElements(node)) {
-        const data = state(element);
-        if (data.customConnected) {
-            data.customConnected = false;
-            customCallback(element, "disconnectedCallback");
+    for (const element of mh.customElements(node, false, extendsBuiltInElements) || []) {
+        if (state(element).customState === "custom")
+            customCallback(element, "adoptedCallback", [former, destination]);
+    }
+};
+const disconnected = (node) => {
+    if (topLayerOccupied()) {
+        for (const dialog of modalDialogs.slice()) {
+            if (!dialog.isConnected || node === dialog || node && node.contains(dialog))
+                forgetModal(dialog);
         }
+        for (const popover of Array.from(openPopovers.keys())) {
+            if (!popover.isConnected || node === popover || node && node.contains(popover))
+                hidePopover(popover, false, false);
+        }
+        if (fullscreenElements.length)
+            removeFullscreen(node);
+    }
+    if (!node || !customElementsPresent)
+        return;
+    for (const element of mh.customElements(node, false, extendsBuiltInElements) || []) {
+        if (mh.connectionChanged(element, false))
+            customCallback(element, "disconnectedCallback");
+        if (formAssociatedDefined)
+            syncFormAssociation(element);
+    }
+    if (formReferrers.size)
+        syncFormReferrers();
+};
+const constructorProbe = { construct: () => ({}) };
+const noteCustomDefinition = ({ name, localName, observed, formAssociated }) => {
+    customElementsPresent = true;
+    extendsBuiltInElements ||= localName !== name;
+    mh.mutationFlag(mutationFlags.builtInElements, extendsBuiltInElements);
+    mh.mutationFlag(mutationFlags.customElements, true);
+    if (observed.includes("style"))
+        mh.mutationFlag(mutationFlags.styleAttribute, true);
+    if (formAssociated) {
+        formAssociatedDefined = true;
+        mh.mutationFlag(mutationFlags.formAssociated, true);
     }
 };
 const customElements = {
@@ -8687,25 +10711,41 @@ const customElements = {
         name = String(name);
         if (!customNameValid(name))
             throw domException("Invalid custom element name.", "SyntaxError");
-        Reflect.construct(Object, [], cls);
+        new (new Proxy(cls, constructorProbe));
         if (customElementRegistry.has(name) || customElementDefinitions.has(cls))
             throw domException("'" + name + "' has already been defined as a custom element", "NotSupportedError");
         const localName = options && options.extends !== undefined ? String(options.extends) : name;
         if (localName !== name && (!knownHtmlTags.has(localName) || localName.includes("-")))
             throw domException("The extended element is not supported.", "NotSupportedError");
+        const { prototype } = cls;
         const callbacks = {};
         for (const callback of ["connectedCallback", "disconnectedCallback", "attributeChangedCallback", "adoptedCallback"]) {
-            const value = cls.prototype[callback];
+            const value = prototype[callback];
             if (value !== undefined && typeof value !== "function")
                 throw new TypeError("Custom element callbacks must be functions.");
             callbacks[callback] = value;
         }
         const observedValue = callbacks.attributeChangedCallback ? cls.observedAttributes : undefined;
         const observed = observedValue === undefined ? [] : Array.from(observedValue, String);
-        const definition = { name, localName, cls, callbacks, observed, stack: [] };
+        const disabledValue = cls.disabledFeatures;
+        const disabledFeatures = disabledValue === undefined ? [] : Array.from(disabledValue, String);
+        const formAssociated = !!cls.formAssociated;
+        if (formAssociated) {
+            for (const callback of ["formAssociatedCallback", "formResetCallback", "formDisabledCallback"]) {
+                const value = prototype[callback];
+                if (value !== undefined && typeof value !== "function")
+                    throw new TypeError("Custom element callbacks must be functions.");
+                callbacks[callback] = value;
+            }
+        }
+        const definition = {
+            name, localName, cls, prototype, callbacks, observed, formAssociated, stack: [], reactions: mh.defineReactions(observed, callbacks.attributeChangedCallback, callbacks.connectedCallback, callbacks.disconnectedCallback),
+            disableInternals: disabledFeatures.includes("internals"), disableShadow: disabledFeatures.includes("shadow"),
+        };
         customElementRegistry.set(name, cls);
+        noteCustomDefinition(definition);
         customElementDefinitions.set(cls, definition);
-        for (const element of shadowIncludingElements(document)) {
+        for (const element of mh.customElements(document, true, extendsBuiltInElements) || []) {
             if (customDefinitionFor(element)?.name === name)
                 upgrade(element);
         }
@@ -8728,7 +10768,7 @@ const customElements = {
             customElementWaiters.set(name, list);
         });
     },
-    upgrade(root) { for (const element of shadowIncludingElements(root)) upgrade(element); },
+    upgrade(root) { upgradeAll(mh.customElements(root, false, extendsBuiltInElements)); },
     getName(cls) { const definition = customElementDefinitions.get(cls); return definition ? definition.name : null; },
 };
 
@@ -8737,6 +10777,8 @@ mh.registerCustomElements((element, is, phase, names) => {
         connected(element);
     } else if (phase === 0) {
         state(element).customIsValue = is || null;
+        if (is)
+            mh.noteCustomElement(element);
         const definition = customDefinitionFor(element, is);
         if (definition)
             return constructCustomElement(element, definition, true);
@@ -8756,7 +10798,7 @@ mh.registerCustomElements((element, is, phase, names) => {
         }
     }
     return element;
-});
+}, customAttributeChanged, reportError);
 
 let readyState = "loading";
 let activeElement = null;
@@ -8770,159 +10812,38 @@ const unfocusElement = (element, related) => {
 };
 let currentScript = null;
 let document = null;
+const baseAddress = () => document.baseURI;
+const resolveAddress = address => mh.resolve(address);
 
-const parseUrl = (input, base) => {
-    const parts = mh.urlParts(String(input), base === undefined ? undefined : String(base));
-    if (!parts)
-        throw new TypeError("Failed to construct 'URL': Invalid URL");
-    return parts;
+)js"
+#include "script/data_prelude.inc"
+R"js(class DOMStringList {
+    constructor(key, values) {
+        if (key !== stringListKey)
+            throw new TypeError("Illegal constructor");
+        values.forEach((value, index) => Object.defineProperty(this, index, { value, enumerable: true, configurable: true }));
+        stringLists.set(this, values);
+    }
+    get length() { return stringListValues(this).length; }
+    item(index) { return stringListValues(this)[index >>> 0] ?? null; }
+    contains(value) { return stringListValues(this).includes(`${value}`); }
+}
+const stringListKey = Symbol();
+const stringLists = new WeakMap();
+const stringListValues = list => {
+    const values = stringLists.get(list);
+    if (!values)
+        throw illegalInvocation();
+    return values;
 };
-
-class URLSearchParams {
-    constructor(init) {
-        this._list = [];
-        this._url = null;
-        if (init === undefined || init === null)
-            return;
-        if (typeof init === "object") {
-            const entries = typeof init[Symbol.iterator] === "function" ? init : Object.entries(init);
-            for (const pair of entries)
-                this._list.push([String(pair[0]), String(pair[1])]);
-            return;
-        }
-        this._parse(String(init));
-    }
-    _parse(text) {
-        this._list = [];
-        if (text.charAt(0) === "?")
-            text = text.slice(1);
-        for (const part of text.split("&")) {
-            if (!part)
-                continue;
-            const index = part.indexOf("=");
-            const decode = (value) => {
-                try {
-                    return decodeURIComponent(value.replace(/\+/g, " "));
-                } catch (error) {
-                    return value;
-                }
-            };
-            this._list.push(index < 0 ? [decode(part), ""] : [decode(part.slice(0, index)), decode(part.slice(index + 1))]);
-        }
-    }
-    _update() {
-        if (this._url)
-            this._url._setSearch(this.toString());
-    }
-    get size() { return this._list.length; }
-    append(name, value) { this._list.push([String(name), String(value)]); this._update(); }
-    delete(name, value) {
-        this._list = this._list.filter((pair) => !(pair[0] === String(name) && (value === undefined || pair[1] === String(value))));
-        this._update();
-    }
-    get(name) {
-        const pair = this._list.find((entry) => entry[0] === String(name));
-        return pair ? pair[1] : null;
-    }
-    getAll(name) { return this._list.filter((pair) => pair[0] === String(name)).map((pair) => pair[1]); }
-    has(name, value) { return this._list.some((pair) => pair[0] === String(name) && (value === undefined || pair[1] === String(value))); }
-    set(name, value) {
-        const index = this._list.findIndex((pair) => pair[0] === String(name));
-        if (index < 0) {
-            this._list.push([String(name), String(value)]);
-        } else {
-            this._list[index][1] = String(value);
-            this._list = this._list.filter((pair, position) => position <= index || pair[0] !== String(name));
-        }
-        this._update();
-    }
-    sort() { this._list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this._update(); }
-    forEach(callback, self) { this._list.forEach((pair) => callback.call(self, pair[1], pair[0], this)); }
-    keys() { return this._list.map((pair) => pair[0])[Symbol.iterator](); }
-    values() { return this._list.map((pair) => pair[1])[Symbol.iterator](); }
-    entries() { return this._list.map((pair) => [pair[0], pair[1]])[Symbol.iterator](); }
-    [Symbol.iterator]() { return this.entries(); }
-    toString() { return encodeForm(this._list); }
-}
-
-class URL {
-    constructor(input, base) {
-        this._set(parseUrl(input, base));
-    }
-    _set(parts) {
-        this._parts = parts;
-        if (this._params)
-            this._params._parse(parts[6]);
-    }
-    _rebuild(changes) {
-        const parts = this._parts;
-        const value = (index, key) => (key in changes ? changes[key] : parts[index]);
-        const protocol = value(1, "scheme");
-        const credentials = value(2, "username") ? value(2, "username") + (value(3, "password") ? ":" + value(3, "password") : "") + "@" : "";
-        const host = "host" in changes ? changes.host : parts[8];
-        let href = protocol + ":" + (host || protocol === "file" ? "//" + credentials + host : "") + value(5, "pathname");
-        let search = value(6, "search");
-        if (search && search.charAt(0) !== "?")
-            search = "?" + search;
-        let hash = value(7, "hash");
-        if (hash && hash.charAt(0) !== "#")
-            hash = "#" + hash;
-        href += (search === "?" ? "" : search) + (hash === "#" ? "" : hash);
-        this._set(parseUrl(href));
-    }
-    _setSearch(search) { this._rebuild({ search }); }
-    get href() { return this._parts[0]; }
-    set href(value) { this._set(parseUrl(value)); }
-    get protocol() { return this._parts[1] + ":"; }
-    set protocol(value) { this._rebuild({ scheme: String(value).replace(/:.*$/, "") }); }
-    get username() { return this._parts[2]; }
-    set username(value) { this._rebuild({ username: String(value) }); }
-    get password() { return this._parts[3]; }
-    set password(value) { this._rebuild({ password: String(value) }); }
-    get hostname() { return this._parts[4]; }
-    set hostname(value) { this._rebuild({ host: String(value) + (this.port ? ":" + this.port : "") }); }
-    get host() { return this._parts[8]; }
-    set host(value) { this._rebuild({ host: String(value) }); }
-    get port() { return String(this._parts[9]); }
-    set port(value) { this._rebuild({ host: this.hostname + (String(value) ? ":" + String(value) : "") }); }
-    get pathname() { return this._parts[5]; }
-    set pathname(value) {
-        value = String(value);
-        this._rebuild({ pathname: value.charAt(0) === "/" ? value : "/" + value });
-    }
-    get search() { return this._parts[6].length > 1 ? this._parts[6] : ""; }
-    set search(value) { this._rebuild({ search: String(value) }); }
-    get hash() { return this._parts[7].length > 1 ? this._parts[7] : ""; }
-    set hash(value) { this._rebuild({ hash: String(value) }); }
-    get origin() {
-        const scheme = this._parts[1];
-        if (scheme === "blob")
-            return this._parts[10];
-        return scheme === "http" || scheme === "https" || scheme === "ws" || scheme === "wss" || scheme === "ftp" ? scheme + "://" + this.host : "null";
-    }
-    get searchParams() {
-        if (!this._params) {
-            this._params = new URLSearchParams(this.search);
-            this._params._url = this;
-        }
-        return this._params;
-    }
-    toString() { return this.href; }
-    toJSON() { return this.href; }
-    static canParse(input, base) { return mh.urlParts(String(input), base === undefined ? undefined : String(base)) !== null; }
-    static createObjectURL(blob) {
-        const data = blobData(blob);
-        if (data.size > 16 * 1024 * 1024)
-            throw domException("Object URL exceeds the Blob size limit.", "QuotaExceededError");
-        return mh.createBlobUrl(data.type, blobBuffer(blob));
-    }
-    static revokeObjectURL(value) {
-        if (!arguments.length)
-            throw new TypeError("URL.revokeObjectURL requires an argument.");
-        mh.revokeBlobUrl(`${value}`);
-    }
-}
-
+Object.defineProperty(DOMStringList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+let ancestorOriginList = null;
+const ancestorOrigins = () => {
+    const origins = mh.ancestorOrigins();
+    if (!ancestorOriginList || ancestorOriginList.length !== origins.length)
+        ancestorOriginList = new DOMStringList(stringListKey, origins);
+    return ancestorOriginList;
+};
 const Location = interfaceObject("Location");
 const location = Object.create(Location.prototype);
 const navigateLocation = (value, replace = false) => {
@@ -8934,6 +10855,18 @@ const locationURL = (receiver) => {
         throw illegalInvocation();
     return new URL(mh.href());
 };
+let currentLocation = null;
+let currentHref = null;
+const readLocation = (receiver) => {
+    if (receiver !== location)
+        throw illegalInvocation();
+    const href = mh.href();
+    if (href !== currentHref) {
+        currentLocation = new URL(href);
+        currentHref = href;
+    }
+    return currentLocation;
+};
 const locationPart = (receiver, part, value) => {
     const url = locationURL(receiver);
     url[part] = value;
@@ -8941,52 +10874,80 @@ const locationPart = (receiver, part, value) => {
 };
 Object.defineProperties(location, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors({
     valueOf: Object.prototype.valueOf,
-    get ancestorOrigins() { locationURL(this); return []; },
-    get href() { return locationURL(this).href; },
+    get ancestorOrigins() {
+        if (this !== location)
+            throw illegalInvocation();
+        mh.href();
+        return ancestorOrigins();
+    },
+    get href() { return readLocation(this).href; },
     set href(value) { locationURL(this); navigateLocation(value); },
-    get origin() { return locationURL(this).origin; },
-    get protocol() { return locationURL(this).protocol; },
-    set protocol(value) { locationPart(this, "protocol", value); },
-    get host() { return locationURL(this).host; },
+    get origin() { return readLocation(this).origin; },
+    get protocol() { return readLocation(this).protocol; },
+    set protocol(value) {
+        const url = locationURL(this);
+        const scheme = `${value}`.replace(/[\t\n\r]/g, "").split(":", 1)[0];
+        if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme))
+            throw domException("The protocol is not valid.", "SyntaxError");
+        url.protocol = scheme;
+        if (/^https?:$/.test(url.protocol))
+            navigateLocation(url.href);
+    },
+    get host() { return readLocation(this).host; },
     set host(value) { locationPart(this, "host", value); },
-    get hostname() { return locationURL(this).hostname; },
+    get hostname() { return readLocation(this).hostname; },
     set hostname(value) { locationPart(this, "hostname", value); },
-    get port() { return locationURL(this).port; },
+    get port() { return readLocation(this).port; },
     set port(value) { locationPart(this, "port", value); },
-    get pathname() { return locationURL(this).pathname; },
+    get pathname() { return readLocation(this).pathname; },
     set pathname(value) { locationPart(this, "pathname", value); },
-    get search() { return locationURL(this).search; },
+    get search() { return readLocation(this).search; },
     set search(value) { locationPart(this, "search", value); },
-    get hash() { return locationURL(this).hash; },
-    set hash(value) { locationPart(this, "hash", value); },
+    get hash() { return readLocation(this).hash; },
+    set hash(value) {
+        const url = locationURL(this);
+        const previous = url.hash;
+        url.hash = value;
+        if (url.hash === previous)
+            return;
+        navigateLocation(url.hash ? url.href : `${url.href}#`);
+    },
     assign(url) { locationURL(this); navigateLocation(url); },
     reload() { locationURL(this); mh.reload(); },
     replace(url) { locationURL(this); navigateLocation(url, true); },
-    toString() { return locationURL(this).href; },
+    toString() { return readLocation(this).href; },
 })).map(([name, descriptor]) => [name, Object.assign(descriptor, { enumerable: name !== "valueOf", configurable: false }, "value" in descriptor ? { writable: false } : {})])));
 Object.defineProperty(location, Symbol.toPrimitive, { value: undefined, writable: false, enumerable: false, configurable: false });
 
 let historyState = null;
-let historyURL = null;
+let historyVersion = -1;
+const readHistoryState = () => {
+    const version = mh.historyState();
+    if (historyVersion !== version) {
+        const graph = mh.historyState(true);
+        historyState = graph === undefined ? null : unpackPortMessage(graph, []).data;
+        historyVersion = version;
+    }
+    return historyState;
+};
+const changeHistory = (count, data, url, replace) => {
+    if (count < 2)
+        throw new TypeError("The history state and its title are required.");
+    const { graph } = preparePortMessage(data, [], DOMException);
+    url = url === undefined || url === null ? "" : `${url}`;
+    mh.pushState(url === "" ? null : url, replace, graph);
+};
 const history = {
     get length() { return mh.history(); },
-    get state() { return historyState; },
-    get scrollRestoration() { return "auto"; },
-    set scrollRestoration(value) {},
-    pushState(data, title, url) {
-        const copy = global.structuredClone(data);
-        if (url !== undefined && url !== null && !mh.pushState(String(url), false))
-            throw domException("The history URL is not allowed.", "SecurityError");
-        historyState = copy;
-        historyURL = location.href;
+    get state() { return readHistoryState(); },
+    get scrollRestoration() { return mh.scrollRestoration() ? "manual" : "auto"; },
+    set scrollRestoration(value) {
+        value = `${value}`;
+        if (value === "auto" || value === "manual")
+            mh.scrollRestoration(value === "manual");
     },
-    replaceState(data, title, url) {
-        const copy = global.structuredClone(data);
-        if (url !== undefined && url !== null && !mh.pushState(String(url), true))
-            throw domException("The history URL is not allowed.", "SecurityError");
-        historyState = copy;
-        historyURL = location.href;
-    },
+    pushState(data, unused, url = null) { changeHistory(arguments.length, data, url, false); },
+    replaceState(data, unused, url = null) { changeHistory(arguments.length, data, url, true); },
     back() { mh.history(-1); },
     forward() { mh.history(1); },
     go(delta) { mh.history(Number(delta) || 0); },
@@ -9037,7 +10998,7 @@ definePlatformMembers(PluginArray.prototype, { refresh() { platformReceiver(this
 const MimeTypeArray = emptyArrayInterface("MimeTypeArray");
 
 const userAgent = mh.userAgent();
-const navigatorLanguages = Object.freeze(["en-US", "en"]);
+const navigatorLanguages = Object.freeze(mh.acceptLanguage().split(",").map(range => range.split(";")[0].trim()));
 const navigatorPlugins = platformInstance(PluginArray);
 const navigatorMimeTypes = platformInstance(MimeTypeArray);
 const Navigator = interfaceObject("Navigator");
@@ -9050,7 +11011,7 @@ definePlatformMembers(Navigator.prototype, {
     get productSub() { platformReceiver(this); return "20030107"; },
     get vendor() { platformReceiver(this); return /Chrome\//.test(userAgent) ? "Google Inc." : "Apple Computer, Inc."; },
     get vendorSub() { platformReceiver(this); return ""; },
-    get platform() { platformReceiver(this); return /iPad/.test(userAgent) ? "iPad" : "iPhone"; },
+    get platform() { platformReceiver(this); return userAgent.match(/X11; ([^);]+)/)?.[1] ?? (/iPad/.test(userAgent) ? "iPad" : "iPhone"); },
     get language() { platformReceiver(this); return navigatorLanguages[0]; },
     get languages() { platformReceiver(this); return navigatorLanguages; },
     get onLine() { platformReceiver(this); return true; },
@@ -9067,7 +11028,21 @@ definePlatformMembers(Navigator.prototype, {
         platformReceiver(this);
         if (!arguments.length)
             throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
-        return !!mh.request("POST", String(url), [], data === undefined ? null : typeof data === "string" ? data : data instanceof ArrayBuffer ? data : String(data), () => {}, { mode: "no-cors", credentials: "include", cache: "no-store" });
+        const address = new URL(`${url}`, document.baseURI);
+        if (address.protocol !== "http:" && address.protocol !== "https:")
+            throw new TypeError("Beacons are only supported over HTTP(S).");
+        if (data instanceof ReadableStream)
+            throw new TypeError("A beacon cannot have a stream body.");
+        const init = { method: "POST", body: data ?? null, keepalive: true, credentials: "include" };
+        const request = new Request(address, init);
+        const type = request.headers.get("content-type");
+        const { source } = bodyState(request);
+        const size = source === null ? 0 : typeof source === "string" ? utf8Encode(source).byteLength : source.byteLength;
+        if (keepaliveBytes + size > keepaliveQuota)
+            return false;
+        const plain = type === null || /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain) *(?:;|$)/i.test(type);
+        fetchResource(plain ? new Request(request, { mode: "no-cors" }) : request, undefined, "").catch(() => {});
+        return true;
     },
 });
 const navigator = platformInstance(Navigator);
@@ -9110,10 +11085,10 @@ definePlatformMembers(PermissionStatus.prototype, {
     set onchange(value) {
         const state = permissionStatusBrand(this);
         if (state.handler)
-            this.removeEventListener("change", state.handler);
+            removeListener.call(this, "change", state.handler);
         state.handler = typeof value === "function" ? value : null;
         if (state.handler)
-            this.addEventListener("change", state.handler);
+            addListener.call(this, "change", state.handler);
     },
 });
 const Permissions = interfaceObject("Permissions");
@@ -9130,8 +11105,8 @@ definePlatformMembers(Permissions.prototype, {
             const name = String(value);
             if (!permissionNames.includes(name))
                 throw new TypeError(`Failed to execute 'query' on 'Permissions': The provided value '${name}' is not a valid enum value of type PermissionName.`);
-            if (name === "geolocation")
-                throw domException("The Document does not have a Geolocation object", "InvalidStateError");
+            if (devicePermissions.has(name))
+                return queryDevicePermission(name);
             throw domException("Permissions::query does not support this API", "NotSupportedError");
         });
     },
@@ -9170,7 +11145,7 @@ class ClipboardItem {
         type = `${type}`;
         if (!entries.has(type))
             return Promise.reject(domException(`The type '${type}' was not found.`, "NotFoundError"));
-        return Promise.resolve(entries.get(type)).then(value => value instanceof Blob ? value : new Blob([`${value}`], { type }));
+        return Promise.resolve(entries.get(type)).then(value => blobState.has(value) ? value : new Blob([`${value}`], { type }));
     }
 }
 const writeClipboardText = text => {
@@ -9215,17 +11190,18 @@ const viewport = () => mh.viewport();
 const ScreenOrientation = interfaceObject("ScreenOrientation", EventTarget);
 const screenOrientation = platformInstance(ScreenOrientation);
 let screenOrientationHandler = null;
+const screenOrientationTypes = ["portrait-primary", "landscape-primary", "portrait-secondary", "landscape-secondary"];
 definePlatformMembers(ScreenOrientation.prototype, {
-    get type() { platformReceiver(this); return "portrait-primary"; },
-    get angle() { platformReceiver(this); return 0; },
+    get type() { platformReceiver(this); return screenOrientationTypes[viewport()[5]]; },
+    get angle() { platformReceiver(this); return viewport()[6]; },
     get onchange() { platformReceiver(this); return screenOrientationHandler; },
     set onchange(value) {
         platformReceiver(this);
         if (screenOrientationHandler)
-            this.removeEventListener("change", screenOrientationHandler);
+            removeListener.call(this, "change", screenOrientationHandler);
         screenOrientationHandler = typeof value === "function" ? value : null;
         if (screenOrientationHandler)
-            this.addEventListener("change", screenOrientationHandler);
+            addListener.call(this, "change", screenOrientationHandler);
     },
     lock(orientation) {
         try {
@@ -9237,6 +11213,50 @@ definePlatformMembers(ScreenOrientation.prototype, {
     },
     unlock() { platformReceiver(this); },
 });
+const VisualViewport = interfaceObject("VisualViewport", EventTarget);
+const visualViewport = platformInstance(VisualViewport);
+const visualViewportHandlers = new Map();
+const visualViewportMembers = {
+    get offsetLeft() { platformReceiver(this); return 0; },
+    get offsetTop() { platformReceiver(this); return 0; },
+    get pageLeft() { platformReceiver(this); return mh.scrollPosition()[0]; },
+    get pageTop() { platformReceiver(this); return mh.scrollPosition()[1]; },
+    get width() { platformReceiver(this); return mh.visualViewport()[1]; },
+    get height() { platformReceiver(this); return mh.visualViewport()[2]; },
+    get scale() { platformReceiver(this); return mh.visualViewport()[0]; },
+};
+for (const type of ["resize", "scroll", "scrollend"]) {
+    Object.defineProperty(visualViewportMembers, "on" + type, {
+        enumerable: true,
+        get() { platformReceiver(this); return visualViewportHandlers.get(type) ?? null; },
+        set(value) {
+            platformReceiver(this);
+            const previous = visualViewportHandlers.get(type);
+            if (previous)
+                removeListener.call(this, type, previous);
+            visualViewportHandlers.set(type, typeof value === "function" ? value : null);
+            if (typeof value === "function")
+                addListener.call(this, type, value);
+        },
+    });
+}
+definePlatformMembers(VisualViewport.prototype, visualViewportMembers);
+let observedVisualViewport = null;
+const observeVisualViewport = () => {
+    observedVisualViewport ??= mh.visualViewport();
+    return visualViewport;
+};
+const notifyVisualViewport = () => {
+    if (!observedVisualViewport)
+        return;
+    const current = mh.visualViewport();
+    if (current.every((value, index) => value === observedVisualViewport[index]))
+        return;
+    observedVisualViewport = current;
+    const event = new Event("resize");
+    trustEvent(event);
+    dispatch(visualViewport, event);
+};
 const Screen = interfaceObject("Screen");
 definePlatformMembers(Screen.prototype, {
     get width() { platformReceiver(this); return viewport()[3]; },
@@ -9248,6 +11268,9 @@ definePlatformMembers(Screen.prototype, {
     get orientation() { platformReceiver(this); return screenOrientation; },
 });
 const screen = platformInstance(Screen);
+class BarProp { constructor() { throw new TypeError("Illegal constructor"); } }
+Object.defineProperty(BarProp.prototype, Symbol.toStringTag, { configurable: true, value: "BarProp" });
+definePlatformMembers(BarProp.prototype, { get visible() { platformReceiver(this); return !mh.isPopup(); } });
 
 const storageAreas = new WeakMap();
 const storageToken = Symbol();
@@ -9258,9 +11281,14 @@ const storageArea = storage => {
 };
 const storageString = value => `${value}`;
 const storageChange = (session, command, key, value) => {
-    const oldValue = mh.storage(session, command, key, value);
-    if (session && oldValue !== undefined)
-        mh.storageNotify(true, key, oldValue, value);
+    let oldValue;
+    try {
+        oldValue = mh.storage(session, command, key, value);
+    } catch (error) {
+        throw error.name === "QuotaExceededError" ? new QuotaExceededError(error.message) : error;
+    }
+    if (oldValue !== undefined)
+        mh.storageNotify(session, key, oldValue, value);
 };
 class Storage {
     constructor(token) {
@@ -9322,6 +11350,14 @@ const storageProxy = session => {
             const value = Storage.prototype.getItem.call(proxy, key);
             return value === null ? undefined : { value, writable: true, enumerable: true, configurable: true };
         },
+        defineProperty(target, key, descriptor) {
+            if (!named(key))
+                return Reflect.defineProperty(target, key, descriptor);
+            if (!("value" in descriptor))
+                return false;
+            Storage.prototype.setItem.call(proxy, key, descriptor.value);
+            return true;
+        },
         preventExtensions() { return false; }
     });
     storageAreas.set(proxy, session);
@@ -9330,7 +11366,9 @@ const storageProxy = session => {
 const localStorage = storageProxy(false);
 const sessionStorage = storageProxy(true);
 class StorageEvent extends Event {
-    constructor(type, init = {}) {
+    constructor(type, init = undefined) {
+        if (!arguments.length)
+            throw new TypeError("The event type is required.");
         super(type, init);
         init ||= {};
         eventInit(this, {
@@ -9338,6 +11376,15 @@ class StorageEvent extends Event {
             newValue: init.newValue == null ? null : String(init.newValue), url: init.url === undefined ? "" : String(init.url),
             storageArea: init.storageArea ?? null,
         });
+    }
+    initStorageEvent(type, bubbles = false, cancelable = false, key = null, oldValue = null, newValue = null, url = "", storageArea = null) {
+        if (!arguments.length)
+            throw new TypeError("The event type is required.");
+        if (eventSlot(this).dispatching)
+            return;
+        initializeEvent(this, `${type}`, bubbles, cancelable);
+        const text = value => value === null || value === undefined ? null : `${value}`;
+        eventInit(this, { key: text(key), oldValue: text(oldValue), newValue: text(newValue), url: `${url}`, storageArea });
     }
 }
 eventFields(StorageEvent, ["key", "oldValue", "newValue", "url", "storageArea"]);
@@ -9349,294 +11396,6 @@ const scheduleStorageEvent = (session, key, oldValue, newValue, url) => {
     }, 0, false);
 };
 mh.storageRegister(scheduleStorageEvent);
-if (mh.origin() !== "null") {
-    let storageRevision = mh.storage(false, 7);
-    function pollStorageEvents() {
-        try {
-            const changes = mh.storage(false, 8, storageRevision);
-            if (changes !== undefined) {
-                storageRevision = changes[0];
-                for (let index = 1; index < changes.length; index += 4)
-                    scheduleStorageEvent(false, changes[index], changes[index + 1], changes[index + 2], changes[index + 3]);
-            }
-        } finally {
-            mh.setTimer(pollStorageEvents, 100, false);
-        }
-    }
-    mh.setTimer(pollStorageEvents, 100, false);
-}
-
-class Headers {
-    constructor(init) {
-        this._list = [];
-        if (!init)
-            return;
-        if (init instanceof Headers)
-            init = init._list;
-        const entries = Array.isArray(init) || typeof init[Symbol.iterator] === "function" ? init : Object.entries(init);
-        for (const pair of entries)
-            this.append(pair[0], pair[1]);
-    }
-    append(name, value) { this._list.push([String(name).toLowerCase(), String(value).trim()]); }
-    set(name, value) { this.delete(name); this.append(name, value); }
-    delete(name) { const key = String(name).toLowerCase(); this._list = this._list.filter((pair) => pair[0] !== key); }
-    get(name) {
-        const key = String(name).toLowerCase();
-        const values = this._list.filter((pair) => pair[0] === key).map((pair) => pair[1]);
-        return values.length ? values.join(", ") : null;
-    }
-    has(name) { const key = String(name).toLowerCase(); return this._list.some((pair) => pair[0] === key); }
-    forEach(callback, self) { for (const [name, value] of this.entries()) callback.call(self, value, name, this); }
-    entries() {
-        const names = Array.from(new Set(this._list.map((pair) => pair[0]))).sort();
-        return names.map((name) => [name, this.get(name)])[Symbol.iterator]();
-    }
-    keys() { return Array.from(this.entries(), (pair) => pair[0])[Symbol.iterator](); }
-    values() { return Array.from(this.entries(), (pair) => pair[1])[Symbol.iterator](); }
-    getSetCookie() { return []; }
-    [Symbol.iterator]() { return this.entries(); }
-}
-Object.defineProperty(Headers.prototype, Symbol.toStringTag, { value: "Headers", configurable: true });
-
-const parseHeaders = (text) => {
-    const headers = new Headers();
-    for (const line of text.split("\r\n")) {
-        const index = line.indexOf(":");
-        if (index > 0 && line.slice(0, index).toLowerCase() !== "set-cookie")
-            headers.append(line.slice(0, index), line.slice(index + 1));
-    }
-    return headers;
-};
-
-const utf8Encode = (text) => new Uint8Array(mh.encodeUtf8(String(text)));
-const utf8Decode = (bytes) => mh.decodeUtf8(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-class TextEncoder {
-    get encoding() { return "utf-8"; }
-    encode(text) { return utf8Encode(text === undefined ? "" : text); }
-    encodeInto(text, target) {
-        if (!(target instanceof Uint8Array))
-            throw new TypeError("The destination must be a Uint8Array.");
-        return mh.encodeUtf8Into(String(text), target.buffer, target.byteOffset, target.byteLength);
-    }
-}
-const utf8PendingLength = bytes => {
-    const end = bytes.length;
-    let index = end - 1;
-    while (index >= 0 && end - index < 4 && (bytes[index] & 0xc0) === 0x80)
-        --index;
-    const lead = bytes[index];
-    const width = lead >= 0xc2 && lead <= 0xdf ? 2 :
-        lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
-    const length = end - index;
-    if (length >= width)
-        return 0;
-    if (length > 1) {
-        const second = bytes[index + 1];
-        if ((lead === 0xe0 && second < 0xa0) || (lead === 0xed && second > 0x9f) ||
-            (lead === 0xf0 && second < 0x90) || (lead === 0xf4 && second > 0x8f))
-            return 0;
-    }
-    return length;
-};
-
-class TextDecoder {
-    #tail = null;
-    #bomSeen = false;
-    #fatal;
-    #ignoreBOM;
-    constructor(label, options) {
-        const name = String(label === undefined ? "utf-8" : label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "").toLowerCase();
-        if (name !== "utf-8" && name !== "utf8" && name !== "unicode-1-1-utf-8" &&
-            name !== "unicode11utf8" && name !== "unicode20utf8" && name !== "x-unicode20utf8")
-            throw new RangeError("The encoding '" + name + "' is not supported.");
-        this.#fatal = Boolean(options?.fatal);
-        this.#ignoreBOM = Boolean(options?.ignoreBOM);
-    }
-    get encoding() { return "utf-8"; }
-    get fatal() { return this.#fatal; }
-    get ignoreBOM() { return this.#ignoreBOM; }
-    decode(input, options) {
-        const stream = Boolean(options?.stream);
-        let bytes;
-        if (input === undefined || input instanceof ArrayBuffer)
-            bytes = new Uint8Array(input);
-        else if (ArrayBuffer.isView(input))
-            bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-        else
-            throw new TypeError("The input must be an ArrayBuffer or ArrayBufferView.");
-        const tail = this.#tail;
-        if (tail) {
-            const joined = new Uint8Array(tail.length + bytes.length);
-            joined.set(tail);
-            joined.set(bytes, tail.length);
-            bytes = joined;
-        }
-        this.#tail = null;
-        const pending = stream ? utf8PendingLength(bytes) : 0;
-        let result;
-        try {
-            result = mh.decodeUtf8(bytes.buffer, bytes.byteOffset, bytes.byteLength - pending, true, this.#fatal);
-        } catch (error) {
-            this.#bomSeen = false;
-            throw error;
-        }
-        if (pending)
-            this.#tail = bytes.slice(bytes.length - pending);
-        if (result.length && !this.#bomSeen) {
-            this.#bomSeen = true;
-            if (!this.#ignoreBOM && result.charCodeAt(0) === 0xfeff)
-                result = result.slice(1);
-        }
-        if (!stream)
-            this.#bomSeen = false;
-        return result;
-    }
-}
-
-class AbortSignal extends EventTarget {
-    constructor() {
-        super();
-        this.aborted = false;
-        this.reason = undefined;
-        this.onabort = null;
-    }
-    throwIfAborted() { if (this.aborted) throw this.reason; }
-    static abort(reason) {
-        const controller = new AbortController();
-        controller.abort(reason);
-        return controller.signal;
-    }
-    static timeout(milliseconds) {
-        const controller = new AbortController();
-        setTimeout(() => controller.abort(domException("signal timed out", "TimeoutError")), milliseconds);
-        return controller.signal;
-    }
-}
-class AbortController {
-    constructor() { this.signal = new AbortSignal(); }
-    abort(reason) {
-        const signal = this.signal;
-        if (signal.aborted)
-            return;
-        signal.aborted = true;
-        signal.reason = reason === undefined ? domException("signal is aborted without reason", "AbortError") : reason;
-        const event = new Event("abort");
-        if (typeof signal.onabort === "function")
-            signal.onabort(event);
-        dispatch(signal, event);
-    }
-}
-
-const blobState = new WeakMap();
-const blobData = (blob) => {
-    const data = blobState.get(blob);
-    if (!data)
-        throw new TypeError("The object is not a Blob.");
-    return data;
-};
-const blobType = (value) => {
-    const type = String(value === undefined ? "" : value);
-    return /[^\x20-\x7e]/.test(type) ? "" : type.toLowerCase();
-};
-const blobBuffer = (blob) => {
-    const data = blobData(blob);
-    const bytes = new Uint8Array(data.size);
-    let offset = 0;
-    for (const part of data.parts) {
-        bytes.set(part, offset);
-        offset += part.byteLength;
-    }
-    return bytes.buffer;
-};
-const blobFromParts = (parts, size, type) => {
-    const blob = Object.create(Blob.prototype);
-    blobState.set(blob, { parts, size, type });
-    return blob;
-};
-class Blob {
-    constructor(parts, options) {
-        options = options || {};
-        const endings = options.endings === undefined ? "transparent" : String(options.endings);
-        if (endings !== "transparent" && endings !== "native")
-            throw new TypeError("Invalid endings value.");
-        const data = { parts: [], size: 0, type: blobType(options.type) };
-        if (parts !== undefined) {
-            if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function")
-                throw new TypeError("Blob parts must be a sequence.");
-            for (const part of parts) {
-                if (blobState.has(part)) {
-                    const source = blobData(part);
-                    for (const bytes of source.parts)
-                        data.parts.push(bytes);
-                    data.size += source.size;
-                } else {
-                    let bytes;
-                    if (part instanceof ArrayBuffer)
-                        bytes = new Uint8Array(part).slice();
-                    else if (ArrayBuffer.isView(part))
-                        bytes = new Uint8Array(part.buffer, part.byteOffset, part.byteLength).slice();
-                    else {
-                        let text = String(part);
-                        if (endings === "native")
-                            text = text.replace(/\r\n|\r/g, "\n");
-                        bytes = utf8Encode(text);
-                    }
-                    if (bytes.byteLength)
-                        data.parts.push(bytes);
-                    data.size += bytes.byteLength;
-                }
-                if (!Number.isSafeInteger(data.size))
-                    throw new RangeError("Blob is too large.");
-            }
-        }
-        blobState.set(this, data);
-    }
-    get size() { return blobData(this).size; }
-    get type() { return blobData(this).type; }
-    slice(start, end, contentType) {
-        const data = blobData(this);
-        const position = (value, fallback) => {
-            if (value === undefined)
-                return fallback;
-            const number = Math.trunc(Number(value)) || 0;
-            return number < 0 ? Math.max(data.size + number, 0) : Math.min(number, data.size);
-        };
-        let offset = position(start, 0);
-        let remaining = Math.max(position(end, data.size) - offset, 0);
-        const size = remaining, parts = [];
-        for (const bytes of data.parts) {
-            if (!remaining)
-                break;
-            if (offset >= bytes.byteLength) {
-                offset -= bytes.byteLength;
-                continue;
-            }
-            const length = Math.min(remaining, bytes.byteLength - offset);
-            parts.push(bytes.subarray(offset, offset + length));
-            remaining -= length;
-            offset = 0;
-        }
-        return blobFromParts(parts, size, blobType(contentType));
-    }
-    arrayBuffer() { return Promise.resolve().then(() => blobBuffer(this)); }
-    bytes() { return this.arrayBuffer().then((buffer) => new Uint8Array(buffer)); }
-    text() { return this.arrayBuffer().then((buffer) => utf8Decode(new Uint8Array(buffer))); }
-}
-Object.defineProperty(Blob.prototype, Symbol.toStringTag, { configurable: true, value: "Blob" });
-const fileState = new WeakMap();
-class File extends Blob {
-    constructor(parts, name, options) {
-        if (arguments.length < 2)
-            throw new TypeError("File requires parts and a name.");
-        super(parts, options);
-        const modified = options && options.lastModified !== undefined ? Number(options.lastModified) : Date.now();
-        fileState.set(this, { name: String(name), modified: Number.isFinite(modified) ? Math.trunc(modified) : 0 });
-    }
-    get name() { return fileState.get(this).name; }
-    get lastModified() { return fileState.get(this).modified; }
-    get webkitRelativePath() { return ""; }
-}
-Object.defineProperty(File.prototype, Symbol.toStringTag, { configurable: true, value: "File" });
 
 const fileListKey = Symbol();
 const fileListState = new WeakMap();
@@ -9741,7 +11500,7 @@ class DataTransferItemList {
         const store = dataTransferBrand(this);
         if (!arguments.length)
             throw new TypeError("Failed to execute 'add' on 'DataTransferItemList': 1 argument required, but only 0 present.");
-        if (data instanceof File)
+        if (fileState.has(data))
             return createDataTransferItem(store, "file", data.type.toLowerCase(), data);
         if (arguments.length < 2)
             throw new TypeError("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");
@@ -9893,1470 +11652,94 @@ const offerSelectionCopy = () => {
         mh.dialog(clipboardDialog.offer, text, "");
 };
 
-const binaryBase64 = (bytes) => {
-    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const chunks = [];
-    let text = "";
-    for (let index = 0; index < bytes.length; index += 3) {
-        const value = bytes[index] * 65536 + (bytes[index + 1] || 0) * 256 + (bytes[index + 2] || 0);
-        text += alphabet[value >>> 18] + alphabet[value >>> 12 & 63] + (index + 1 < bytes.length ? alphabet[value >>> 6 & 63] : "=") + (index + 2 < bytes.length ? alphabet[value & 63] : "=");
-        if (text.length >= 65536) {
-            chunks.push(text);
-            text = "";
-        }
-    }
-    chunks.push(text);
-    return chunks.join("");
-};
-class FileReader extends EventTarget {
-    constructor() {
-        super();
-        this.readyState = 0;
-        this.result = null;
-        this.error = null;
-        this._generation = 0;
-    }
-    _read(blob, kind, label) {
-        blobData(blob);
-        if (this.readyState === 1)
-            throw domException("A read is already in progress.", "InvalidStateError");
-        this.readyState = 1;
-        this.result = this.error = null;
-        const generation = ++this._generation;
-        setTimeout(() => {
-            if (generation !== this._generation)
-                return;
-            dispatch(this, new ProgressEvent("loadstart"));
-            if (generation !== this._generation)
-                return;
-            try {
-                const bytes = new Uint8Array(blobBuffer(blob));
-                if (kind === "buffer")
-                    this.result = bytes.buffer;
-                else if (kind === "url")
-                    this.result = "data:" + (blob.type || "application/octet-stream") + ";base64," + binaryBase64(bytes);
-                else if (kind === "binary") {
-                    const chunks = [];
-                    for (let offset = 0; offset < bytes.length; offset += 8192)
-                        chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
-                    this.result = chunks.join("");
-                } else
-                    this.result = new TextDecoder(label).decode(bytes);
-                dispatch(this, new ProgressEvent("progress", { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
-                if (generation !== this._generation)
-                    return;
-                this.readyState = 2;
-                dispatch(this, new ProgressEvent("load", { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
-            } catch (error) {
-                this.result = null;
-                this.error = error;
-                this.readyState = 2;
-                dispatch(this, new ProgressEvent("error"));
-            }
-            if (generation === this._generation && this.readyState !== 1)
-                dispatch(this, new ProgressEvent("loadend"));
-        }, 0);
-    }
-    readAsArrayBuffer(blob) { this._read(blob, "buffer"); }
-    readAsText(blob, label) { this._read(blob, "text", label); }
-    readAsDataURL(blob) { this._read(blob, "url"); }
-    readAsBinaryString(blob) { this._read(blob, "binary"); }
-    abort() {
-        this.result = null;
-        if (this.readyState !== 1)
-            return;
-        ++this._generation;
-        this.readyState = 2;
-        dispatch(this, new ProgressEvent("abort"));
-        if (this.readyState !== 1)
-            dispatch(this, new ProgressEvent("loadend"));
-    }
-}
-for (const [name, value] of [["EMPTY", 0], ["LOADING", 1], ["DONE", 2]]) {
-    Object.defineProperty(FileReader, name, { value, enumerable: true });
-    Object.defineProperty(FileReader.prototype, name, { value, enumerable: true });
-}
-installHandlers(FileReader.prototype);
-
-const bodyToText = (body) => {
-    if (body === undefined || body === null)
-        return null;
-    if (body instanceof ArrayBuffer)
-        return body;
-    if (blobState.has(body))
-        return blobBuffer(body);
-    if (ArrayBuffer.isView(body))
-        return body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
-    if (body instanceof URLSearchParams)
-        return body.toString();
-    return String(body);
-};
-
-const formString = value => String(value).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 const constructingForms = new WeakSet();
-const formEntry = (value, filename) => {
-    if (!blobState.has(value)) {
-        if (filename !== undefined)
-            throw new TypeError("Filename requires a Blob");
-        return formString(value);
-    }
-    if (fileState.has(value) && filename === undefined)
-        return value;
-    return new File([value], formString(filename === undefined ? "blob" : filename), { type: value.type, lastModified: fileState.has(value) ? value.lastModified : Date.now() });
+const isHtmlForm = value => isNode(value) && mh.nodeType(value) === 1 && mh.isHtml(value) && mh.localName(value) === "form";
+const formSource = (form, submitter) => {
+    if (form !== undefined && !isHtmlForm(form))
+        throw new TypeError("Expected an HTML form");
+    validateSubmitter(form, submitter);
+    return form ? collectForm(form, submitter) : [];
 };
-class FormData {
-    constructor(form, submitter) {
-        if (form !== undefined && !(form instanceof htmlClasses.HTMLFormElement))
-            throw new TypeError("Expected an HTML form");
-        validateSubmitter(form, submitter);
-        this._list = [];
-        if (form) {
-            if (constructingForms.has(form)) throw domException("Form entries are already being constructed", "InvalidStateError");
-            constructingForms.add(form);
-            try {
-                const eventData = new FormData();
-                eventData._list = formPairs(form, submitter);
-                dispatch(form, new FormDataEvent("formdata", { bubbles: true, formData: eventData }));
-                this._list = eventData._list.map(pair => pair.slice());
-            } finally { constructingForms.delete(form); }
-        }
+const collectForm = (form, submitter, encoding) => {
+    if (constructingForms.has(form))
+        throw domException("Form entries are already being constructed", "InvalidStateError");
+    constructingForms.add(form);
+    try {
+        const formData = new FormData();
+        formState(formData).list = formPairs(form, submitter, encoding).map(([name, value]) => [formString(name), typeof value === "string" ? formString(value) : value]);
+        dispatch(form, trustEvent(new FormDataEvent("formdata", { bubbles: true, formData })));
+        return formState(formData).list.map(pair => pair.slice());
+    } finally {
+        constructingForms.delete(form);
     }
-    append(name, value, filename) { this._list.push([formString(name), formEntry(value, filename)]); }
-    set(name, value, filename) {
-        name = formString(name);
-        const entry = [name, formEntry(value, filename)];
-        const index = this._list.findIndex(pair => pair[0] === name);
-        if (index < 0) this._list.push(entry);
-        else {
-            this._list[index] = entry;
-            this._list = this._list.filter((pair, position) => position <= index || pair[0] !== name);
-        }
-    }
-    delete(name) { name = formString(name); this._list = this._list.filter(pair => pair[0] !== name); }
-    get(name) { name = formString(name); const pair = this._list.find(entry => entry[0] === name); return pair ? pair[1] : null; }
-    getAll(name) { name = formString(name); return this._list.filter(pair => pair[0] === name).map(pair => pair[1]); }
-    has(name) { name = formString(name); return this._list.some(pair => pair[0] === name); }
-    forEach(callback, self) { for (const [name, value] of this) callback.call(self, value, name, this); }
-    *entries() { for (let i = 0; i < this._list.length; ++i) yield this._list[i].slice(); }
-    *keys() { for (const [name] of this) yield name; }
-    *values() { for (const [, value] of this) yield value; }
-    [Symbol.iterator]() { return this.entries(); }
-}
-Object.defineProperty(FormData.prototype, Symbol.toStringTag, { configurable: true, value: "FormData" });
+};
 class FormDataEvent extends Event {
     constructor(type, init) {
         super(type, init);
-        if (!init || !(init.formData instanceof FormData)) throw new TypeError("Expected FormData");
+        if (!init || !formStates.has(init.formData)) throw new TypeError("Expected FormData");
         eventInit(this, { formData: init.formData });
     }
 }
 eventFields(FormDataEvent, ["formData"]);
 
-const multipartLimit = 0x7fffffff;
-const multipartNewlines = value => value.replace(/\r\n|\r|\n/g, "\r\n");
-const multipartEscape = value => value.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22");
-const encodeMultipart = pairs => {
-    const entropy = new Uint8Array(16);
-    mh.randomValues(entropy.buffer, 0, entropy.byteLength);
-    const boundary = "----MatterhornFormBoundary" + Array.from(entropy, value => value.toString(16).padStart(2, "0")).join("");
-    const parts = [];
-    let size = 0;
-    const add = bytes => {
-        size += bytes.byteLength;
-        if (size > multipartLimit) throw new RangeError("Multipart body is too large");
-        parts.push(bytes);
-    };
-    const text = value => add(utf8Encode(value));
-    for (const [name, value] of pairs) {
-        let header = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + multipartEscape(multipartNewlines(name)) + "\"";
-        if (blobState.has(value)) {
-            const data = blobData(value);
-            header += "; filename=\"" + multipartEscape(value.name) + "\"\r\nContent-Type: " + (data.type || "application/octet-stream");
-            text(header + "\r\n\r\n");
-            for (const bytes of data.parts) add(bytes);
-        } else {
-            text(header + "\r\n\r\n");
-            text(multipartNewlines(value));
-        }
-        text("\r\n");
-    }
-    text("--" + boundary + "--\r\n");
-    const body = new Uint8Array(size);
-    let offset = 0;
-    for (const part of parts) { body.set(part, offset); offset += part.byteLength; }
-    return { body: body.buffer, type: "multipart/form-data; boundary=" + boundary };
+const documentBody = source => {
+    if (xmlDocument(source))
+        return new XMLSerializer().serializeToString(source);
+    return Array.from(source.childNodes, node => mh.nodeType(node) === 1 ? node.outerHTML : new XMLSerializer().serializeToString(node)).join("");
 };
-const extractBody = body => {
-    if (body instanceof FormData) return encodeMultipart(body._list);
-    const payload = bodyToText(body);
-    return { body: payload, type: blobState.has(body) ? body.type : body instanceof URLSearchParams ? "application/x-www-form-urlencoded;charset=UTF-8" : typeof payload === "string" ? "text/plain;charset=UTF-8" : "" };
-};
-const multipartError = () => new TypeError("Invalid multipart form data");
-const multipartParameters = (value, disposition = false) => {
-    const semi = value.indexOf(";");
-    const essence = (semi < 0 ? value : value.slice(0, semi)).trim().toLowerCase();
-    const parameters = new Map();
-    let pos = semi < 0 ? value.length : semi;
-    while (pos < value.length) {
-        ++pos;
-        while (/[ \t]/.test(value.charAt(pos)) && pos < value.length) ++pos;
-        const start = pos;
-        while (pos < value.length && /[!#$%&'*+.^_`|~0-9A-Za-z-]/.test(value[pos])) ++pos;
-        const name = value.slice(start, pos).toLowerCase();
-        while (pos < value.length && /[ \t]/.test(value[pos])) ++pos;
-        if (!name || value[pos++] !== "=") throw multipartError();
-        while (pos < value.length && /[ \t]/.test(value[pos])) ++pos;
-        let parameter = "";
-        if (value[pos] === '"') {
-            ++pos;
-            let closed = false;
-            while (pos < value.length) {
-                const ch = value[pos++];
-                if (ch === '"') { closed = true; break; }
-                if (!disposition && ch === "\\" && pos < value.length) parameter += value[pos++];
-                else parameter += ch;
-            }
-            if (!closed) throw multipartError();
-            while (pos < value.length && /[ \t]/.test(value[pos])) ++pos;
-            if (pos < value.length && value[pos] !== ";") throw multipartError();
-        } else {
-            const start = pos;
-            while (pos < value.length && value[pos] !== ";") ++pos;
-            parameter = value.slice(start, pos).trim();
-        }
-        if (!parameters.has(name)) parameters.set(name, parameter);
-    }
-    return { essence, parameters };
-};
-const findMultipartBytes = (bytes, needle, start) => {
-    const last = bytes.length - needle.length;
-    while (start <= last) {
-        start = bytes.indexOf(needle[0], start);
-        if (start < 0 || start > last) return -1;
-        let i = 1;
-        while (i < needle.length && bytes[start + i] === needle[i]) ++i;
-        if (i === needle.length) return start;
-        ++start;
-    }
-    return -1;
-};
-const decodeMultipart = (bytes, boundary) => {
-    if (!boundary || boundary.length > 70 || !/^[0-9A-Za-z'()+_,.\/:=? -]+$/.test(boundary) || boundary.endsWith(" ")) throw multipartError();
-    const marker = utf8Encode("--" + boundary);
-    const separator = utf8Encode("\r\n--" + boundary);
-    const headerEnd = utf8Encode("\r\n\r\n");
-    const delimiter = pos => {
-        let end = pos + marker.length;
-        const final = bytes[end] === 45 && bytes[end + 1] === 45;
-        if (final) end += 2;
-        while (bytes[end] === 32 || bytes[end] === 9) ++end;
-        if (final && end === bytes.length) return { end, final };
-        if (bytes[end] !== 13 || bytes[end + 1] !== 10) return null;
-        return { end: end + 2, final };
-    };
-    const next = start => {
-        for (;;) {
-            const pos = findMultipartBytes(bytes, separator, start);
-            if (pos < 0) throw multipartError();
-            const line = delimiter(pos + 2);
-            if (line) return { pos, ...line };
-            start = pos + 2;
-        }
-    };
-    let line = findMultipartBytes(bytes, marker, 0) === 0 ? delimiter(0) : null;
-    if (!line) line = next(0);
-    const data = new FormData();
-    while (!line.final) {
-        const end = findMultipartBytes(bytes, headerEnd, line.end);
-        if (end < 0 || end - line.end > 65536) throw multipartError();
-        const headers = new Map();
-        for (const header of utf8Decode(bytes.subarray(line.end, end)).split("\r\n")) {
-            const colon = header.indexOf(":");
-            if (colon <= 0 || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(header.slice(0, colon)) || /[\r\n\0]/.test(header)) throw multipartError();
-            const key = header.slice(0, colon).toLowerCase();
-            if (headers.has(key)) throw multipartError();
-            headers.set(key, header.slice(colon + 1).trim());
-        }
-        const disposition = multipartParameters(headers.get("content-disposition") || "", true);
-        if (disposition.essence !== "form-data" || !disposition.parameters.has("name")) throw multipartError();
-        const start = end + 4;
-        line = next(start);
-        const payload = bytes.subarray(start, line.pos);
-        const name = disposition.parameters.get("name");
-        if (disposition.parameters.has("filename")) {
-            const file = new File([payload], disposition.parameters.get("filename"), { type: headers.has("content-type") ? headers.get("content-type") : "text/plain" });
-            data._list.push([name, file]);
-        } else {
-            data._list.push([name, decodeFormUtf8(payload)]);
-        }
-    }
-    return data;
-};
-const decodeFormUtf8 = bytes => (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191 ? "\uFEFF" : "") + utf8Decode(bytes);
-const decodeFormBody = (buffer, type) => {
-    const bytes = new Uint8Array(buffer);
-    const mime = multipartParameters(type || "");
-    if (mime.essence === "multipart/form-data") return decodeMultipart(bytes, mime.parameters.get("boundary"));
-    if (mime.essence !== "application/x-www-form-urlencoded") throw new TypeError("Body is not form data");
-    const data = new FormData();
-    const decode = (start, end) => {
-        const result = new Uint8Array(end - start);
-        let length = 0;
-        const hex = value => value >= 48 && value <= 57 ? value - 48 : (value | 32) >= 97 && (value | 32) <= 102 ? (value | 32) - 87 : -1;
-        for (let i = start; i < end; ++i) {
-            const value = bytes[i];
-            if (value === 37 && i + 2 < end && hex(bytes[i + 1]) >= 0 && hex(bytes[i + 2]) >= 0) {
-                result[length++] = hex(bytes[i + 1]) * 16 + hex(bytes[i + 2]);
-                i += 2;
-            } else result[length++] = value === 43 ? 32 : value;
-        }
-        return decodeFormUtf8(result.subarray(0, length));
-    };
-    for (let start = 0; start < bytes.length;) {
-        let end = bytes.indexOf(38, start);
-        if (end < 0) end = bytes.length;
-        if (end > start) {
-            let equal = bytes.indexOf(61, start);
-            if (equal < 0 || equal > end) equal = end;
-            data._list.push([decode(start, equal), decode(Math.min(equal + 1, end), end)]);
-        }
-        start = end + 1;
-    }
-    return data;
-};
-
-const statusTexts = { 200: "OK", 201: "Created", 204: "No Content", 301: "Moved Permanently", 302: "Found", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable" };
-
-const webStreams = (() => {
-    const exports = {}, module = { exports };
-)js"
-#include "../../third_party/web_streams/ponyfill.inc"
-R"js(
-    return exports;
-})();
-
-const streamStates = new WeakMap();
-const readerStates = new WeakMap();
-const responseBodies = new WeakMap();
-const deferredStream = () => {
-    let resolve, reject;
-    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-    return { promise, resolve, reject };
-};
-const streamState = stream => {
-    const state = streamStates.get(stream);
-    if (!state) throw new TypeError("Invalid ReadableStream");
-    return state;
-};
-const readerState = reader => {
-    const state = readerStates.get(reader);
-    if (!state) throw new TypeError("Invalid reader");
-    return state;
-};
-const transferByteBuffer = Function.call.bind(ArrayBuffer.prototype.transferToFixedLength);
-const byteViewInfo = view => {
-    if (!ArrayBuffer.isView(view)) throw new TypeError("Expected an ArrayBuffer view");
-    const buffer = view.buffer;
-    if (!(buffer instanceof ArrayBuffer)) throw new TypeError("Expected an ArrayBuffer");
-    const offset = view.byteOffset, length = view.byteLength;
-    if (!length || !buffer.byteLength) throw new TypeError("Empty or detached view");
-    const tag = Object.prototype.toString.call(view).slice(8, -1);
-    const ctor = tag === "DataView" ? DataView : global[tag];
-    const element = tag === "DataView" ? 1 : ctor.BYTES_PER_ELEMENT;
-    return { buffer, capacity: buffer.byteLength, offset, length, ctor, element };
-};
-const readView = (read, length) => new read.ctor(read.buffer, read.offset, length / read.element);
-const invalidateByteRequest = state => {
-    if (!state.request) return;
-    const request = byteRequests.get(state.request);
-    request.state = null;
-    request.view = null;
-    state.request = null;
-};
-const pendingByteRead = state => state.orphan || state.reads[0];
-const renewReadBuffer = (state, read) => {
-    if (state.request) {
-        read.buffer = transferByteBuffer(read.buffer);
-        invalidateByteRequest(state);
-    }
-};
-const completeByteRead = (state, read, done) => {
-    renewReadBuffer(state, read);
-    state.reads.shift();
-    read.resolve({ value: read.auto && done ? undefined : readView(read, read.filled), done });
-};
-const queueStream = (state, value) => {
-    state.queue.push(value);
-    state.bytes += state.group.byteMode ? value.byteLength : 1;
-};
-const flushOrphan = state => {
-    const read = state.orphan;
-    if (!read) return;
-    renewReadBuffer(state, read);
-    state.orphan = null;
-    if (read.filled) {
-        state.queue.unshift(new Uint8Array(read.buffer, read.offset, read.filled).slice());
-        state.bytes += read.filled;
-    }
-};
-const drainByteReads = state => {
-    if (state.orphan) return;
-    while (state.reads.length && state.queue.length) {
-        const read = state.reads[0];
-        if (!read.buffer) {
-            const value = state.queue.shift();
-            state.bytes -= value.byteLength;
-            state.reads.shift().resolve({ value, done: false });
-            continue;
-        }
-        renewReadBuffer(state, read);
-        const available = Math.min(state.bytes, read.length - read.filled);
-        const aligned = Math.floor((read.filled + available) / read.element) * read.element;
-        let remaining = aligned >= read.minimum ? aligned - read.filled : available;
-        while (remaining) {
-            const chunk = state.queue[0];
-            const count = Math.min(remaining, chunk.byteLength);
-            new Uint8Array(read.buffer, read.offset + read.filled, count).set(chunk.subarray(0, count));
-            read.filled += count;
-            remaining -= count;
-            state.bytes -= count;
-            if (count === chunk.byteLength) state.queue.shift();
-            else state.queue[0] = chunk.subarray(count);
-        }
-        if (read.filled >= read.minimum && read.filled % read.element === 0)
-            completeByteRead(state, read, false);
-        else break;
-    }
-};
-const settleStream = (state, error, failed, canceled = false) => {
-    if (state.status !== "readable") return;
-    if (!failed && !canceled && state.reads.some(read => read.buffer && read.filled % read.element)) {
-        error = new TypeError("Incomplete typed array element");
-        failed = true;
-    }
-    state.status = failed ? "errored" : "closed";
-    state.error = error;
-    state.queue = [];
-    state.bytes = 0;
-    if (!failed && !canceled && state.group.sourceBytes && state.reads.some(read => read.buffer)) {
-        if (state.reader) readerState(state.reader).closed.resolve();
-        return;
-    }
-    invalidateByteRequest(state);
-    state.orphan = null;
-    for (const read of state.reads.splice(0)) {
-        if (failed) read.reject(error);
-        else if (read.buffer && !read.auto && !canceled) read.resolve({ value: readView(read, read.filled), done: true });
-        else read.resolve({ value: undefined, done: true });
-    }
-    if (state.reader) {
-        const reader = readerState(state.reader);
-        if (failed) reader.closed.reject(error);
-        else reader.closed.resolve();
-    }
-};
-const closeStream = state => {
-    state.closing = true;
-    if (state.orphan) {
-        flushOrphan(state);
-        drainByteReads(state);
-    }
-    if (!state.queue.length) settleStream(state, undefined, false);
-};
-const pushStream = (state, value) => {
-    if (state.status !== "readable" || state.closing) return;
-    if (state.orphan) {
-        flushOrphan(state);
-        drainByteReads(state);
-    }
-    if (state.reads.length && !state.reads[0].buffer) state.reads.shift().resolve({ value, done: false });
-    else {
-        queueStream(state, value);
-        if (state.group.byteMode) drainByteReads(state);
-        if (state.bytes > state.group.peak) state.group.peak = state.bytes;
-    }
-};
-const refreshStream = state => {
-    if (state.closing && !state.queue.length) settleStream(state, undefined, false);
-    state.group.refresh();
-};
-class StreamGroup {
-    constructor(byteMode, highWater, pause, cancel) {
-        this.byteMode = byteMode;
-        this.highWater = highWater;
-        this.pause = pause;
-        this.cancel = cancel;
-        this.branches = new Set();
-        this.cancellations = [];
-        this.ended = false;
-        this.peak = 0;
-    }
-    refresh() {
-        const active = Array.from(this.branches).filter(s => s.status === "readable");
-        if (this.ended) {
-            if (!active.length && this.onDrained) this.onDrained();
-            return;
-        }
-        if (active.length) this.pause(active.every(s => s.bytes >= this.highWater && !s.reads.length), this.peak);
-    }
-    enqueue(value) {
-        if (this.ended) return;
-        const active = Array.from(this.branches).filter(s => s.status === "readable" && !s.closing);
-        if (this.network && active.reduce((total, state) => total + state.bytes + value.byteLength, 0) > 8 * 1024 * 1024) {
-            this.pause(true, this.peak);
-            this.finish(new TypeError("Response stream queue limit exceeded"), true);
-            this.cancel();
-            return;
-        }
-        for (let i = 0; i < active.length; i++)
-            pushStream(active[i], this.byteMode && i + 1 < active.length ? value.slice() : active[i].cloneChunk ? global.structuredClone(value) : value);
-        this.refresh();
-    }
-    finish(error, failed) {
-        if (this.ended && !failed) return;
-        this.ended = true;
-        for (const state of this.branches) {
-            if (failed) settleStream(state, error, true);
-            else closeStream(state);
-        }
-        for (const cancellation of this.cancellations.splice(0)) cancellation.resolve();
-        this.refresh();
-    }
-    cancelBranch(state, reason) {
-        state.disturbed = true;
-        if (state.status === "errored") return Promise.reject(state.error);
-        if (state.status === "closed") {
-            invalidateByteRequest(state);
-            for (const read of state.reads.splice(0)) read.resolve({ value: undefined, done: true });
-            return Promise.resolve();
-        }
-        settleStream(state, undefined, false, true);
-        this.branches.delete(state);
-        if (this.ended) { this.refresh(); return Promise.resolve(); }
-        if (!this.branches.size) {
-            this.finish(undefined, false);
-            try { return Promise.resolve(this.cancel(reason)); }
-            catch (error) { return Promise.reject(error); }
-        }
-        const cancellation = deferredStream();
-        this.cancellations.push(cancellation);
-        this.refresh();
-        return cancellation.promise;
-    }
-}
-const attachStream = (stream, group) => {
-    const state = { group, status: "readable", error: undefined, closing: false, reader: null, disturbed: false, queue: [], bytes: 0, reads: [] };
-    streamStates.set(stream, state);
-    group.branches.add(state);
-    return state;
-};
-const makeStream = group => {
-    const stream = Object.create(ReadableStream.prototype);
-    attachStream(stream, group);
-    return stream;
-};
-const forkStream = (stream, cloneChunks = false) => {
-    const state = streamState(stream);
-    if (state.reader || state.disturbed) throw new TypeError("Stream is unusable");
-    const group = state.group;
-    if (group.byteMode && !group.sourceBytes && Array.from(group.branches).reduce((sum, branch) => sum + branch.bytes, state.bytes) > 8 * 1024 * 1024)
-        throw new TypeError("Response clone queue limit exceeded");
-    if (group.branches.size >= 32) throw new TypeError("Too many stream branches");
-    const first = makeStream(group), second = makeStream(group);
-    for (const branch of [first, second]) {
-        const next = streamState(branch);
-        next.status = state.status;
-        next.error = state.error;
-        next.closing = state.closing;
-        next.cloneChunk = state.cloneChunk || (branch === second && cloneChunks && !group.byteMode);
-        next.queue = branch === first ? state.queue : state.queue.map(chunk => group.byteMode ? chunk.slice() : cloneChunks ? global.structuredClone(chunk) : chunk);
-        next.bytes = state.bytes;
-    }
-    group.branches.delete(state);
-    state.queue = [];
-    state.bytes = 0;
-    state.reader = new ReadableStreamDefaultReader(stream);
-    return [first, second];
-};
-const byteControllers = new WeakMap();
-const byteRequests = new WeakMap();
-const byteControllerKey = {};
-const controllerGroup = controller => {
-    const group = byteControllers.get(controller);
-    if (!group) throw new TypeError("Invalid byte controller");
-    return group;
-};
-const requestState = request => {
-    const entry = byteRequests.get(request);
-    if (!entry) throw new TypeError("Invalid BYOB request");
-    return entry;
-};
-const controllerBranch = group => Array.from(group.branches).find(state => pendingByteRead(state) && pendingByteRead(state).buffer) || group.branches.values().next().value;
-const respondBytes = (entry, count, replacement) => {
-    const state = entry.state;
-    if (!state) throw new TypeError("Invalidated BYOB request");
-    const read = pendingByteRead(state);
-    if (state.status === "errored" || (state.status === "closed" ? count !== 0 : count === 0))
-        throw new TypeError("Invalid response size for stream state");
-    if (count > read.length - read.filled) throw new RangeError("Response exceeds view");
-    const oldBuffer = read.buffer;
-    const next = transferByteBuffer(replacement || oldBuffer);
-    if (replacement && replacement !== oldBuffer && oldBuffer.byteLength) transferByteBuffer(oldBuffer);
-    read.buffer = next;
-    invalidateByteRequest(state);
-    if (state.status === "closed") {
-        while (state.reads.length) {
-            const pending = state.reads[0];
-            if (!pending.buffer) state.reads.shift().resolve({ value: undefined, done: true });
-            else completeByteRead(state, pending, true);
-        }
-        return;
-    }
-    const chunk = new Uint8Array(next, read.offset + read.filled, count);
-    for (const branch of state.group.branches) {
-        if (branch === state) continue;
-        pushStream(branch, chunk.slice());
-    }
-    read.filled += count;
-    if (state.orphan) {
-        flushOrphan(state);
-        drainByteReads(state);
-        state.group.refresh();
-        return;
-    }
-    if (read.filled >= read.minimum) {
-        const remainder = read.filled % read.element;
-        if (remainder) {
-            const tail = new Uint8Array(read.buffer, read.offset + read.filled - remainder, remainder).slice();
-            read.filled -= remainder;
-            state.queue.unshift(tail);
-            state.bytes += remainder;
-        }
-        completeByteRead(state, read, false);
-        drainByteReads(state);
-    }
-    state.group.refresh();
-};
-class ReadableStreamBYOBRequest {
-    constructor(key, state, view) {
-        if (key !== byteControllerKey) throw new TypeError("Illegal constructor");
-        byteRequests.set(this, { state, view });
-    }
-    get view() { return requestState(this).view; }
-    respond(bytesWritten) {
-        const entry = requestState(this);
-        const count = Number(bytesWritten);
-        if (!Number.isFinite(count) || count < 0 || count > Number.MAX_SAFE_INTEGER) throw new TypeError("Invalid bytesWritten");
-        if (!entry.state || !entry.view.buffer.byteLength) throw new TypeError("Invalid BYOB request");
-        respondBytes(entry, Math.trunc(count));
-    }
-    respondWithNewView(view) {
-        const entry = requestState(this), state = entry.state;
-        if (!state || !ArrayBuffer.isView(view) || !(view.buffer instanceof ArrayBuffer) || !view.buffer.byteLength)
-            throw new TypeError("Invalid BYOB view");
-        const read = pendingByteRead(state);
-        if (view.byteOffset !== read.offset + read.filled || view.buffer.byteLength !== read.capacity || view.byteLength > read.length - read.filled)
-            throw new RangeError("Invalid BYOB view bounds");
-        respondBytes(entry, view.byteLength, view.buffer);
-    }
-}
-class ReadableByteStreamController {
-    constructor(key, group) {
-        if (key !== byteControllerKey) throw new TypeError("Illegal constructor");
-        byteControllers.set(this, group);
-    }
-    get byobRequest() {
-        const state = controllerBranch(controllerGroup(this));
-        if (!state || !pendingByteRead(state) || !pendingByteRead(state).buffer) return null;
-        const read = pendingByteRead(state);
-        if (!state.request) state.request = new ReadableStreamBYOBRequest(byteControllerKey, state, new Uint8Array(read.buffer, read.offset + read.filled, read.length - read.filled));
-        return state.request;
-    }
-    get desiredSize() {
-        const group = controllerGroup(this), state = controllerBranch(group);
-        return !state || state.status === "closed" ? 0 : state.status === "errored" ? null : group.highWater - state.bytes;
-    }
-    enqueue(view) {
-        const group = controllerGroup(this);
-        if (group.ended) throw new TypeError("Stream is closed");
-        const info = byteViewInfo(view);
-        const state = controllerBranch(group);
-        if (state && state.request && pendingByteRead(state).buffer === info.buffer) {
-            const read = pendingByteRead(state);
-            const buffer = transferByteBuffer(info.buffer);
-            read.buffer = buffer;
-            invalidateByteRequest(state);
-            group.enqueue(new Uint8Array(buffer, info.offset, info.length).slice());
-        } else group.enqueue(new Uint8Array(transferByteBuffer(info.buffer), info.offset, info.length));
-    }
-    close() {
-        const group = controllerGroup(this);
-        if (group.ended) throw new TypeError("Stream is closed");
-        const invalid = Array.from(group.branches).some(state => !state.bytes && state.reads.some(read => read.buffer && read.filled % read.element));
-        if (invalid) {
-            const error = new TypeError("Incomplete typed array element");
-            group.finish(error, true);
-            throw error;
-        }
-        group.finish(undefined, false);
-    }
-    error(error) { controllerGroup(this).finish(error, true); }
-}
-const writableLocked = Object.getOwnPropertyDescriptor(webStreams.WritableStream.prototype, "locked").get;
-const pipeOptions = options => {
-    const preventAbort = !!options?.preventAbort;
-    const preventCancel = !!options?.preventCancel;
-    const preventClose = !!options?.preventClose;
-    const signal = options?.signal;
-    if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError("Invalid abort signal");
-    return { preventAbort, preventCancel, preventClose, signal };
-};
-const readerSource = (reader, release) => {
-    let reading = false, closed = false, stopped = false;
-    const end = (controller, error, failed) => {
-        if (stopped) return;
-        stopped = true;
-        if (failed) controller.error(error);
-        else controller.close();
-        if (release) reader.releaseLock();
-    };
-    return {
-        start(controller) {
-            reader.closed.then(() => {
-                closed = true;
-                if (!reading) end(controller);
-            }, error => end(controller, error, true));
-        },
-        async pull(controller) {
-            if (stopped) return;
-            reading = true;
-            try {
-                const { value, done } = await reader.read();
-                if (stopped) return;
-                if (!done) controller.enqueue(value);
-                if (done || closed) end(controller);
-            } catch (error) {
-                end(controller, error, true);
-            } finally {
-                reading = false;
-            }
-        },
-        async cancel(reason) {
-            stopped = true;
-            try { return await reader.cancel(reason); }
-            finally { if (release) reader.releaseLock(); }
-        }
-    };
-};
-const pipeReadable = (source, destination, options) => {
-    if (writableLocked.call(destination) || streamState(source).reader) throw new TypeError("A stream is locked");
-    const reader = new ReadableStreamDefaultReader(source);
-    try {
-        const bridge = new webStreams.ReadableStream(readerSource(reader, false), { highWaterMark: 0 });
-        return bridge.pipeTo(destination, options).finally(() => reader.releaseLock());
-    } catch (error) {
-        reader.releaseLock();
-        throw error;
-    }
-};
-const transformReadables = new WeakMap();
-class TransformStream extends webStreams.TransformStream {
-    constructor(transformer, writableStrategy, readableStrategy) {
-        super(transformer, writableStrategy, readableStrategy);
-        const reader = super.readable.getReader();
-        transformReadables.set(this, new ReadableStream(readerSource(reader, true), { highWaterMark: 0 }));
-    }
-    get readable() {
-        const stream = transformReadables.get(this);
-        if (!stream) throw new TypeError("Invalid transform stream");
-        return stream;
-    }
-}
-
-class ReadableStream {
-    constructor(source = {}, strategy = {}) {
-        const type = source.type;
-        if (type !== undefined && String(type) !== "bytes") throw new TypeError("Invalid stream source type");
-        const bytes = type !== undefined;
-        if (bytes && strategy.size !== undefined) throw new RangeError("Byte streams do not support size algorithms");
-        const highWater = strategy.highWaterMark === undefined ? bytes ? 0 : 1 : Number(strategy.highWaterMark);
-        if (!(highWater >= 0)) throw new RangeError("Invalid highWaterMark");
-        const auto = bytes && source.autoAllocateChunkSize !== undefined ? Number(source.autoAllocateChunkSize) : 0;
-        if (bytes && source.autoAllocateChunkSize !== undefined && (!Number.isSafeInteger(auto) || auto <= 0)) throw new TypeError("Invalid autoAllocateChunkSize");
-        let pulling = false, again = false, started = false;
-        let group, controller;
-        const pull = paused => {
-            if (paused || !started || group.ended || typeof source.pull !== "function") return;
-            if (pulling) { again = true; return; }
-            pulling = true;
-            Promise.resolve().then(() => source.pull(controller)).then(() => {
-                pulling = false;
-                if (again) { again = false; group.refresh(); }
-            }, error => group.finish(error, true));
-        };
-        group = new StreamGroup(bytes, highWater, pull, reason => typeof source.cancel === "function" ? source.cancel(reason) : undefined);
-        group.sourceBytes = bytes;
-        group.auto = auto;
-        const state = attachStream(this, group);
-        controller = bytes ? new ReadableByteStreamController(byteControllerKey, group) : {
-            get desiredSize() { return state.status === "errored" ? null : state.status === "closed" ? 0 : highWater - state.bytes; },
-            enqueue(value) { if (group.ended) throw new TypeError("Stream is closed"); group.enqueue(value); },
-            close() { if (group.ended) throw new TypeError("Stream is closed"); group.finish(undefined, false); },
-            error(error) { group.finish(error, true); }
-        };
-        const start = typeof source.start === "function" ? source.start(controller) : undefined;
-        Promise.resolve(start).then(() => { started = true; group.refresh(); }, error => group.finish(error, true));
-    }
-    get locked() { return !!streamState(this).reader; }
-    getReader(options) {
-        const mode = options == null ? undefined : options.mode;
-        if (mode !== undefined) {
-            if (`${mode}` !== "byob") throw new TypeError("Invalid reader mode");
-            return new ReadableStreamBYOBReader(this);
-        }
-        return new ReadableStreamDefaultReader(this);
-    }
-    cancel(reason) {
-        const state = streamState(this);
-        if (state.reader) return Promise.reject(new TypeError("Stream is locked"));
-        return state.group.cancelBranch(state, reason);
-    }
-    tee() { return forkStream(this); }
-    pipeTo(destination, options) {
-        try { return pipeReadable(this, destination, pipeOptions(options)); }
-        catch (error) { return Promise.reject(error); }
-    }
-    pipeThrough(transform, options) {
-        const readable = transform?.readable;
-        const writable = transform?.writable;
-        streamState(readable);
-        pipeReadable(this, writable, pipeOptions(options)).catch(() => {});
-        return readable;
-    }
-}
-const initStreamReader = (reader, stream, byob) => {
-    const state = streamState(stream);
-    if (state.reader || (byob && !state.group.byteMode)) throw new TypeError("Cannot acquire reader");
-    const closed = deferredStream();
-    closed.promise.catch(() => {});
-    readerStates.set(reader, { state, closed, byob });
-    state.reader = reader;
-    if (state.status === "closed") closed.resolve();
-    if (state.status === "errored") closed.reject(state.error);
-};
-const typedReaderState = (reader, byob) => {
-    const entry = readerState(reader);
-    if (entry.byob !== byob) throw new TypeError("Invalid reader type");
-    return entry;
-};
-const releaseStreamReader = reader => {
-    const state = reader.state;
-    if (!state) return;
-    const error = new TypeError("Reader was released");
-    if (state.status !== "readable") {
-        reader.closed = deferredStream();
-        reader.closed.promise.catch(() => {});
-    }
-    reader.closed.reject(error);
-    if (state.status === "readable" && state.reads.length && state.reads[0].buffer && !state.orphan) {
-        const read = state.reads[0];
-        if (state.request) state.orphan = read;
-        else if (read.filled) {
-            state.queue.unshift(new Uint8Array(read.buffer, read.offset, read.filled).slice());
-            state.bytes += read.filled;
-        }
-    }
-    if (!state.orphan) invalidateByteRequest(state);
-    for (const read of state.reads.splice(0)) read.reject(error);
-    state.reader = null;
-    reader.state = null;
-    refreshStream(state);
-};
-class ReadableStreamDefaultReader {
-    constructor(stream) { initStreamReader(this, stream, false); }
-    get closed() { return typedReaderState(this, false).closed.promise; }
-    read() {
-        let state;
-        try { state = typedReaderState(this, false).state; } catch (error) { return Promise.reject(error); }
-        if (!state) return Promise.reject(new TypeError("Reader was released"));
-        state.disturbed = true;
-        if (state.status === "errored") return Promise.reject(state.error);
-        if (state.queue.length) {
-            const value = state.queue.shift();
-            state.bytes -= state.group.byteMode ? value.byteLength : 1;
-            refreshStream(state);
-            return Promise.resolve({ value, done: false });
-        }
-        if (state.status === "closed") return Promise.resolve({ value: undefined, done: true });
-        const read = deferredStream();
-        if (state.group.auto) {
-            try { Object.assign(read, { buffer: new ArrayBuffer(state.group.auto), offset: 0, capacity: state.group.auto, length: state.group.auto, ctor: Uint8Array, element: 1, minimum: 1, filled: 0, auto: true }); }
-            catch (error) { return Promise.reject(error); }
-        }
-        state.reads.push(read);
-        state.group.refresh();
-        return read.promise;
-    }
-    cancel(reason) {
-        try {
-            const state = typedReaderState(this, false).state;
-            return state ? state.group.cancelBranch(state, reason) : Promise.reject(new TypeError("Reader was released"));
-        } catch (error) { return Promise.reject(error); }
-    }
-    releaseLock() { releaseStreamReader(typedReaderState(this, false)); }
-}
-class ReadableStreamBYOBReader {
-    constructor(stream) { initStreamReader(this, stream, true); }
-    get closed() { return typedReaderState(this, true).closed.promise; }
-    read(view, options = {}) {
-        try {
-            const state = typedReaderState(this, true).state;
-            const info = byteViewInfo(view);
-            const min = options == null || options.min === undefined ? 1 : Number(options.min);
-            if (!Number.isFinite(min) || min < 0 || min > Number.MAX_SAFE_INTEGER) throw new TypeError("Invalid minimum");
-            const minimum = Math.trunc(min) * info.element;
-            if (!minimum) throw new TypeError("Minimum must be positive");
-            if (minimum > info.length) throw new RangeError("Minimum exceeds view");
-            if (!state) throw new TypeError("Reader was released");
-            state.disturbed = true;
-            if (state.status === "errored") throw state.error;
-            const read = Object.assign(deferredStream(), info, { buffer: transferByteBuffer(info.buffer), minimum, filled: 0 });
-            if (state.status === "closed") return Promise.resolve({ value: readView(read, 0), done: true });
-            state.reads.push(read);
-            drainByteReads(state);
-            refreshStream(state);
-            return read.promise;
-        } catch (error) { return Promise.reject(error); }
-    }
-    cancel(reason) {
-        try {
-            const state = typedReaderState(this, true).state;
-            return state ? state.group.cancelBranch(state, reason) : Promise.reject(new TypeError("Reader was released"));
-        } catch (error) { return Promise.reject(error); }
-    }
-    releaseLock() { releaseStreamReader(typedReaderState(this, true)); }
-}
-const fixedBody = body => {
-    const group = new StreamGroup(true, 65536, () => {}, () => {});
-    const stream = makeStream(group);
-    const bytes = body instanceof ArrayBuffer ? new Uint8Array(body.slice(0)) : utf8Encode(body);
-    if (bytes.length) pushStream(streamState(stream), bytes);
-    group.finish(undefined, false);
-    return stream;
-};
-const consumeResponse = async (response, quota) => {
-    const stream = responseBodies.get(response);
-    if (!stream) return new ArrayBuffer(0);
-    const state = streamState(stream);
-    if (state.reader || state.disturbed) throw new TypeError("Response body is unusable");
-    const reader = stream.getReader();
-    const chunks = [];
-    let size = 0;
-    try {
-        for (;;) {
-            const part = await reader.read();
-            if (part.done) break;
-            if (!(part.value instanceof Uint8Array)) throw new TypeError("Response stream must contain Uint8Array chunks");
-            size += part.value.byteLength;
-            if (quota !== undefined && size > quota)
-                throw domException("CacheStorage quota exceeded", "QuotaExceededError");
-            if (size > 0x7fffffff) throw new RangeError("Response is too large");
-            chunks.push(part.value);
-        }
-        const result = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
-        return result.buffer;
-    } catch (error) {
-        reader.cancel(error).catch(() => {});
-        throw error;
-    } finally {
-        if (quota === undefined)
-            reader.releaseLock();
-    }
-};
-
-class Response {
-    constructor(body, init) {
-        init = init || {};
-        this.status = init.status === undefined ? 200 : init.status;
-        this.statusText = init.statusText === undefined ? "" : String(init.statusText);
-        this.headers = init.headers instanceof Headers ? init.headers : new Headers(init.headers);
-        this.url = init.url || "";
-        this.redirected = false;
-        this.type = "default";
-        const extraction = body instanceof ReadableStream ? { body, type: "" } : extractBody(body);
-        const extracted = extraction.body;
-        if (extracted !== null && [204, 205, 304].includes(this.status))
-            throw new TypeError("Response status does not allow a body");
-        if (extracted instanceof ReadableStream) {
-            if (extracted.locked || streamState(extracted).disturbed) throw new TypeError("Response stream is unusable");
-            responseBodies.set(this, extracted);
-        } else {
-            responseBodies.set(this, extracted === null ? null : fixedBody(extracted));
-        }
-        if (!this.headers.has("content-type")) {
-            if (extraction.type)
-                this.headers.set("content-type", extraction.type);
-        }
-    }
-    get ok() { return this.status >= 200 && this.status < 300; }
-    get body() { return responseBodies.get(this); }
-    get bodyUsed() { return this.body !== null && streamState(this.body).disturbed; }
-    text() { return consumeResponse(this).then(buffer => utf8Decode(new Uint8Array(buffer))); }
-    json() { return this.text().then(text => JSON.parse(text)); }
-    arrayBuffer() { return consumeResponse(this); }
-    blob() { return consumeResponse(this).then(buffer => new Blob([buffer], { type: this.headers.get("content-type") || "" })); }
-    formData() { return consumeResponse(this).then(buffer => decodeFormBody(buffer, this.headers.get("content-type"))); }
-    clone() {
-        const copy = new Response(null, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
-        copy.type = this.type;
-        copy.redirected = this.redirected;
-        if (this.body) {
-            const [first, second] = forkStream(this.body, true);
-            responseBodies.set(this, first);
-            responseBodies.set(copy, second);
-        }
-        return copy;
-    }
-    static json(data, init) {
-        const headers = new Headers(init && init.headers);
-        headers.set("content-type", "application/json");
-        return new Response(JSON.stringify(data), Object.assign({}, init, { headers }));
-    }
-    static error() { const response = new Response(null, { status: 0, statusText: "" }); response.type = "error"; return response; }
-    static redirect(url, status) { return new Response(null, { status: status || 302, headers: { location: String(url) } }); }
-}
-Object.defineProperty(Response.prototype, Symbol.toStringTag, { value: "Response", configurable: true });
-const requestBlobEntries = new WeakMap();
-class Request {
-    constructor(input, init) {
-        init = init || {};
-        if (input instanceof Request) {
-            this.url = input.url;
-            this.method = input.method;
-            this.headers = new Headers(input.headers);
-            this._body = input._body;
-            requestBlobEntries.set(this, requestBlobEntries.get(input));
-        } else {
-            this.url = new URL(String(input), document.baseURI).href;
-            if (this.url.startsWith("blob:"))
-                requestBlobEntries.set(this, mh.captureBlobUrl(this.url));
-            this.method = "GET";
-            this.headers = new Headers();
-            this._body = null;
-        }
-        if (init.method)
-            this.method = String(init.method).toUpperCase();
-        if (init.headers)
-            this.headers = new Headers(init.headers);
-        if (init.body !== undefined) {
-            const extraction = extractBody(init.body);
-            this._body = extraction.body;
-            this._bodyType = extraction.type;
-        } else if (input instanceof Request) {
-            this._bodyType = input._bodyType;
-        }
-        if (!this.headers.has("content-type") && this._bodyType)
-            this.headers.set("content-type", this._bodyType);
-        this.signal = init.signal || (input instanceof Request ? input.signal : null);
-        this.credentials = init.credentials === undefined ? input instanceof Request ? input.credentials : "same-origin" : String(init.credentials);
-        this.mode = init.mode === undefined ? input instanceof Request ? input.mode : "cors" : String(init.mode);
-        this.cache = init.cache === undefined ? input instanceof Request ? input.cache : "default" : String(init.cache);
-        this.redirect = init.redirect === undefined ? input instanceof Request ? input.redirect : "follow" : String(init.redirect);
-        this.referrer = "about:client";
-    }
-    clone() { return new Request(this); }
-}
-
-Object.defineProperty(Request.prototype, Symbol.toStringTag, { value: "Request", configurable: true });
-
-const fetchResource = (input, init, destination, lastEventId) => new Promise((resolve, reject) => {
-    let request;
-    try {
-        request = new Request(input, init);
-    } catch (error) {
-        reject(error);
-        return;
-    }
-    const signal = request.signal;
-    if (signal && signal.aborted) {
-        reject(signal.reason);
-        return;
-    }
-    const headers = [];
-    for (const [name, value] of request.headers)
-        headers.push(name, value);
-    let id = 0, settled = false, ended = false, group = null;
-    const cleanup = () => { if (signal) signal.removeEventListener("abort", abort); };
-    const stop = () => {
-        if (ended) return;
-        ended = true;
-        cleanup();
-        if (id) mh.abort(id);
-    };
-    const abort = () => {
-        if (ended && !group) return;
-        if (!settled) reject(signal.reason);
-        if (group) group.finish(signal.reason, true);
-        stop();
-    };
-    const callback = (event, status, headerText, url, buffer, type, redirected) => {
-        if (ended) return;
-        if (event === 0) {
-            const opaque = type === 2 || type === 3;
-            const response = new Response(null, { status: opaque ? 0 : status, statusText: opaque ? "" : statusTexts[status] || "", headers: parseHeaders(headerText), url });
-            response.type = type === 2 ? "opaque" : type === 3 ? "opaqueredirect" : type === 1 ? "cors" : "basic";
-            response.redirected = !opaque && redirected;
-            if (!opaque && request.method !== "HEAD" && ![101, 103, 204, 205, 304].includes(status)) {
-                group = new StreamGroup(true, 65536, (paused, peak) => { if (id && !ended) mh.requestPause(id, paused, peak); }, () => Promise.resolve().then(stop));
-                group.network = true;
-                group.onDrained = cleanup;
-                responseBodies.set(response, makeStream(group));
-            }
-            settled = true;
-            resolve(response);
-        } else if (event === 1) {
-            if (group) group.enqueue(new Uint8Array(buffer));
-        } else {
-            const error = status ? new TypeError("Failed to fetch response body") : undefined;
-            if (!settled) reject(error || new TypeError("Failed to fetch"));
-            if (group) group.finish(error, !!error);
-            ended = true;
-            if (!group) cleanup();
-        }
-    };
-    if (signal) signal.addEventListener("abort", abort);
-    try {
-        id = mh.request(request.method, request.url, headers, request._body, callback, { mode: request.mode, credentials: request.credentials, cache: request.cache, redirect: request.redirect, destination }, true, requestBlobEntries.get(request), false, false, lastEventId);
-        if (!id && !ended) { stop(); reject(new TypeError("Failed to start request")); }
-    } catch (error) { stop(); reject(error); }
-
-});
-
-const fetch = (input, init) => fetchResource(input, init, "");
-
-class XMLHttpRequestEventTarget extends EventTarget {}
-installHandlers(XMLHttpRequestEventTarget.prototype);
-class XMLHttpRequest extends XMLHttpRequestEventTarget {
-    constructor() {
-        super();
-        this.readyState = 0;
-        this.status = 0;
-        this.statusText = "";
-        this._responseType = "";
-        this.responseURL = "";
-        this._timeout = 0;
-        this._synchronous = false;
-        this.withCredentials = false;
-        this._mimeOverride = "";
-        this.upload = new XMLHttpRequestEventTarget();
-        this._headers = [];
-        this._responseHeaders = new Headers();
-        this._text = "";
-        this._buffer = null;
-        this._blob = null;
-        this._id = 0;
-        this._timer = 0;
-        this._generation = 0;
-        this._sending = false;
-    }
-    _fire(type, loaded) {
-        const event = new ProgressEvent(type, { lengthComputable: loaded !== undefined, loaded: loaded || 0, total: loaded || 0 });
-        dispatch(this, event);
-    }
-    _state(value) {
-        this.readyState = value;
-        dispatch(this, new Event("readystatechange"));
-    }
-    get timeout() { return this._timeout; }
-    set timeout(value) {
-        value = (+value) >>> 0;
-        if (this._synchronous)
-            throw domException("Timeout is unavailable for synchronous requests.", "InvalidAccessError");
-        this._timeout = value;
-    }
-    get responseType() { return this._responseType; }
-    set responseType(value) {
-        value = String(value);
-        if (!["", "arraybuffer", "blob", "document", "json", "text"].includes(value))
-            return;
-        if (this.readyState === 3 || this.readyState === 4)
-            throw domException("The response has started loading.", "InvalidStateError");
-        if (this._synchronous)
-            throw domException("A response type is unavailable for synchronous requests.", "InvalidAccessError");
-        this._responseType = value;
-    }
-    _resetResponse() {
-        this.status = 0;
-        this.statusText = "";
-        this.responseURL = "";
-        this._responseHeaders = new Headers();
-        this._text = "";
-        this._buffer = this._blob = null;
-        this._document = undefined;
-    }
-    open(methodName, url, async = true, username = null, password = null) {
-        const method = String(methodName);
-        if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method))
-            throw domException("Invalid HTTP method.", "SyntaxError");
-        const upper = method.toUpperCase();
-        if (upper === "CONNECT" || upper === "TRACE" || upper === "TRACK")
-            throw domException("Forbidden HTTP method.", "SecurityError");
-        let target;
-        try {
-            target = new URL(String(url), document.baseURI);
-        } catch (error) {
-            throw domException("Invalid request URL.", "SyntaxError");
-        }
-        if (username !== null) target.username = String(username);
-        if (password !== null) target.password = String(password);
-        if (this._id) mh.abort(this._id);
-        clearTimeout(this._timer);
-        this._id = this._timer = 0;
-        this._sending = false;
-        ++this._generation;
-        if (!async && (this.timeout !== 0 || this.responseType !== "")) {
-            this.readyState = 0;
-            this._resetResponse();
-            throw domException("Timeout and response type are unavailable for synchronous requests.", "InvalidAccessError");
-        }
-        this._synchronous = !async;
-        this._method = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(upper) ? upper : method;
-        this._url = target.href;
-        requestBlobEntries.set(this, this._url.startsWith("blob:") ? mh.captureBlobUrl(this._url) : undefined);
-        this._headers = [];
-        this._resetResponse();
-        if (this.readyState !== 1)
-            this._state(1);
-    }
-    setRequestHeader(name, value) {
-        if (this.readyState !== 1 || this._sending)
-            throw domException("The request is not open for setting headers.", "InvalidStateError");
-        name = String(name).toLowerCase();
-        value = String(value).replace(/^[\t\r\n ]+|[\t\r\n ]+$/g, "");
-        if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name) || /[\r\n\0]/.test(value))
-            throw domException("Invalid HTTP header.", "SyntaxError");
-        const index = this._headers.findIndex((entry, offset) => offset % 2 === 0 && entry === name);
-        if (index < 0)
-            this._headers.push(name, value);
-        else
-            this._headers[index + 1] += ", " + value;
-    }
-    overrideMimeType(value) {
-        value = String(value);
-        if (this.readyState === 3 || this.readyState === 4)
-            throw domException("The response has started loading.", "InvalidStateError");
-        this._mimeOverride = value || "application/octet-stream";
-    }
-    send(body) {
-        if (this.readyState !== 1 || this._sending)
-            throw domException("The object's state must be OPENED.", "InvalidStateError");
-        const extraction = this._method === "GET" || this._method === "HEAD" ? { body: null, type: "" } : extractBody(body);
-        const payload = extraction.body;
-        if (extraction.type && !this._headers.some((value, index) => index % 2 === 0 && value.toLowerCase() === "content-type"))
-            this._headers.push("Content-Type", extraction.type);
-        const generation = this._generation;
-        const options = { mode: "cors", credentials: this.withCredentials ? "include" : "same-origin" };
-        this._sending = true;
-        if (this._synchronous) {
-            let response;
-            try {
-                response = mh.request(this._method, this._url, this._headers, payload, undefined, options, false, requestBlobEntries.get(this), true, true);
-            } finally {
-                this._sending = false;
-            }
-            if (!response || !response[0]) {
-                this.readyState = 4;
-                throw domException("The request failed.", "NetworkError");
-            }
-            this._acceptResponse(response[0], response[1], response[2], response[3], response[4]);
-            this._finishResponse(generation);
-            return;
-        }
-        this._fire("loadstart", 0);
-        if (generation !== this._generation || this.readyState !== 1)
-            return;
-        if (this.timeout > 0) {
-            this._timer = setTimeout(() => {
-                if (this.readyState === 4 || !this._id)
-                    return;
-                mh.abort(this._id);
-                this._id = 0;
-                this._sending = false;
-                this._state(4);
-                this._fire("timeout");
-                this._fire("loadend");
-            }, this.timeout);
-        }
-        this._id = mh.request(this._method, this._url, this._headers, payload, (status, headerText, statusText, url, buffer) => {
-            if (!this._sending || generation !== this._generation)
-                return;
-            this._id = 0;
-            clearTimeout(this._timer);
-            if (!status) {
-                this._sending = false;
-                this._state(4);
-                this._fire("error");
-                this._fire("loadend");
-                return;
-            }
-            this._acceptResponse(status, headerText, statusText, url, buffer);
-            this._state(2);
-            if (generation !== this._generation || this.readyState !== 2)
-                return;
-            if (buffer.byteLength) {
-                this._state(3);
-                if (generation !== this._generation || this.readyState !== 3)
-                    return;
-                this._fire("progress", buffer.byteLength);
-                if (generation !== this._generation || this.readyState !== 3)
-                    return;
-            }
-            this._finishResponse(generation);
-        }, options, false, requestBlobEntries.get(this), true);
-        if (!this._id && this._sending && generation === this._generation) {
-            clearTimeout(this._timer);
-            setTimeout(() => {
-                if (this.readyState !== 1 || generation !== this._generation)
-                    return;
-                this._sending = false;
-                this._state(4);
-                this._fire("error");
-                this._fire("loadend");
-            }, 0);
-        }
-    }
-    _acceptResponse(status, headerText, statusText, url, buffer) {
-        this.status = status;
-        this.statusText = statusText;
-        this.responseURL = url.split("#", 1)[0];
-        this._responseHeaders = parseHeaders(headerText);
-        this._text = null;
-        this._buffer = buffer;
-    }
-    _finishResponse(generation) {
-        const loaded = this._buffer.byteLength;
-        this._sending = false;
-        this._state(4);
-        if (generation !== this._generation || this.readyState !== 4)
-            return;
-        this._fire("load", loaded);
-        if (generation === this._generation && this.readyState === 4)
-            this._fire("loadend", loaded);
-    }
-    abort() {
-        const generation = ++this._generation;
-        if (this._id) mh.abort(this._id);
-        clearTimeout(this._timer);
-        this._id = this._timer = 0;
-        if (this._sending) {
-            this._sending = false;
-            this._resetResponse();
-            this._state(4);
-            if (generation !== this._generation || this.readyState !== 4)
-                return;
-            this._fire("abort");
-            if (generation === this._generation && this.readyState === 4)
-                this._fire("loadend");
-        }
-        if (generation === this._generation && this.readyState === 4) {
-            this._resetResponse();
-            this.readyState = 0;
-        }
-    }
-    getResponseHeader(name) { return this._responseHeaders.get(name); }
-    getAllResponseHeaders() {
-        let result = "";
-        for (const [name, value] of this._responseHeaders)
-            result += name + ": " + value + "\r\n";
-        return result;
-    }
-    _responseText() {
-        if (this._text === null)
-            this._text = this._buffer ? mh.decodeResponseText(this._buffer, this.getResponseHeader("content-type") || "", this._mimeOverride) : "";
-        return this._text;
-    }
-    get responseText() {
-        if (this.responseType !== "" && this.responseType !== "text")
-            throw domException("The response type is not text.", "InvalidStateError");
-        return this.readyState < 3 ? "" : this._responseText();
-    }
-    get responseXML() {
-        if (this.responseType !== "" && this.responseType !== "document")
-            throw domException("The response type is neither empty nor document.", "InvalidStateError");
-        if (this.readyState !== 4 || !this._buffer)
+const responseDocuments = {
+    serialize(body) {
+        return isNode(body) && mh.nodeType(body) === 9
+            ? { body: documentBody(body), type: !xmlDocument(body) ? "text/html;charset=UTF-8" : "application/xml;charset=UTF-8" } : null;
+    },
+    parse(bytes, contentType, override, html, address) {
+        const parsed = mh.parseHtmlResponse(bytes, contentType, override, html);
+        if (!parsed)
             return null;
-        if (this._document === undefined) {
-            const parsed = mh.parseHtmlResponse(this._buffer, this.getResponseHeader("content-type") || "", this._mimeOverride, this.responseType === "document");
-            if (parsed) {
-                const [responseDocument, encoding, type] = parsed;
-                state(responseDocument).documentType = type;
-                const data = state(responseDocument);
-                data.documentURL = this.responseURL;
-                data.characterSet = encoding.toLowerCase() === "utf-8" ? "UTF-8" : encoding;
-                this._document = responseDocument;
-            } else {
-                this._document = null;
-            }
-        }
-        return this._document;
-    }
-    get response() {
-        if (this.readyState !== 4)
-            return this.responseType === "" || this.responseType === "text" ? this.responseText : null;
-        switch (this.responseType) {
-        case "json":
-            try {
-                return this._buffer ? JSON.parse(utf8Decode(new Uint8Array(this._buffer))) : null;
-            } catch (error) {
-                return null;
-            }
-        case "arraybuffer":
-            return this._buffer;
-        case "document":
-            return this.responseXML;
-        case "blob":
-            return this._blob || (this._blob = new Blob([this._buffer || new ArrayBuffer(0)], { type: this._responseHeaders.get("content-type") || "" }));
-        default:
-            return this._responseText();
-        }
-    }
-}
-for (const [name, value] of [["UNSENT", 0], ["OPENED", 1], ["HEADERS_RECEIVED", 2], ["LOADING", 3], ["DONE", 4]]) {
-    XMLHttpRequest[name] = value;
-    XMLHttpRequest.prototype[name] = value;
-}
-
-const timer = (repeat) => function (callback, delay, ...args) {
-    const fn = typeof callback === "function" ? () => callback.apply(global, args) : new Function(String(callback));
-    return mh.setTimer(fn, Math.max(0, Number(delay) || 0), repeat);
+        const [result, encoding, type] = parsed;
+        const data = state(result);
+        data.documentType = type;
+        data.documentURL = address;
+        data.characterSet = encoding.toLowerCase() === "utf-8" ? "UTF-8" : encoding;
+        return result;
+    },
 };
-const setTimeout = timer(false);
-const setInterval = timer(true);
-const clearTimeout = (id) => { if (id) mh.clearTimer(id); };
-let frameCallbacks = [];
+)js"
+#include "script/request_prelude.inc"
+R"js(let frameCallbacks = [];
 let frameTimer = 0;
 let nextFrameId = 1;
+let runningFrame = false;
+const requestPresentation = () => {
+    if (!runningFrame)
+        ensureFrame();
+};
 const ensureFrame = () => {
     if (frameTimer)
         return;
-    frameTimer = setTimeout(() => {
+    frameTimer = mh.setTimer(() => {
         frameTimer = 0;
-        mh.renderingTick();
+        const now = mh.renderingTick();
+        if (fullscreenEvents.length)
+            dispatchFullscreenEvents();
         const callbacks = frameCallbacks;
         frameCallbacks = [];
-        const now = performance.now();
+        runningFrame = true;
         for (const entry of callbacks) {
             try {
                 entry.callback(now);
             } catch (error) {
                 reportError(error);
             }
+            mh.runMicrotasks();
         }
         if (resizeObservers.size)
             deliverResizeObservers();
-    }, mh.documentVisible() ? 16 : 1000);
+        if (geometryQueued)
+            deliverIntersectionObservers();
+        runningFrame = false;
+        graphicsLibrary?.present();
+    }, mh.documentVisible() ? 0 : 1000, false, false, true);
 };
 const rescheduleFrame = () => {
     if (!frameTimer)
@@ -11975,11 +12358,11 @@ class CSSTransition extends Animation {
 for (const type of ["finish", "cancel", "remove"]) {
     getter(Animation.prototype, "on" + type, function () { return animationState(this).handlers.get(type) ?? null; }, function (callback) {
         const state = animationState(this);
-        if (state.handlers.has(type)) this.removeEventListener(type, state.handlers.get(type));
+        if (state.handlers.has(type)) removeListener.call(this, type, state.handlers.get(type));
         state.handlers.delete(type);
         if (typeof callback === "function") {
             state.handlers.set(type, callback);
-            this.addEventListener(type, callback);
+            addListener.call(this, type, callback);
         }
     });
 }
@@ -12029,6 +12412,12 @@ const notifyMediaQueryLists = () => {
         }
     }
 };
+const mediaQueryReceiver = (list, given) => {
+    if (!mediaQueryState.has(list))
+        throw illegalInvocation();
+    if (!given.length)
+        throw new TypeError("A listener is required.");
+};
 class MediaQueryList extends EventTarget {
     constructor(media) {
         super();
@@ -12043,27 +12432,46 @@ class MediaQueryList extends EventTarget {
     get onchange() { return mediaQueryState.get(this).callback; }
     set onchange(value) {
         const state = mediaQueryState.get(this);
-        if (state.callback) this.removeEventListener("change", state.callback);
+        if (state.callback) removeListener.call(this, "change", state.callback);
         state.callback = typeof value === "function" ? value : null;
-        if (state.callback) this.addEventListener("change", state.callback);
+        if (state.callback) addListener.call(this, "change", state.callback);
     }
-    addListener(callback) { this.addEventListener("change", callback); }
-    removeListener(callback) { this.removeEventListener("change", callback); }
+    addListener(callback) {
+        mediaQueryReceiver(this, arguments);
+        addListener.call(this, "change", callback);
+    }
+    removeListener(callback) {
+        mediaQueryReceiver(this, arguments);
+        removeListener.call(this, "change", callback);
+    }
 }
 
 const geometryObservers = new Set();
 let geometryQueued = false;
-const scheduleGeometry = () => {
+const foreignResizeWakes = new Set();
+const wakeResizeObservers = () => {
     if (resizeObservers.size && !deliveringResize)
         ensureFrame();
+};
+const resizeWake = new WeakRef(wakeResizeObservers);
+const scheduleGeometry = () => {
+    wakeResizeObservers();
+    for (const reference of foreignResizeWakes) {
+        const wake = reference.deref();
+        if (wake)
+            wake();
+        else
+            foreignResizeWakes.delete(reference);
+    }
     if (geometryQueued || !geometryObservers.size)
         return;
     geometryQueued = true;
-    setTimeout(() => {
-        geometryQueued = false;
-        for (const observer of Array.from(geometryObservers))
-            observer._check(false);
-    }, 0);
+    ensureFrame();
+};
+const deliverIntersectionObservers = () => {
+    geometryQueued = false;
+    for (const observer of Array.from(geometryObservers))
+        observer._check(false);
 };
 const parseMargin = (text) => {
     const parts = String(text || "0px").trim().split(/\s+/).map((part) => ({ value: parseFloat(part) || 0, percent: /%$/.test(part) }));
@@ -12071,9 +12479,47 @@ const parseMargin = (text) => {
         parts.push(parts[parts.length === 3 ? 1 : parts.length === 2 ? 0 : 0]);
     return parts;
 };
+const intersectionEntries = new WeakMap();
+const intersectionValue = (entry, name) => {
+    const values = intersectionEntries.get(entry);
+    if (!values)
+        throw illegalInvocation();
+    return values[name];
+};
 class IntersectionObserverEntry {
-    constructor(init) { Object.assign(this, init); }
+    constructor(init) {
+        if (!arguments.length)
+            throw new TypeError("Failed to construct 'IntersectionObserverEntry': 1 argument required, but only 0 present.");
+        for (const name of ["time", "boundingClientRect", "intersectionRect", "isIntersecting", "isVisible", "intersectionRatio", "target"]) {
+            if (init?.[name] === undefined)
+                throw new TypeError(`Failed to construct 'IntersectionObserverEntry': Failed to read the '${name}' property from 'IntersectionObserverEntryInit': Required member is undefined.`);
+        }
+        const rectangle = value => value instanceof DOMRectReadOnly ? value : DOMRectReadOnly.fromRect(value);
+        intersectionEntries.set(this, {
+            time: Number(init.time),
+            rootBounds: init.rootBounds ? rectangle(init.rootBounds) : null,
+            boundingClientRect: rectangle(init.boundingClientRect),
+            intersectionRect: rectangle(init.intersectionRect),
+            isIntersecting: Boolean(init.isIntersecting),
+            isVisible: Boolean(init.isVisible),
+            intersectionRatio: Number(init.intersectionRatio),
+            target: init.target
+        });
+    }
+    get time() { return intersectionValue(this, "time"); }
+    get rootBounds() { return intersectionValue(this, "rootBounds"); }
+    get boundingClientRect() { return intersectionValue(this, "boundingClientRect"); }
+    get intersectionRect() { return intersectionValue(this, "intersectionRect"); }
+    get isIntersecting() { return intersectionValue(this, "isIntersecting"); }
+    get isVisible() { return intersectionValue(this, "isVisible"); }
+    get intersectionRatio() { return intersectionValue(this, "intersectionRatio"); }
+    get target() { return intersectionValue(this, "target"); }
 }
+const intersectionEntry = values => {
+    const entry = Object.create(IntersectionObserverEntry.prototype);
+    intersectionEntries.set(entry, values);
+    return entry;
+};
 class IntersectionObserver {
     constructor(callback, options) {
         if (typeof callback !== "function")
@@ -12122,11 +12568,12 @@ class IntersectionObserver {
         for (const [target, previous] of this._targets) {
             const rect = mh.rect(target);
             const connected = target.isConnected;
+            const rendered = rect[2] > 0 || rect[3] > 0 || rect[0] !== 0 || rect[1] !== 0 || mh.clientRects(target).length > 0;
             const left = Math.max(rect[0], bounds.left);
             const top = Math.max(rect[1], bounds.top);
             const right = Math.min(rect[0] + rect[2], bounds.right);
             const bottom = Math.min(rect[1] + rect[3], bounds.bottom);
-            const intersecting = connected && right >= left && bottom >= top && (rect[2] > 0 || rect[3] > 0 || (right > left || bottom > top) || (rect[0] >= bounds.left && rect[0] <= bounds.right && rect[1] >= bounds.top && rect[1] <= bounds.bottom));
+            const intersecting = rendered && connected && right >= left && bottom >= top && (rect[2] > 0 || rect[3] > 0 || (right > left || bottom > top) || (rect[0] >= bounds.left && rect[0] <= bounds.right && rect[1] >= bounds.top && rect[1] <= bounds.bottom));
             const area = rect[2] * rect[3];
             const visible = intersecting ? Math.max(0, right - left) * Math.max(0, bottom - top) : 0;
             const ratio = intersecting ? (area > 0 ? Math.min(1, visible / area) : 1) : 0;
@@ -12140,7 +12587,7 @@ class IntersectionObserver {
                 continue;
             this._targets.set(target, state);
             const toClient = (x, y, width, height) => new DOMRect(x - position[0], y - position[1], width, height);
-            this._records.push(new IntersectionObserverEntry({
+            this._records.push(intersectionEntry({
                 target,
                 time: now,
                 isIntersecting: intersecting,
@@ -12209,7 +12656,7 @@ class ResizeObserverEntry {
         const size = (offset) => Object.freeze([new ResizeObserverSize(resizeSizeKey, resizePair(geometry, offset))]);
         Object.defineProperties(this, {
             target: { value: target, enumerable: true },
-            contentRect: { value: Object.freeze(new DOMRect(geometry[0], geometry[1], geometry[2], geometry[3])), enumerable: true },
+            contentRect: { value: Object.freeze(new DOMRectReadOnly(geometry[0], geometry[1], geometry[2], geometry[3])), enumerable: true },
             contentBoxSize: { value: size(2), enumerable: true },
             borderBoxSize: { value: size(4), enumerable: true },
             devicePixelContentBoxSize: { value: size(6), enumerable: true }
@@ -12217,6 +12664,12 @@ class ResizeObserverEntry {
     }
 }
 const resizeStates = new WeakMap();
+const forgetResizeTarget = (observer, target) => {
+    const { targets } = resizeStates.get(observer);
+    targets.delete(target);
+    if (!targets.size)
+        resizeObservers.delete(observer);
+};
 const deliverResizeObservers = () => {
     if (deliveringResize)
         return;
@@ -12233,7 +12686,12 @@ const deliverResizeObservers = () => {
                 for (const [target, observation] of state.targets) {
                     let geometry = geometries.get(target);
                     if (!geometry) {
-                        geometry = mh.resizeGeometry(target);
+                        const realm = mh.foreignRealm(target);
+                        if (realm === undefined) {
+                            forgetResizeTarget(observer, target);
+                            continue;
+                        }
+                        geometry = (realm ?? mh).resizeGeometry(target);
                         geometries.set(target, geometry);
                     }
                     const pair = resizePair(geometry, observation.offset);
@@ -12253,7 +12711,7 @@ const deliverResizeObservers = () => {
                     const event = new ErrorEvent("error", { message: "ResizeObserver loop completed with undelivered notifications.", cancelable: true });
                     trustEvent(event);
                     if (dispatch(global, event))
-                        reportError(event.message);
+                        mh.log(2, [event.message]);
                     ensureFrame();
                 }
                 break;
@@ -12291,8 +12749,9 @@ class ResizeObserver {
         resizeStates.set(this, { callback, targets: new Map() });
     }
     observe(target, options) {
-        if (!(target instanceof Element))
+        if (!isElementNode(target))
             throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+        mh.foreignRealm(target)?.watchResize(resizeWake);
         if (options != null && typeof options !== "object" && typeof options !== "function")
             throw new TypeError("Invalid ResizeObserverOptions");
         const value = options == null ? undefined : options.box;
@@ -12308,12 +12767,9 @@ class ResizeObserver {
             ensureFrame();
     }
     unobserve(target) {
-        if (!(target instanceof Element))
+        if (!isElementNode(target))
             throw new TypeError("Failed to execute 'unobserve' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
-        const state = resizeStates.get(this);
-        state.targets.delete(target);
-        if (!state.targets.size)
-            resizeObservers.delete(this);
+        forgetResizeTarget(this, target);
     }
     disconnect() {
         resizeStates.get(this).targets.clear();
@@ -12361,7 +12817,7 @@ class FontFace {
         if (arguments.length < 2)
             throw new TypeError(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
         family = String(family);
-        const binary = source instanceof ArrayBuffer || ArrayBuffer.isView(source);
+        const binary = mh.isBuffer(source) || ArrayBuffer.isView(source);
         if (!binary)
             source = String(source);
         if (descriptors !== undefined && descriptors !== null && typeof descriptors !== "object" && typeof descriptors !== "function")
@@ -12589,8 +13045,27 @@ const CSS = {
         const condition = String(property);
         return mh.supports(condition) || mh.supports("(" + condition + ")");
     },
+    registerProperty(definition) {
+        if (definition === null || typeof definition !== "object" && typeof definition !== "function")
+            throw new TypeError("Failed to execute 'registerProperty' on 'CSS': parameter 1 is not of type 'PropertyDefinition'.");
+        const { inherits = true, initialValue, name, syntax = "*" } = definition;
+        if (name === undefined)
+            throw new TypeError("Failed to execute 'registerProperty' on 'CSS': Required member 'name' is undefined.");
+        const result = mh.registerProperty(`${name}`, `${syntax}`, Boolean(inherits), initialValue === undefined ? null : `${initialValue}`);
+        if (result === 1)
+            throw new DOMException("The definition of the custom property is not valid.", "SyntaxError");
+        if (result === 2)
+            throw new DOMException("The custom property has already been registered.", "InvalidModificationError");
+    },
 };
 
+let sortedStyleNames;
+const computedNames = () => sortedStyleNames ??= mh.styleNames().sort((first, second) => first.startsWith("-") - second.startsWith("-") || (first < second ? -1 : 1));
+const arrayIndex = /^(?:0|[1-9]\d*)$/;
+const namesOfComputed = ({ _element: element, _pseudo: pseudo }) => {
+    const known = !pseudo || /^::[-a-z]+$/.test(pseudo) && mh.supports("selector(" + pseudo + ")");
+    return known && element.isConnected ? computedNames() : [];
+};
 class ComputedStyleDeclaration {
     constructor(element, pseudo) {
         define(this, "_element", { value: element, enumerable: false });
@@ -12601,48 +13076,46 @@ class ComputedStyleDeclaration {
         return mh.computedStyle(this._element, name.startsWith("--") ? name : name.toLowerCase(), this._pseudo);
     }
     getPropertyPriority() { return ""; }
+    get parentRule() { return null; }
     setProperty() { throw domException("Failed to execute 'setProperty': These styles are computed, and therefore read-only.", "NoModificationAllowedError"); }
     removeProperty() { throw domException("Failed to execute 'removeProperty': These styles are computed, and therefore read-only.", "NoModificationAllowedError"); }
     get cssText() { return ""; }
-    get length() { return 0; }
-    item() { return ""; }
+    get length() { return namesOfComputed(this).length; }
+    item(index) { return namesOfComputed(this)[index >>> 0] ?? ""; }
 }
+Object.defineProperty(ComputedStyleDeclaration.prototype, Symbol.iterator, { value: Array.prototype[Symbol.iterator], writable: true, configurable: true });
 const computedProxy = (declaration) => new Proxy(declaration, {
     get(target, property) {
         if (typeof property !== "string" || property in target)
             return Reflect.get(target, property);
-        return target.getPropertyValue(camelToKebab(property));
+        if (arrayIndex.test(property))
+            return namesOfComputed(target)[property];
+        const name = camelToKebab(property);
+        return target.getPropertyValue(name) || (styleProperty(name) && !name.startsWith("--") ? "" : undefined);
     },
-    set() { return true; },
+    set(target, property) {
+        if (property === "cssText" || typeof property === "string" && !property.startsWith("--") && styleProperty(camelToKebab(property)))
+            throw domException("Failed to set the '" + property + "' property on 'CSSStyleDeclaration': These styles are computed, and therefore read-only.", "NoModificationAllowedError");
+        return true;
+    },
+    has(target, property) {
+        return property in target || (typeof property === "string"
+            && (arrayIndex.test(property) ? property < namesOfComputed(target).length : !property.startsWith("--") && !!styleProperty(camelToKebab(property))));
+    },
 });
 const getComputedStyle = (element, pseudo = "") => {
-    if (!(element instanceof Element))
+    if (!(element instanceof Element)) {
+        const realm = mh.foreignRealm(element);
+        if (realm && mh.nodeType(element) === 1)
+            return realm.computedStyle(element, pseudo);
         throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
-        pseudo = pseudo === null ? "" : `${pseudo}`;
+    }
+    pseudo = pseudo === null ? "" : `${pseudo}`;
+    if (!pseudo.startsWith(":")) pseudo = "";
     if (/^::?(?:part|slotted)\(/i.test(pseudo)) throw new TypeError("This pseudo-element cannot be queried.");
     if (/^:(before|after|first-line|first-letter)$/i.test(pseudo)) pseudo = ":" + pseudo;
     return computedProxy(new ComputedStyleDeclaration(element, pseudo.toLowerCase()));
 };
-
-const crypto = {
-    getRandomValues(array) {
-        if (!(array instanceof Int8Array || array instanceof Uint8Array || array instanceof Uint8ClampedArray || array instanceof Int16Array || array instanceof Uint16Array || array instanceof Int32Array || array instanceof Uint32Array || array instanceof BigInt64Array || array instanceof BigUint64Array))
-            throw domException("Expected an integer TypedArray.", "TypeMismatchError");
-        if (array.byteLength > 65536)
-            throw domException("The requested length exceeds 65536 bytes.", "QuotaExceededError");
-        mh.randomValues(array.buffer, array.byteOffset, array.byteLength);
-        return array;
-    },
-};
-if (/^https:/.test(mh.href())) {
-    method(crypto, "randomUUID", () => {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
-        bytes[6] = (bytes[6] & 15) | 64;
-        bytes[8] = (bytes[8] & 63) | 128;
-        const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
-        return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
-    });
-}
 
 const consoleMethod = (level) => (...parts) => mh.log(level, parts);
 const counters = new Map();
@@ -12697,7 +13170,7 @@ const scrollTarget = (x, y, relative) => {
         left = position[0] + (x === undefined ? 0 : scrollCoordinate(x));
         top = position[1] + (y === undefined ? 0 : scrollCoordinate(y));
     }
-    mh.scrollTo(left, top, behavior);
+    mh.scrollTo(left, top, behavior, relative);
 };
 const trustedEvent = (type, bubbles, cancelable) => {
     if (type === "beforeunload") return new BeforeUnloadEvent(beforeUnloadKey);
@@ -12708,16 +13181,11 @@ const trustedEvent = (type, bubbles, cancelable) => {
     case "mouseup":
         return new MouseEvent(type, { bubbles, cancelable, composed: true, view: global, detail: 1 });
     case "popstate":
-        return new PopStateEvent(type, { bubbles, cancelable, state: historyState });
+        return new PopStateEvent(type, { bubbles, cancelable, state: readHistoryState() });
     case "focus":
     case "blur":
         windowFocus = type === "focus";
         return new FocusEvent(type, { bubbles, cancelable, view: global });
-    case "hashchange": {
-        const oldURL = historyURL ?? location.href;
-        historyURL = location.href;
-        return new HashChangeEvent(type, { bubbles, cancelable, oldURL, newURL: historyURL });
-    }
     default:
         return new Event(type, { bubbles, cancelable });
     }
@@ -12768,7 +13236,7 @@ const readImportMap = () => {
     moduleImportMap = { imports, scopes };
     return moduleImportMap;
 };
-const resolveModule = (identifier, specifier) => {
+const resolveModuleAddress = (identifier, specifier) => {
     const base = moduleBases.get(identifier) || identifier || document.baseURI;
     specifier = String(specifier);
     const address = moduleURL(specifier, base);
@@ -12807,9 +13275,31 @@ const resolveModule = (identifier, specifier) => {
         return address;
     throw new TypeError("Unmapped module specifier: " + specifier);
 };
-const checkModuleAttributes = (attributes) => {
-    if (attributes && Object.keys(attributes).length)
-        throw new TypeError("This module import type is not supported.");
+const moduleType = (attributes, UnknownAttribute) => {
+    if (!attributes)
+        return "";
+    for (const name of Object.keys(attributes)) {
+        if (name !== "type")
+            throw new UnknownAttribute(`The import attribute "${name}" is not supported.`);
+    }
+    const { type = "" } = attributes;
+    if (type !== "" && type !== "json" && type !== "css")
+        throw new TypeError(`"${type}" is not a valid module type.`);
+    return type;
+};
+const resolveModule = (identifier, specifier, attributes) => {
+    const type = moduleType(attributes, SyntaxError);
+    const address = resolveModuleAddress(identifier, specifier);
+    return type ? `${address}\n${type}` : address;
+};
+const parseModuleJson = JSON.parse;
+const moduleValues = {
+    json: { destination: "", accepts: essence => /^(?:application|text)\/json$|\+json$/.test(essence), read: parseModuleJson },
+    css: { destination: "style", accepts: essence => essence === "text/css", read: text => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(text);
+        return sheet;
+    } },
 };
 const prepareModuleSource = (identifier, source, cacheable) => new Promise((resolve) => {
     if (!mh.modulePrepare(identifier, source, cacheable, resolve))
@@ -12820,7 +13310,17 @@ const getModule = (identifier, credentials, source, base, cacheable = false) => 
         return moduleRecords.get(identifier);
     const record = { identifier, credentials, base: base || identifier, dependencies: [], evaluation: null };
     moduleRecords.set(identifier, record);
+    const [address, type] = identifier.split("\n");
     record.prepared = Promise.resolve().then(async () => {
+        if (type) {
+            const kind = moduleValues[type];
+            const response = await fetchResource(address, { mode: "cors", credentials }, kind.destination);
+            const mime = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+            if (!response.ok || !kind.accepts(mime))
+                throw new TypeError(`Module request failed: ${address}`);
+            mh.moduleValue(identifier, kind.read(await response.text()));
+            return record;
+        }
         if (source === undefined) {
             const response = await fetchResource(identifier, { mode: "cors", credentials }, "script");
             if (!response.ok)
@@ -12850,8 +13350,7 @@ const prepareModuleGraph = root => {
             throw record.linkError;
         const dependencies = [];
         for (const request of record.dependencies) {
-            checkModuleAttributes(request.attributes);
-            const identifier = resolveModule(record.identifier, request.specifier);
+            const identifier = resolveModule(record.identifier, request.specifier, request.attributes);
             if (!seen.has(identifier)) {
                 seen.add(identifier);
                 dependencies.push(identifier);
@@ -12874,8 +13373,8 @@ const evaluateModuleRecord = (record) => {
     return record.evaluation;
 };
 const importModule = async (base, specifier, attributes) => {
-    checkModuleAttributes(attributes);
-    const identifier = resolveModule(base, specifier);
+    moduleType(attributes, TypeError);
+    const identifier = resolveModule(base, specifier, attributes);
     const referrer = moduleRecords.get(base);
     const record = getModule(identifier, referrer ? referrer.credentials : "same-origin");
     await prepareModuleGraph(record);
@@ -12923,21 +13422,37 @@ const moduleControl = (action, element, source, identifier, base, credentials, c
     return state.status;
 };
 
+)js"
+#include "script/fullscreen_prelude.inc"
+R"js(
 mh.register((target, type, bubbles, cancelable, animationName, elapsedTime, pseudoElement, animationId, animationEventKind, animationTimelineTime) => {
+    if (type === "matterhorn:visual-viewport") {
+        notifyVisualViewport();
+        return true;
+    }
+    if (type === "matterhorn:screen-orientation") {
+        dispatch(screenOrientation, trustEvent(new Event("change")));
+        return true;
+    }
     if (type === "colorschemechange" && !target) {
         notifyMediaQueryLists();
         return true;
     }
     if (type === "matterhorn:interactive") {
+        windowHandlerNames.forEach(adoptBodyHandler);
         setReady("interactive");
+        return true;
+    }
+    if (type === "matterhorn:stopped") {
+        setReady("complete");
         return true;
     }
     if (type === "visibilitychange")
         rescheduleFrame();
-    if (type === "DOMContentLoaded")
-        mediaObserve();
-    else if (type === "load" && !target)
+    if (type === "load" && !target)
         setReady("complete");
+    else if (type === "DOMContentLoaded" && mh.mediaAvailable())
+        mh.watchMediaElements(mediaObserve);
     const animation = animationId ? animationById(animationId) : null;
     if (type === "matterhorn:animation-finished") {
         if (animation?.playState === "finished") {
@@ -12976,22 +13491,29 @@ mh.register((target, type, bubbles, cancelable, animationName, elapsedTime, pseu
         return proceed;
     }
     const event = animationName === undefined ? trustedEvent(type, bubbles, cancelable)
+        : type === "hashchange" ? new HashChangeEvent(type, { oldURL: animationName, newURL: pseudoElement })
         : animationEventKind === 1
         ? new TransitionEvent(type, { bubbles, cancelable, propertyName: animationName, elapsedTime, pseudoElement, transition: animation })
-        : new AnimationEvent(type, { bubbles, cancelable, animationName, elapsedTime, pseudoElement, animation });
+        : ((created) => (animationEventState.get(created).elapsed = elapsedTime, created))(new AnimationEvent(type, { bubbles, cancelable, animationName, pseudoElement, animation }));
     trustEvent(event);
+    if (type === "mousedown")
+        keyboardFocus = false;
+    const release = type === "click" ? holdSubmission(target) : null;
     const revert = type === "click" ? legacyPreActivation(target) : null;
     const proceed = dispatch(target || global, event) && !(event instanceof BeforeUnloadEvent && event.returnValue !== "");
     if (type === "click" && proceed && target instanceof Element)
-        activateControl(target, revert !== null);
+        activateControl(target);
     else if (revert)
         revert();
+    release?.();
     if (type === "load" && !target) {
         const show = new PageTransitionEvent("pageshow");
         dispatch(global, show);
     }
-    if (type === "resize" && !target)
+    if (type === "resize" && !target) {
         notifyMediaQueryLists();
+        notifyVisualViewport();
+    }
     if (type === "scroll" || type === "resize")
         scheduleGeometry();
     return proceed;
@@ -12999,34 +13521,61 @@ mh.register((target, type, bubbles, cancelable, animationName, elapsedTime, pseu
     const previous = currentScript;
     currentScript = element;
     return previous;
-}, scheduleGeometry, (element, action, value) => {
-    if (action === "frameFocus") {
+}, scheduleGeometry, function controlAction(element, action, value) {
+    if (action === "focusFragment") {
+        const target = focusTarget(element);
+        if (target)
+            focusElement(target, true);
+        else if (activeElement && !frameFocused)
+            unfocusElement(activeElement, null);
+    } else if (action === "frameFocus") {
         if (activeElement !== element || !frameFocused) {
             if (activeElement && !frameFocused && activeElement !== document.body)
                 unfocusElement(activeElement, null);
             activeElement = element;
             frameFocused = true;
         }
+    } else if (action === "leaveFrame") {
+        if (frameFocused) {
+            activeElement = null;
+            frameFocused = false;
+        }
+    } else if (action === "choose") {
+        finishChoices(value ? value.split(",").map(Number) : []);
+    } else if (action === "dismissChoices") {
+        finishChoices(null);
+    } else if (action === "files") {
+        finishFiles(value);
+    } else if (fullscreenActions[action]) {
+        return fullscreenActions[action](element);
+    } else if (action === "revealDetails") {
+        setDetailsOpen(element, true);
     } else if (action === "focus") {
-        HTMLElement.prototype.focus.call(element);
+        focusByPointer(element);
     } else if (action === "blur") {
-        HTMLElement.prototype.blur.call(element);
+        keyboardFocus = false;
+        blurElement(element);
+    } else if (action === "keydown") {
+        keyboardFocus = true;
+        return pressKey(element, value);
+    } else if (action === "keyup") {
+        dispatch(activeElement && !frameFocused ? activeElement : element, keyEvent("keyup", value, { cancelable: true }));
     } else if (action === "beforeinput" || action === "input") {
-        const event = new InputEvent(action, { bubbles: true, cancelable: action === "beforeinput", inputType: "insertReplacementText", data: action === "beforeinput" ? value : null });
-        trustEvent(event);
-        return dispatch(element, event);
+        const separator = value.indexOf("\n");
+        const inputType = separator < 0 ? value : value.slice(0, separator);
+        return dispatch(element, trustEvent(new InputEvent(action, { bubbles: true, cancelable: action === "beforeinput", composed: true, view: global,
+            inputType, data: separator < 0 ? null : value.slice(separator + 1), isComposing: inputType === "insertCompositionText" })));
     } else if (action === "change") {
         const event = new Event("change", { bubbles: true });
         trustEvent(event);
         dispatch(element, event);
     } else if (action === "selectionKey") {
+        keyboardFocus = true;
         const parts = value.split("+");
         const key = parts.pop();
         const shiftKey = parts.includes("Shift"), ctrlKey = parts.includes("Control"), metaKey = parts.includes("Meta");
         const target = activeElement || document.body || element;
-        const event = new KeyboardEvent("keydown", { key, code: key, shiftKey, ctrlKey, metaKey,
-            bubbles: true, cancelable: true, composed: true });
-        trustEvent(event);
+        const event = keyEvent("keydown", key, { shiftKey, ctrlKey, metaKey, cancelable: true });
         if (dispatch(target, event) && !target.closest?.("input, textarea, select, [contenteditable]")) {
             const selection = documentSelection(document);
             const startsAt = selection.focusNode?.parentElement ?? target;
@@ -13049,42 +13598,39 @@ mh.register((target, type, bubbles, cancelable, animationName, elapsedTime, pseu
                     selection.modify(shiftKey ? "extend" : "move", direction, granularity);
             }
         }
-        const up = new KeyboardEvent("keyup", { key, code: key, shiftKey, ctrlKey, metaKey, bubbles: true, composed: true });
-        trustEvent(up);
-        dispatch(activeElement || target, up);
+        dispatch(activeElement || target, keyEvent("keyup", key, { shiftKey, ctrlKey, metaKey, cancelable: true }));
     } else if (action === "dialogKey") {
+        keyboardFocus = true;
         const dialog = modalDialogs[modalDialogs.length - 1];
-        if (!dialog)
+        const popover = value === "Escape" ? dismissiblePopovers().pop() : null;
+        if (!dialog && !popover)
+            return controlAction(document.documentElement, "selectionKey", value);
+        if (popover) {
+            if (dispatch(activeElement || popover, keyEvent("keydown", value, { cancelable: true })))
+                hidePopover(popover, true, true);
+            dispatch(activeElement || document.body || popover, keyEvent("keyup", value, { cancelable: true }));
             return true;
+        }
         const target = activeElement && !dialogInert(activeElement) ? activeElement : dialog;
         const shift = value === "ShiftTab";
         const key = shift ? "Tab" : value;
-        const event = new KeyboardEvent("keydown", { key, code: key, shiftKey: shift, bubbles: true, cancelable: true, composed: true });
-        trustEvent(event);
+        const event = keyEvent("keydown", key, { shiftKey: shift, cancelable: true });
         if (dispatch(target, event) && modalDialogs[modalDialogs.length - 1] === dialog) {
             if (key === "Escape")
-                dialog.requestClose();
+                requestDialogClose(dialog);
             else if (key === "Tab") {
                 const candidates = dialogCandidates(dialog).filter(element => element.tabIndex >= 0);
                 candidates.sort((a, b) => (a.tabIndex || 32768) - (b.tabIndex || 32768));
                 const index = candidates.indexOf(activeElement);
                 const next = index < 0 ? (shift ? candidates.length - 1 : 0) : (index + (shift ? -1 : 1) + candidates.length) % candidates.length;
-                (candidates[next] || dialog).focus();
+                focusElement(candidates[next] || dialog);
             }
         }
-        const up = new KeyboardEvent("keyup", { key, code: key, shiftKey: shift, bubbles: true, composed: true });
-        trustEvent(up);
-        dispatch(activeElement || dialog, up);
+        dispatch(activeElement || dialog, keyEvent("keyup", key, { shiftKey: shift, cancelable: true }));
     } else if (action === "submit") {
-        const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true });
-        trustEvent(key);
-        if (dispatch(element, key) && element.form) {
-            const submitter = Array.from(element.form.elements).find((control) => !mh.controlDisabled(control) && control.type === "submit");
-            element.form.requestSubmit(submitter || undefined);
-        }
-        const up = new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true });
-        trustEvent(up);
-        dispatch(element, up);
+        const form = formOwner(element);
+        if (form)
+            submitImplicitly(form);
     }
     return true;
 }, moduleControl, resolveModule, importModule, () => {
@@ -13102,235 +13648,68 @@ document = mh.document();
 )js"
 #include "script/idb_prelude.inc"
 #include "script/worker_owner.inc"
-R"js(const cloneStructured = (value, options, Exception = DOMException, packet) => {
-    const seen = new Map();
-    const transfer = options && options.transfer !== undefined ? Array.from(options.transfer) : [];
-    const transferred = new Set();
-    const transferredPorts = new Map();
-    const fail = () => { throw new Exception("The value could not be cloned.", "DataCloneError"); };
-    for (const buffer of transfer) {
-        if (transferred.has(buffer))
-            fail();
-        if (portState.has(buffer)) {
-            if (portState.get(buffer).detached)
-                fail();
-            transferredPorts.set(buffer, packet ? {} : new MessagePort(portKey));
-        } else {
-            if (!mh.detachBuffer(buffer, false))
-                fail();
-        }
-        transferred.add(buffer);
-    }
-    const clone = (source) => {
-        if (typeof source === "function" || typeof source === "symbol")
-            return fail();
-        if (source === null || typeof source !== "object")
-            return source;
-        if (seen.has(source))
-            return seen.get(source);
-        if (transferredPorts.has(source))
-            return transferredPorts.get(source);
-        if (packet?.replacements?.has(source))
-            return packet.replacements.get(source);
-        let result;
-        if (packet?.blobs && blobState.has(source)) {
-            result = {};
-            const data = blobState.get(source);
-            const file = fileState.has(source) ? [source.name, source.lastModified] : null;
-            packet.blobs.push([result, data.parts, data.type, file]);
-        } else if (packet?.views && source instanceof DataView) {
-            result = {};
-            packet.views.push([result, clone(source.buffer), source.byteOffset, source.byteLength]);
-        } else if (source instanceof ArrayBuffer) {
-            try { result = ArrayBuffer.prototype.slice.call(source, 0); } catch (error) { fail(); }
-        } else if (ArrayBuffer.isView(source)) {
-            const buffer = clone(source.buffer);
-            const tag = Object.prototype.toString.call(source).slice(8, -1);
-            const constructor = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array }[tag];
-            result = source instanceof DataView ? new DataView(buffer, source.byteOffset, source.byteLength) : new constructor(buffer, source.byteOffset, source.length);
-        } else if (source instanceof Date)
-            result = new Date(source.getTime());
-        else if (source instanceof RegExp)
-            result = new RegExp(source.source, source.flags);
-        else if (fileState.has(source))
-            result = new File([source], source.name, { type: source.type, lastModified: source.lastModified });
-        else if (blobState.has(source))
-            result = source.slice(0, source.size, source.type);
-        else if (source instanceof Map) {
-            result = new Map();
-            seen.set(source, result);
-            for (const [key, entry] of Map.prototype.entries.call(source))
-                result.set(clone(key), clone(entry));
-        } else if (source instanceof Set) {
-            result = new Set();
-            seen.set(source, result);
-            for (const entry of Set.prototype.values.call(source))
-                result.add(clone(entry));
-        } else if (source instanceof Error) {
-            const constructors = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
-            const constructor = constructors[source.name] || Error;
-            result = new constructor(source.message);
-            seen.set(source, result);
-            if ("stack" in source)
-                result.stack = String(source.stack);
-            if (Object.prototype.hasOwnProperty.call(source, "cause"))
-                result.cause = clone(source.cause);
-        } else {
-            const tag = Object.prototype.toString.call(source);
-            if (tag === "[object Boolean]" || tag === "[object Number]" || tag === "[object String]" || tag === "[object BigInt]")
-                result = Object(source.valueOf());
-            else {
-                if (tag !== "[object Object]" && tag !== "[object Array]")
-                    return fail();
-                if (source instanceof Node || source instanceof EventTarget)
-                    return fail();
-                result = Array.isArray(source) ? new Array(source.length) : {};
-                seen.set(source, result);
-                for (const key of Object.keys(source))
-                    Object.defineProperty(result, key, { value: clone(source[key]), writable: true, enumerable: true, configurable: true });
-            }
-        }
-        seen.set(source, result);
-        return result;
-    };
-    const result = clone(value);
-    for (const buffer of transfer) {
-        if (portState.has(buffer)) {
-            if (portState.get(buffer).detached)
-                fail();
-            continue;
-        }
-        try { new Uint8Array(buffer); } catch (error) { fail(); }
-    }
-    const commit = () => {
-        for (let index = 0; index < transfer.length; ++index) {
-            const value = transfer[index];
-            if (transferredPorts.has(value)) {
-                const state = portState.get(value);
-                detachPort(value, state);
-                if (!packet)
-                    attachPort(transferredPorts.get(value), state);
-            } else {
-                mh.detachBuffer(value);
-            }
-        }
-    };
-    if (!packet) {
-        commit();
-        return result;
-    }
-    return { result, transferredPorts, commit };
-};
-const preparePortMessage = (message, transfer, Exception) => {
-    const blobs = [], views = [];
-    const { result, transferredPorts, commit } = cloneStructured(message, { transfer }, Exception, { blobs, views });
-    const placeholders = [];
-    const endpoints = [];
-    for (const [port, placeholder] of transferredPorts) {
-        placeholders.push(placeholder);
-        endpoints.push(portState.get(port));
-    }
-    return { graph: [result, placeholders, blobs, views], endpoints, commit };
-};
-const unpackPortMessage = (graph, endpoints) => {
-    const [data, placeholders, blobs, views] = graph;
-    if (!endpoints.length && !blobs.length && !views.length)
-        return { data, ports: [] };
-    const replacements = new Map();
-    for (const [marker, parts, type, file] of blobs)
-        replacements.set(marker, file ? new File(parts, file[0], { type, lastModified: file[1] }) : new Blob(parts, { type }));
-    for (const [marker, buffer, offset, length] of views) {
-        replacements.set(buffer, buffer);
-        replacements.set(marker, new DataView(buffer, offset, length));
-    }
-    const ports = [];
-    for (let index = 0; index < endpoints.length; ++index) {
-        const port = new MessagePort(portKey);
-        attachPort(port, endpoints[index]);
-        ports.push(port);
-        replacements.set(placeholders[index], port);
-    }
-    const result = cloneStructured(data, undefined, DOMException, { replacements });
-    return { data: result.result, ports };
-};
-const broadcastFinalizers = new FinalizationRegistry(id => mh.broadcastClose(id));
-const broadcastBrand = target => {
-    const state = broadcastState.get(target);
-    if (!state)
-        throw new TypeError("The object is not a BroadcastChannel.");
-    return state;
-};
-const broadcastReceiver = weak => (failed, graph, origin) => {
-    const target = weak.deref();
-    if (!target || broadcastState.get(target).closed)
-        return;
-    let data = null;
-    if (!failed) {
-        try { data = unpackPortMessage(graph, []).data; }
-        catch { failed = true; }
-    }
-    const event = new MessageEvent(failed ? "messageerror" : "message", { data, origin });
-    trustEvent(event);
-    dispatch(target, event);
-};
-class BroadcastChannel extends EventTarget {
-    constructor(name) {
-        super();
-        if (!arguments.length)
-            throw new TypeError("BroadcastChannel requires a name.");
-        name = `${name}`;
-        const state = { name, closed: false, id: 0 };
-        broadcastState.set(this, state);
-        state.id = mh.broadcastOpen(name, broadcastReceiver(new WeakRef(this)));
-        if (state.id)
-            broadcastFinalizers.register(this, state.id, this);
-    }
-    get name() { return broadcastBrand(this).name; }
-    postMessage(message) {
-        const state = broadcastBrand(this);
-        if (!arguments.length)
-            throw new TypeError("BroadcastChannel.postMessage requires a message.");
+#include "script/lock_prelude.inc"
+R"js(const lockOperations = {
+    check() {
         if (!mh.broadcastActive())
-            return;
-        if (state.closed)
-            throw domException("The broadcast channel is closed.", "InvalidStateError");
-        const id = state.id;
-        const packet = preparePortMessage(message, [], DOMException);
-        if (mh.broadcastActive())
-            mh.broadcastPost(id, state.name, packet.graph);
-    }
-    close() {
-        const state = broadcastBrand(this);
-        if (state.closed)
-            return;
-        state.closed = true;
-        if (state.id) {
-            broadcastFinalizers.unregister(this);
-            mh.broadcastClose(state.id);
+            throw domException("The document is not fully active.", "InvalidStateError");
+        if (mh.origin() === "null")
+            throw domException("Locks are not available for this origin.", "SecurityError");
+    },
+    request(...values) { mh.lockRequest(0, ...values); },
+    release(id) { mh.lockRelease(0, id); },
+    query(callback) { callback(mh.lockQuery()); },
+};
+mh.registerLocks((worker, id, status) => {
+    if (worker)
+        mh.workerSend(worker, ["lock", "notice", id, status], true);
+    else
+        receiveLock(id, status);
+});
+if (windowSecureContext)
+    definePlatformMembers(Navigator.prototype, { get locks() { platformReceiver(this); return lockManager; } });
+let cryptoKeys = null;
+const platformTypes = { DOMPoint, DOMPointReadOnly, DOMRect, DOMRectReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad };
+const windowPlatform = {
+    describe(source) {
+        if (fileListState.has(source))
+            return ["FileList", ...fileListState.get(source)];
+        if (pointState.has(source)) {
+            const { x, y, z, w } = pointState.get(source);
+            return [source instanceof DOMPoint ? "DOMPoint" : "DOMPointReadOnly", x, y, z, w];
         }
-        state.id = 0;
-        refreshBroadcastRetention(this);
-    }
-}
-Object.defineProperty(BroadcastChannel.prototype, Symbol.toStringTag, { configurable: true, value: "BroadcastChannel" });
-for (const type of ["message", "messageerror"]) {
-    getter(BroadcastChannel.prototype, "on" + type, function () {
-        broadcastBrand(this);
-        return handlers.get(this)?.get(type) || null;
-    }, function (value) {
-        broadcastBrand(this);
-        let map = handlers.get(this);
-        if (!map) {
-            map = new Map();
-            handlers.set(this, map);
+        if (isRect(source))
+            return [source instanceof DOMRect ? "DOMRect" : "DOMRectReadOnly", source.x, source.y, source.width, source.height];
+        if (matrixState.has(source)) {
+            const { m, is2D } = matrixState.get(source);
+            return [source instanceof DOMMatrix ? "DOMMatrix" : "DOMMatrixReadOnly", is2D, ...m];
         }
-        if (typeof value === "function")
-            map.set(type, value);
-        else
-            map.delete(type);
-        refreshBroadcastRetention(this);
-    });
-}
+        if (isQuad(source))
+            return ["DOMQuad", source.p1, source.p2, source.p3, source.p4];
+        return null;
+    },
+    revive(type, values) {
+        switch (type) {
+        case "FileList":
+            return new FileList(fileListKey, values);
+        case "DOMMatrix": case "DOMMatrixReadOnly": {
+            const [is2D, ...m] = values;
+            return new platformTypes[type](is2D ? [m[0], m[1], m[4], m[5], m[12], m[13]] : m);
+        }
+        default:
+            return new platformTypes[type](...values);
+        }
+    },
+};
+)js"
+#include "script/clone_prelude.inc"
+#include "script/broadcast_prelude.inc"
+#include "script/device_owner.inc"
+R"js(const popupRequested = features => {
+    if (!Object.keys(features).length)
+        return false;
+    return !(features.location || features.toolbar) || !features.menubar || !(features.resizable ?? true) || !features.scrollbars || !features.status;
+};
 const windowProperties = {
     window: global,
     self: global,
@@ -13344,6 +13723,7 @@ const windowProperties = {
     length: 0,
     origin: mh.origin(),
     isSecureContext: windowSecureContext,
+    originAgentCluster: true,
     crossOriginIsolated: false,
     document,
     history,
@@ -13361,18 +13741,19 @@ const windowProperties = {
     Gamepad,
     GamepadButton,
     GamepadEvent,
-    ...(windowSecureContext ? { StorageManager, Clipboard, ClipboardItem } : {}),
+    ...(windowSecureContext ? { StorageManager, Clipboard, ClipboardItem, Lock, LockManager } : {}),
     PluginArray,
     MimeTypeArray,
     screen,
     Screen,
+    VisualViewport,
     ScreenOrientation,
     Location,
     localStorage,
     sessionStorage,
     StorageEvent,
+    QuotaExceededError,
     console,
-    crypto,
     customElements,
     EventTarget,
     Event,
@@ -13399,8 +13780,12 @@ const windowProperties = {
     FocusEvent,
     KeyboardEvent,
     InputEvent,
+    CompositionEvent,
     SubmitEvent,
+    ToggleEvent,
     ValidityState,
+    ElementInternals,
+    CustomStateSet,
     ProgressEvent,
     PopStateEvent,
     ErrorEvent,
@@ -13421,6 +13806,8 @@ const windowProperties = {
     CanvasRenderingContext2D,
     TextMetrics,
     CanvasGradient,
+    CanvasPattern,
+    Path2D,
     indexedDB,
     Worker,
     IDBFactory,
@@ -13450,7 +13837,8 @@ const windowProperties = {
     NamedNodeMap,
     DOMTokenList,
     DOMRect,
-    DOMRectReadOnly: DOMRect,
+    DOMRectReadOnly,
+    DOMQuad,
     DOMPoint,
     DOMPointReadOnly,
     DOMMatrix,
@@ -13466,16 +13854,20 @@ const windowProperties = {
     NodeList,
     HTMLCollection,
     HTMLFormControlsCollection,
+    HTMLOptionsCollection,
     RadioNodeList,
     NodeFilter,
     TreeWalker,
-    NodeIterator: TreeWalker,
+    NodeIterator,
     Range,
     StaticRange,
+    AbstractRange,
     Selection,
     MutationObserver,
+    MutationRecord,
     WebKitMutationObserver: MutationObserver,
     IntersectionObserver,
+    IntersectionObserverEntry,
     ResizeObserver,
     ResizeObserverEntry,
     ResizeObserverSize,
@@ -13486,32 +13878,25 @@ const windowProperties = {
     Headers,
     Request,
     Response,
-    ReadableStream,
-    ReadableStreamDefaultReader,
-    WritableStream: webStreams.WritableStream,
-    WritableStreamDefaultWriter: webStreams.WritableStreamDefaultWriter,
-    WritableStreamDefaultController: webStreams.WritableStreamDefaultController,
-    TransformStream,
-    TransformStreamDefaultController: webStreams.TransformStreamDefaultController,
-    ByteLengthQueuingStrategy: webStreams.ByteLengthQueuingStrategy,
-    CountQueuingStrategy: webStreams.CountQueuingStrategy,
-    ReadableStreamBYOBReader,
-    ReadableStreamBYOBRequest,
-    ReadableByteStreamController,
     FormData,
     FormDataEvent,
     AbortController,
     AbortSignal,
     XMLHttpRequest,
     XMLHttpRequestEventTarget,
+    XMLHttpRequestUpload,
     TextEncoder,
     TextDecoder,
     Window,
+    BarProp,
+    DOMStringList,
     History,
     performance,
     Performance,
     PerformanceEntry,
+    PerformanceNavigation,
     PerformanceNavigationTiming,
+    PerformanceTiming,
     PerformanceResourceTiming,
     ...(windowSecureContext ? { PerformanceServerTiming } : {}),
     PerformanceObserver,
@@ -13525,8 +13910,8 @@ const windowProperties = {
     Storage,
     CSS,
     fetch,
-    setTimeout,
-    setInterval,
+    setTimeout: timer(false, true),
+    setInterval: timer(true, true),
     clearTimeout,
     clearInterval: clearTimeout,
     requestAnimationFrame,
@@ -13544,33 +13929,48 @@ const windowProperties = {
     prompt(message, value) { return mh.dialog(2, message === undefined ? "" : String(message), value === undefined ? "" : String(value)); },
     print() {},
     focus() { mh.windowAction(mh.currentFrameId(), 1); },
-    blur() {},
-    stop() {},
+    moveTo(x, y) {},
+    moveBy(x, y) {},
+    resizeTo(width, height) {},
+    resizeBy(x, y) {},
+    blur() { mh.windowAction(mh.currentFrameId(), 2); },
+    stop() {
+    mh.stopLoading();
+    setTimeout(activity => {
+    for (const cancel of activity) {
+    if (networkActivity.has(cancel))
+    cancel();
+    }
+    }, 0, Array.from(networkActivity));
+    },
     open(url = "", target = "_blank", features = "") {
-        url = `${url}`;
-        target = `${target}`;
-        features = asciiLower(`${features}`);
-        const separator = value => /[\t\n\f\r =,]/.test(value);
-        let noopener = false, noreferrer = false, index = 0;
-        while (index < features.length) {
-            while (index < features.length && separator(features[index])) ++index;
-            const start = index;
-            while (index < features.length && !separator(features[index])) ++index;
-            const name = features.slice(start, index);
-            while (index < features.length && features[index] !== "=" && features[index] !== "," && separator(features[index])) ++index;
-            let value = "";
-            if (index < features.length && separator(features[index])) {
-                while (index < features.length && features[index] !== "," && separator(features[index])) ++index;
-                const start = index;
-                while (index < features.length && !separator(features[index])) ++index;
-                value = features.slice(start, index);
-            }
-            const enabled = value === "" || value === "yes" || value === "true" || !!parseInt(value, 10);
-            if (name === "noopener") noopener = enabled;
-            if (name === "noreferrer") noreferrer = enabled;
-        }
-        const opened = mh.openWindow(url, target, false, noreferrer ? "no-referrer" : "", noopener || noreferrer);
-        return noopener || noreferrer ? null : opened;
+    url = `${url}`;
+    target = `${target}`;
+    features = asciiLower(`${features}`);
+    const separator = value => /[\t\n\f\r =,]/.test(value);
+    let noopener = false, noreferrer = false, popup, bars = {}, index = 0;
+    while (index < features.length) {
+    while (index < features.length && separator(features[index])) ++index;
+    const start = index;
+    while (index < features.length && !separator(features[index])) ++index;
+    const name = features.slice(start, index);
+    while (index < features.length && features[index] !== "=" && features[index] !== "," && separator(features[index])) ++index;
+    let value = "";
+    if (index < features.length && separator(features[index])) {
+    while (index < features.length && features[index] !== "," && separator(features[index])) ++index;
+    const start = index;
+    while (index < features.length && !separator(features[index])) ++index;
+    value = features.slice(start, index);
+    }
+    const enabled = value === "" || value === "yes" || value === "true" || !!parseInt(value, 10);
+    if (name === "noopener") noopener = enabled;
+    if (name === "noreferrer") noreferrer = enabled;
+    if (name === "popup") popup ??= enabled;
+    if (name !== "" && name !== "noopener" && name !== "noreferrer") bars[name] ??= enabled;
+    }
+    const opened = mh.openWindow(url, target, false, noreferrer ? "no-referrer" : "", noopener || noreferrer,
+    popup ?? popupRequested(bars));
+    return opened;
     },
     close() { mh.windowAction(mh.currentFrameId(), 0); },
     postMessage: mh.framePostMessage(),
@@ -13583,7 +13983,30 @@ for (const name of Object.keys(windowProperties)) {
     const enumerable = name !== "console" && !/^[A-Z]/.test(name) && !(typeof value === "function" && /^[A-Z]/.test(value.name));
     Object.defineProperty(global, name, { configurable: true, writable: true, enumerable, value });
 }
-Object.defineProperty(global, "document", { enumerable: true, get: () => document });
+if (graphicsAvailable) {
+    for (const name of ["WebGLRenderingContext", "WebGLObject", "WebGLBuffer", "WebGLFramebuffer", "WebGLProgram", "WebGLRenderbuffer", "WebGLShader", "WebGLTexture",
+        "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLContextEvent"]) {
+        const define = (value) => { Object.defineProperty(global, name, { configurable: true, writable: true, enumerable: false, value }); };
+        Object.defineProperty(global, name, {
+            configurable: true,
+            get() {
+                const value = loadGraphics().interfaces[name];
+                define(value);
+                return value;
+            },
+            set: define,
+        });
+    }
+}
+const windowMember = (name, read) => function () {
+    if (this === undefined || this === null || this === global || this === homeWindow)
+        return read();
+    const owner = mh.windowTarget(this);
+    if (owner === undefined)
+        throw new TypeError("Illegal invocation");
+    return owner[name];
+};
+Object.defineProperty(global, "document", { enumerable: true, get: windowMember("document", () => document) });
 Object.defineProperty(global, "location", { enumerable: true, get: () => location, set: value => navigateLocation(value) });
 getter(global, "opener", () => {
     const id = mh.windowOpener(mh.currentFrameId());
@@ -13594,20 +14017,30 @@ getter(global, "opener", () => {
 });
 getter(global, "closed", () => mh.windowClosed(mh.currentFrameId()));
 getter(global, "name", () => mh.windowName(), value => { mh.windowName(`${value}`); });
+const replaceable = (name, get) => getter(global, name, get, value => {
+    Object.defineProperty(global, name, { value, writable: true, enumerable: true, configurable: true });
+});
 for (const [name, value] of [["innerWidth", 0], ["innerHeight", 1], ["outerWidth", 0], ["outerHeight", 1], ["devicePixelRatio", 2]])
-    getter(global, name, () => viewport()[value]);
+    replaceable(name, () => viewport()[value]);
+for (const name of ["screenX", "screenY", "screenLeft", "screenTop"])
+    replaceable(name, () => 0);
+getter(global, "visualViewport", observeVisualViewport);
 for (const name of ["scrollX", "pageXOffset"])
-    getter(global, name, () => mh.scrollPosition()[0]);
+    replaceable(name, () => mh.scrollPosition()[0]);
 for (const name of ["scrollY", "pageYOffset"])
-    getter(global, name, () => mh.scrollPosition()[1]);
+    replaceable(name, () => mh.scrollPosition()[1]);
+for (const name of ["locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar"]) {
+    const bar = platformInstance(BarProp);
+    replaceable(name, () => bar);
+}
 if (mh.opaqueOrigin()) {
     const opaqueStorage = () => { throw domException("The document has an opaque origin.", "SecurityError"); };
     getter(global, "localStorage", opaqueStorage);
     getter(global, "sessionStorage", opaqueStorage);
     getter(global, "indexedDB", opaqueStorage);
 }
-getter(global, "length", () => mh.frameRelations(mh.currentFrameId())?.length - 1 || 0);
-getter(global, "event", () => currentEvent);
+replaceable("length", () => mh.frameRelations(mh.currentFrameId())?.length - 1 || 0);
+replaceable("event", () => currentEvent);
 global.scroll = global.scrollTo;
 for (const property of Object.getOwnPropertyNames(EventTarget.prototype)) {
     if (property !== "constructor") {
@@ -13618,10 +14051,25 @@ for (const property of Object.getOwnPropertyNames(EventTarget.prototype)) {
     }
 }
 installHandlers(global);
-const receiveWindowMessage = (failed, graph, origin, source, endpoints) => {
+if (windowSecureContext)
+    installHandlers(global, deviceEventTypes);
+const portLinks = new Map();
+const portLink = peer => {
+    let link = portLinks.get(peer);
+    if (!link)
+        portLinks.set(peer, link = createPortRelay(mh.documentSerial() < peer ? 1 : 2, packet => mh.sendPortPacket(peer, packet)));
+    return link;
+};
+const departPorts = (peer, endpoints) => {
+    const link = portLink(peer), ids = link.reserve(endpoints.length);
+    link.depart(ids, endpoints);
+    return ids;
+};
+const receivePortPacket = (peer, packet) => portLink(peer).deliver(packet);
+const receiveWindowMessage = (failed, graph, origin, source, endpoints, peer) => {
     let message = { data: null, ports: [] };
     if (!failed) {
-        try { message = unpackPortMessage(graph, endpoints); }
+        try { message = unpackPortMessage(graph, peer === undefined ? endpoints : portLink(peer).arrivals(endpoints)); }
         catch { failed = true; }
     }
     const event = new MessageEvent(failed ? "messageerror" : "message", { ...message, origin, source });
@@ -13654,28 +14102,57 @@ const prepareWindowMessage = (message, targetOrigin, transfer, self, Exception) 
     return [expected, packet.graph, packet.commit, packet.endpoints];
 };
 
+const fixedWindow = mh.keepsWindows();
+const relations = { parent: null, top: null, frameElement: null };
+const bindFrame = (parent, top, frameElement) => {
+    const bound = relations.parent !== null;
+    relations.parent = parent;
+    relations.top = top === undefined ? parent : top;
+    relations.frameElement = frameElement;
+    if (bound)
+        return;
+    const related = name => () => {
+        const id = mh.currentFrameId();
+        return mh.windowClosed(id) && !mh.frameRelations(id) ? null : relations[name];
+    };
+    for (const key of ["window", "document", "location"]) {
+        const descriptor = Object.getOwnPropertyDescriptor(global, key) ?? { value: global, writable: false, enumerable: true };
+        Object.defineProperty(global, key, { ...descriptor, configurable: false });
+    }
+    Object.defineProperty(global, "top", { enumerable: true, configurable: false, get: related("top") });
+    replaceable("parent", related("parent"));
+    getter(global, "frameElement", related("frameElement"));
+    for (const key of ["self", "frames"])
+        Object.defineProperty(global, key, { value: global, writable: true, enumerable: true, configurable: true });
+    mh.fixPrototype(global);
+    mh.fixPrototype(Window.prototype);
+};
 mh.registerFrame(iframeWindow, (window, parent, top, frameElement) => {
     homeWindow = window;
+    if (fixedWindow)
+        return bindFrame(parent, top, frameElement);
     const properties = { window, self: window, frames: window, globalThis: window, parent, top: top === undefined ? parent : top, frameElement };
     for (const key of ["close", "focus", "blur"])
         properties[key] = window[key];
     for (const key of Object.keys(properties))
         Object.defineProperty(global, key, { configurable: true, writable: true, value: properties[key] });
-}, prepareWindowMessage, receiveWindowMessage, DOMException);
+}, prepareWindowMessage, receiveWindowMessage, DOMException, departPorts, receivePortPacket);
 
 const ownWindowDescriptor = Reflect.getOwnPropertyDescriptor;
 const getWindowPrototype = Reflect.getPrototypeOf;
 const windowNamedLookup = name => {
     if (!name) return undefined;
+    const frame = mh.windowNamedFrame(name);
+    const elements = frame === undefined ? mh.windowNamedElements(name) : undefined;
+    if (frame === undefined && !elements)
+        return undefined;
     for (let prototype = EventTarget.prototype; prototype; prototype = getWindowPrototype(prototype)) {
         if (ownWindowDescriptor(prototype, name)) return undefined;
     }
-    const frame = mh.windowNamedFrame(name);
     if (frame !== undefined)
         return frame;
-    const elements = mh.windowNamedElements(name);
-    if (!elements || elements.length === 1)
-        return elements?.[0];
+    if (elements.length === 1)
+        return elements[0];
     return nodeCollection(() => mh.windowNamedElements(name) || [], true);
 };
 const namedWindowProperties = mh.createWindowProperties(EventTarget.prototype, windowNamedLookup, Symbol.toStringTag);
@@ -13706,23 +14183,38 @@ for (const name of Object.getOwnPropertyNames(global)) {
     }
 }
 
+for (const name of streamInterfaces)
+    mh.defineLazy(global, name, () => webStreams()[name]);
+for (const name of textTrackInterfaces)
+    mh.defineLazy(global, name, () => loadTextTracks().interfaces[name]);
+for (const name of deviceInterfaces)
+    mh.defineLazy(global, name, () => loadDevices().interfaces[name]);
+
 const setReady = (value) => {
     readyState = value;
-    dispatch(document, new Event("readystatechange"));
+    dispatch(document, trustEvent(new Event("readystatechange")));
 };
 
 return {
-    fetchEventStream: (input, init, lastEventId) => fetchResource(input, init, "", lastEventId),
-    cacheResponseBytes: consumeResponse,
+    fetchEventStream,
+    ...responseStorage,
+    registerCryptoKeys(operations) { cryptoKeys = operations; },
     mediaSourceOrigin: () => mh.origin(),
-    registerMediaSourceHooks(attach, detach) {
+    registerMediaSourceHooks(attach, detach, readiness) {
         attachMediaSource = attach;
         detachMediaSource = detach;
+        mediaSourceReadiness = readiness;
         mediaSourceAttributeChanged = (element, previous, value) => {
             if ((element.localName === "audio" || element.localName === "video")
                 && (isMediaSourceUrl(previous) || isMediaSourceUrl(value)))
                 mediaLoad(element, false);
         };
+    },
+    mediaSourceChanged(element) {
+        const state = mediaElementState(element);
+        state.posterPoll = 0;
+        if (state.url)
+            mediaSchedule(element, state);
     },
     setMediaObjectSource(element, source) {
         mediaElementState(element).objectSource = source;
@@ -13732,20 +14224,20 @@ return {
         trustEvent(event);
         dispatch(target, event);
     },
-    serializeMessage(data, open) {
-        if (blobState.has(data))
-            return open ? blobBuffer(data) : blobData(data).size;
-        if (data instanceof ArrayBuffer)
-            return open ? new Uint8Array(data) : data.byteLength;
-        if (ArrayBuffer.isView(data))
-            return open ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data.byteLength;
-        const text = String(data).toWellFormed();
-        return open ? text : utf8Encode(text).length;
-    }
+    serializeMessage,
+    installHandlers,
+    createSockets(native) { return socketOperations = native; },
 };
 })(globalThis);
 )js";
 
 const usize kPreludeLength = sizeof(kPrelude) - 1;
+
+const char kStreamLibrary[] = R"js((function (AbortController, DOMException, module, exports) {
+)js"
+#include "../../third_party/web_streams/ponyfill.inc"
+R"js(
+})
+)js";
 
 }

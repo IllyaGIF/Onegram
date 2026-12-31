@@ -535,7 +535,12 @@ static ASQueue *taskManagementQueue()
         bool needsAverageColor = averageColor == nil;
         uint32_t averageColorValue = [averageColor intValue];
         
-        if (isFlat && cornerRadius != 0)
+        bool isCovered = [args[@"secret"] boolValue];
+        if (isCovered && isFlat && cornerRadius != 0)
+            thumbnailImage = TGSecretBlurredAttachmentWithCornerRadiusImage(thumbnailSourceImage, size, needsAverageColor ? &averageColorValue : NULL, !isFlat, cornerRadius, position);
+        else if (isCovered)
+            thumbnailImage = TGSecretBlurredAttachmentImage(thumbnailSourceImage, size, needsAverageColor ? &averageColorValue : NULL, !isFlat, position);
+        else if (isFlat && cornerRadius != 0)
             thumbnailImage = TGLoadedAttachmentWithCornerRadiusImage(thumbnailSourceImage, size, needsAverageColor ? &averageColorValue : NULL, !isFlat, cornerRadius, 0, position);
         else
             thumbnailImage = TGLoadedAttachmentImage(thumbnailSourceImage, size, needsAverageColor ? &averageColorValue : NULL, !isFlat, position);

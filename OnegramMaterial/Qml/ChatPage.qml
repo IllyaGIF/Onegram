@@ -10,9 +10,19 @@ Item {
     readonly property var pageState: shell.state
     readonly property var peer: pageState.peer ?? ({})
     readonly property var reply: pageState.reply ?? ({})
+    readonly property var nextChat: pageState.nextChat ?? ({})
+    readonly property bool nextChatOffered: nextChat.offered ?? false
+    readonly property int nextChatPullHeight: 94
     readonly property real insetTop: pageState.insetTop ?? 0
     readonly property real insetBottom: pageState.insetBottom ?? 0
+    readonly property real insetLeft: pageState.insetLeft ?? 0
+    readonly property real insetRight: pageState.insetRight ?? 0
     readonly property bool canSend: pageState.canSend ?? true
+    readonly property var panel: pageState.panel ?? ({})
+    readonly property string panelAction: panel.action ?? ""
+    readonly property var pinned: pageState.pinned ?? ({})
+    readonly property var position: pageState.position ?? ({})
+    readonly property bool displaysBack: pageState.displaysBack ?? true
     readonly property int appBarHeight: pageState.appBarHeight ?? 56
     readonly property real playerHeight: pageState.playerHeight ?? 0
 
@@ -30,6 +40,57 @@ Item {
             "width": item.width,
             "height": item.height
         };
+    }
+
+    readonly property var composerInsertion: pageState.composerInsertion ?? ({})
+    readonly property var selectionCommand: pageState.selectionCommand ?? ({})
+    property var selectedKeys: ({})
+    readonly property int selectedCount: Object.keys(selectedKeys).length
+    readonly property bool selecting: selectedCount > 0
+    readonly property bool sharesMessages: pageState.sharesMessages ?? false
+
+    function toggleSelection(key) {
+        const keys = Object.assign({}, root.selectedKeys);
+        if (keys[key])
+            delete keys[key];
+        else
+            keys[key] = true;
+        root.selectedKeys = keys;
+    }
+
+    function triggerSelection(action, item) {
+        const payload = root.sourceRect(item);
+        payload.keys = Object.keys(root.selectedKeys);
+        root.shell.trigger(action, payload);
+    }
+
+    onSelectionCommandChanged: {
+        const key = selectionCommand.key ?? "";
+        root.selectedKeys = key.length > 0 ? { [key]: true } : ({});
+    }
+    onComposerInsertionChanged: {
+        if ((composerInsertion.text ?? "").length > 0)
+            composer.insertEmoji(composerInsertion);
+    }
+
+    signal highlighted(string key)
+
+    function showMessage(key) {
+        const row = messageList.model.indexOfKey(key);
+        if (row < 0) {
+            root.shell.trigger("showDistantMessage", { "key": key });
+            return;
+        }
+        messageList.followsNewest = false;
+        messageList.positionViewAtIndex(row, ListView.Center);
+        messageList.updateUnseen();
+        Qt.callLater(root.highlighted, key);
+    }
+
+    onPositionChanged: {
+        const row = messageList.model.indexOfKey(position.key ?? "");
+        if (row >= 0 && messageList.followsNewest)
+            Qt.callLater(messageList.showFirstUnread, row);
     }
 
     function requestEarlier() {
@@ -51,15 +112,79 @@ Item {
     ListView {
         id: messageList
         objectName: "chatMessages"
-        anchors.top: appBar.bottom
-        anchors.topMargin: root.playerHeight
+        anchors.top: pinnedBar.bottom
         anchors.left: parent.left
+        anchors.leftMargin: root.insetLeft
         anchors.right: parent.right
+        anchors.rightMargin: root.insetRight
         anchors.bottom: bottomArea.top
         clip: true
         verticalLayoutDirection: ListView.BottomToTop
-        boundsBehavior: Flickable.StopAtBounds
+        boundsBehavior: root.nextChatOffered ? Flickable.DragOverBounds : Flickable.StopAtBounds
         reuseItems: true
+
+        property bool followsNewest: true
+        property string lastSeenKey
+        property int unseenCount: 0
+
+        function updateUnseen() {
+            if (count === 0) {
+                lastSeenKey = "";
+                unseenCount = 0;
+                return;
+            }
+            if (followsNewest || atYEnd)
+                lastSeenKey = model.get(0).key;
+            unseenCount = Math.max(0, model.indexOfKey(lastSeenKey));
+        }
+
+        function showFirstUnread(row) {
+            followsNewest = false;
+            positionViewAtIndex(row, ListView.End);
+            followsNewest = atYEnd;
+            if (!followsNewest && row + 1 < count)
+                lastSeenKey = model.get(row + 1).key;
+            updateUnseen();
+        }
+
+        function showNewest() {
+            followsNewest = true;
+            positionViewAtBeginning();
+            updateUnseen();
+        }
+
+        function keepNewest() {
+            if (followsNewest && !moving)
+                positionViewAtBeginning();
+            updateUnseen();
+        }
+
+        onMovementStarted: followsNewest = false
+        onMovementEnded: {
+            followsNewest = atYEnd;
+            updateUnseen();
+        }
+        onAtYEndChanged: {
+            if (atYEnd)
+                updateUnseen();
+        }
+        onCountChanged: Qt.callLater(keepNewest)
+        onHeightChanged: Qt.callLater(keepNewest)
+        onOriginYChanged: Qt.callLater(keepNewest)
+
+        property bool nextChatPulled: false
+
+        onVerticalOvershootChanged: {
+            if (dragging)
+                nextChatPulled = root.nextChatOffered && verticalOvershoot >= root.nextChatPullHeight;
+        }
+        onDraggingChanged: {
+            if (dragging)
+                return;
+            if (nextChatPulled)
+                root.shell.trigger("openNextChat", {});
+            nextChatPulled = false;
+        }
         cacheBuffer: 320
         topMargin: 4
         bottomMargin: 8
@@ -84,6 +209,80 @@ Item {
         }
     }
 
+    Item {
+        id: nextChatControl
+        readonly property real pull: root.nextChatOffered ? Math.max(0, messageList.verticalOvershoot) : 0
+        readonly property real progress: Math.max(0.1, Math.min(1, pull / root.nextChatPullHeight))
+        readonly property bool expanded: messageList.nextChatPulled
+        readonly property bool hasChat: (root.nextChat.title ?? "").length > 0
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: bottomArea.top
+        width: parent.width
+        height: root.nextChatPullHeight
+        visible: pull > 0
+        opacity: Math.min(1, pull / 10)
+
+        Rectangle {
+            id: nextChatCircle
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            width: 56
+            height: 56
+            radius: (root.nextChat.folder ?? false) ? 14 : 28
+            scale: nextChatControl.expanded ? 1 : nextChatControl.progress
+            color: MD.Token.color.secondary_container
+
+            Behavior on scale {
+                enabled: nextChatControl.expanded
+                NumberAnimation {
+                    duration: 180
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            MD.Icon {
+                anchors.centerIn: parent
+                visible: !nextChatControl.expanded || !nextChatControl.hasChat
+                name: nextChatControl.expanded ? MD.Token.icon.check : MD.Token.icon.arrow_upward
+                size: 24
+                color: MD.Token.color.on_secondary_container
+            }
+
+            PeerAvatar {
+                anchors.fill: parent
+                visible: nextChatControl.expanded && nextChatControl.hasChat
+                size: 56
+                uri: root.nextChat.avatar ?? ""
+                initials: root.nextChat.initials ?? ""
+                colorIndex: root.nextChat.colorIndex ?? 0
+            }
+        }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 8
+            width: nextChatTitle.width + 24
+            height: 26
+            radius: 13
+            visible: nextChatControl.expanded
+            color: MD.Token.color.secondary_container
+
+            MD.Text {
+                id: nextChatTitle
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, nextChatControl.width - 80)
+                text: nextChatControl.hasChat ? root.nextChat.title : (root.nextChat.emptyTitle ?? "")
+                typescale: MD.Token.typescale.label_medium
+                color: MD.Token.color.on_secondary_container
+                maximumLineCount: 1
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
+        }
+    }
+
     EmptyState {
         anchors.centerIn: messageList
         width: messageList.width - 64
@@ -94,16 +293,83 @@ Item {
     }
 
     MD.FAB {
+        id: scrollButton
         objectName: "chatScrollDown"
         anchors.right: parent.right
         anchors.bottom: bottomArea.top
-        anchors.rightMargin: 12
+        anchors.rightMargin: root.insetRight + 12
         anchors.bottomMargin: 12
         mdState.type: MD.Enum.FABSmall
         color: MD.Enum.FABColorSurface
         visible: !messageList.atYEnd && messageList.count > 0
         icon.name: MD.Token.icon.keyboard_arrow_down
-        onClicked: messageList.positionViewAtBeginning()
+        onClicked: messageList.showNewest()
+    }
+
+    UnreadBadge {
+        objectName: "chatUnseenCount"
+        anchors.horizontalCenter: scrollButton.horizontalCenter
+        anchors.verticalCenter: scrollButton.top
+        size: 20
+        count: scrollButton.visible ? messageList.unseenCount : 0
+    }
+
+    Rectangle {
+        id: pinnedBar
+        objectName: "chatPinned"
+        anchors.top: appBar.bottom
+        anchors.topMargin: root.playerHeight
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: visible ? 48 : 0
+        visible: (root.pinned.key ?? "").length > 0
+        color: MD.Token.color.surface_container_low
+
+        TouchRow {
+            anchors.fill: parent
+            anchors.leftMargin: root.insetLeft
+            anchors.rightMargin: root.insetRight
+            leftPadding: 16
+            rightPadding: 16
+            onClicked: root.showMessage(root.pinned.key)
+
+            contentItem: Item {
+                RowIcon {
+                    id: pinnedIcon
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: MD.Token.icon.push_pin
+                    size: 20
+                    color: MD.Token.color.primary
+                }
+
+                Column {
+                    anchors.left: pinnedIcon.right
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    MD.Text {
+                        width: parent.width
+                        text: root.tr("Conversation.PinnedMessage", "Pinned Message")
+                        typescale: MD.Token.typescale.label_large
+                        color: MD.Token.color.primary
+                        maximumLineCount: 1
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
+                    }
+
+                    MD.Text {
+                        width: parent.width
+                        text: root.pinned.text ?? ""
+                        typescale: MD.Token.typescale.body_medium
+                        color: MD.Token.color.on_surface_variant
+                        maximumLineCount: 1
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -117,13 +383,17 @@ Item {
 
         Item {
             anchors.left: parent.left
+            anchors.leftMargin: root.insetLeft
             anchors.right: parent.right
+            anchors.rightMargin: root.insetRight
             anchors.bottom: parent.bottom
             height: root.appBarHeight
+            visible: !root.selecting
 
             MD.IconButton {
                 id: backButton
                 objectName: "chatBack"
+                visible: root.displaysBack
                 anchors.left: parent.left
                 anchors.leftMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
@@ -135,11 +405,11 @@ Item {
             TouchRow {
                 id: titleArea
                 objectName: "chatTitle"
-                anchors.left: backButton.right
+                anchors.left: root.displaysBack ? backButton.right : parent.left
                 anchors.right: moreButton.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                leftPadding: 4
+                leftPadding: root.displaysBack ? 4 : 16
                 rightPadding: 8
                 verticalPadding: 0
                 onClicked: root.shell.trigger("openProfile", {})
@@ -198,6 +468,66 @@ Item {
                 onClicked: root.shell.trigger("more", root.sourceRect(moreButton))
             }
         }
+
+        Item {
+            objectName: "chatSelectionBar"
+            anchors.left: parent.left
+            anchors.leftMargin: root.insetLeft
+            anchors.right: parent.right
+            anchors.rightMargin: root.insetRight
+            anchors.bottom: parent.bottom
+            height: root.appBarHeight
+            visible: root.selecting
+
+            MD.IconButton {
+                id: selectionClose
+                anchors.left: parent.left
+                anchors.leftMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                icon.name: MD.Token.icon.close
+                icon.color: root.pageTheme.appBarText
+                onClicked: root.selectedKeys = ({})
+            }
+
+            MD.Text {
+                anchors.left: selectionClose.right
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.selectedCount
+                typescale: MD.Token.typescale.title_large
+                color: root.pageTheme.appBarText
+                wrapMode: Text.NoWrap
+            }
+
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+
+                MD.IconButton {
+                    id: selectionCopy
+                    visible: root.sharesMessages
+                    icon.name: MD.Token.icon.content_copy
+                    icon.color: root.pageTheme.appBarText
+                    onClicked: root.triggerSelection("copySelected", selectionCopy)
+                }
+
+                MD.IconButton {
+                    id: selectionForward
+                    visible: root.sharesMessages
+                    icon.name: MD.Token.icon.forward
+                    icon.color: root.pageTheme.appBarText
+                    onClicked: root.triggerSelection("forwardSelected", selectionForward)
+                }
+
+                MD.IconButton {
+                    id: selectionDelete
+                    icon.name: MD.Token.icon.delete
+                    icon.color: root.pageTheme.appBarText
+                    onClicked: root.triggerSelection("deleteSelected", selectionDelete)
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -212,10 +542,13 @@ Item {
         Column {
             id: bottomColumn
             anchors.left: parent.left
+            anchors.leftMargin: root.insetLeft
             anchors.right: parent.right
+            anchors.rightMargin: root.insetRight
             anchors.top: parent.top
 
             Item {
+                id: replyBar
                 width: parent.width
                 height: 48
                 visible: (root.reply.text ?? "").length > 0 || (root.reply.author ?? "").length > 0
@@ -268,6 +601,12 @@ Item {
                     }
                 }
 
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !(root.reply.editing ?? false)
+                    onClicked: root.shell.trigger("replyOptions", root.sourceRect(replyBar))
+                }
+
                 MD.IconButton {
                     id: replyClose
                     objectName: "chatReplyClose"
@@ -297,13 +636,24 @@ Item {
                 MD.Text {
                     anchors.centerIn: parent
                     width: parent.width - 32
+                    visible: root.panelAction.length === 0
                     horizontalAlignment: Text.AlignHCenter
-                    text: root.pageState.readOnlyTitle ?? ""
+                    text: root.panel.title ?? ""
                     typescale: MD.Token.typescale.label_large
                     color: MD.Token.color.on_surface_variant
-                    maximumLineCount: 1
-                    wrapMode: Text.NoWrap
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
                     elide: Text.ElideRight
+                }
+
+                MD.Button {
+                    objectName: "chatPanelAction"
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 32, 420)
+                    visible: root.panelAction.length > 0
+                    mdState.type: root.panelAction === "toggleMute" ? MD.Enum.BtText : (root.panelAction === "deleteChat" ? MD.Enum.BtFilledTonal : MD.Enum.BtFilled)
+                    text: root.panel.title ?? ""
+                    onClicked: root.shell.trigger("panel", { "action": root.panelAction })
                 }
             }
         }
@@ -311,7 +661,10 @@ Item {
 
     property int composerRevision: pageState.composerRevision ?? 0
     property int scrollRevision: pageState.scrollRevision ?? 0
+    property int focusRevision: pageState.focusRevision ?? 0
+
+    onFocusRevisionChanged: composer.focusInput()
 
     onComposerRevisionChanged: composer.setText(root.pageState.composerText ?? "")
-    onScrollRevisionChanged: messageList.positionViewAtBeginning()
+    onScrollRevisionChanged: Qt.callLater(messageList.showNewest)
 }

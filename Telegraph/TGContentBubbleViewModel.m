@@ -25,6 +25,7 @@
 
 #import "TGReplyHeaderTextModel.h"
 #import "TGReplyHeaderPhotoModel.h"
+#import "TGSpoilerThumbnail.h"
 #import "TGReplyHeaderVideoModel.h"
 #import "TGReplyHeaderAudioModel.h"
 #import "TGReplyHeaderFileModel.h"
@@ -33,6 +34,8 @@
 #import "TGReplyHeaderStickerModel.h"
 #import "TGReplyHeaderActionModel.h"
 #import "TGPollMediaAttachment.h"
+#import "TGStructuredMediaAttachment.h"
+#import "TGStoryMediaAttachment.h"
 
 #import "TGArticleWebpageFooterModel.h"
 
@@ -59,6 +62,7 @@ static const CGFloat TGContentBubbleBrandedChecksSpacing = 3.0f;
 static const CGFloat TGContentBubbleTailWidth = 6.0f;
 static const CGFloat TGContentBubbleCheckSize = 11.0f;
 static const CGFloat TGContentBubbleSecondCheckOffset = 4.0f;
+static const CGFloat TGContentBubbleMaterialTimeRowSpacing = 1.5f;
 static const CGFloat TGContentBubbleTelegramEditedSpacing = 4.0f;
 static const CGFloat TGContentBubbleTelegramAvatarWidth = 40.0f;
 static const CGFloat TGContentBubbleTelegramOutgoingInset = 12.0f;
@@ -77,6 +81,7 @@ bool debugShowMessageIds = false;
     
     TGModernImageViewModel *_broadcastIconModel;
     TGModernImageViewModel *_infoBackgroundModel;
+    CGFloat _materialVerticalInset;
     CGPoint _itemPosition;
     
     TGModernButtonViewModel *_actionButtonModel;
@@ -373,6 +378,7 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
             _messageViewsModel.presentation = context.presentation;
             _messageViewsModel.type = _incomingAppearance ? TGMessageViewsViewTypeIncoming : TGMessageViewsViewTypeOutgoing;
             _messageViewsModel.count = _messageViews.viewCount;
+            _messageViewsModel.forwardCount = _messageViews.forwardCount;
             [self addSubmodel:_messageViewsModel];
             _messageViewsModel.hidden = _deliveryState != TGMessageDeliveryStateDelivered;
             [_messageViewsModel sizeToFit];
@@ -524,6 +530,14 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
 
 + (TGReplyHeaderModel *)contentReplyHeaderModelFromMessage:(TGMessage *)replyHeader peer:(id)peer incoming:(bool)incoming system:(bool)system presentation:(TGPresentation *)presentation
 {
+    TGReplyHeaderModel *model = [self uncoveredReplyHeaderModelFromMessage:replyHeader peer:peer incoming:incoming system:system presentation:presentation];
+    if ([TGSpoilerThumbnail coversMessage:replyHeader] && [model isKindOfClass:[TGReplyHeaderImageModel class]])
+        [(TGReplyHeaderImageModel *)model coverThumbnailWithSpoiler];
+    return model;
+}
+
++ (TGReplyHeaderModel *)uncoveredReplyHeaderModelFromMessage:(TGMessage *)replyHeader peer:(id)peer incoming:(bool)incoming system:(bool)system presentation:(TGPresentation *)presentation
+{
     bool isSecret = [replyHeader hasSelfDestructMedia];
     for (id attachment in replyHeader.mediaAttachments)
     {
@@ -563,6 +577,14 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
         else if ([attachment isKindOfClass:[TGContactMediaAttachment class]])
         {
             return [[TGReplyHeaderContactModel alloc] initWithPeer:peer incoming:incoming system:system presentation:presentation];
+        }
+        else if ([attachment isKindOfClass:[TGStoryMediaAttachment class]])
+        {
+            return [[TGReplyHeaderTextModel alloc] initWithPeer:peer text:TGLocalized(@"Message.Story") incoming:incoming system:system presentation:presentation];
+        }
+        else if ([attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+        {
+            return [[TGReplyHeaderTextModel alloc] initWithPeer:peer text:[(TGStructuredMediaAttachment *)attachment previewText] incoming:incoming system:system presentation:presentation];
         }
         else if ([attachment isKindOfClass:[TGPollMediaAttachment class]])
         {
@@ -852,6 +874,7 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     
     if (_messageViewsModel != nil) {
         _messageViewsModel.count = message.viewCount.viewCount;
+        _messageViewsModel.forwardCount = message.viewCount.forwardCount;
         CGFloat previousWidth = _messageViewsModel.frame.size.width;
         [_messageViewsModel sizeToFit];
         if (ABS(previousWidth - _messageViewsModel.frame.size.width) > FLT_EPSILON) {
@@ -1085,7 +1108,10 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
                 _progressModel = [[TGModernClockProgressViewModel alloc] initWithType:_incomingAppearance ? TGModernClockProgressTypeIncomingClock : TGModernClockProgressTypeOutgoingClock];
                 _progressModel.presentation = _context.presentation;
                 _progressModel.hidden = [self hidesMessageInfo];
-                if (_incomingAppearance) {
+                if ([self usesMaterialStatusLayout]) {
+                    CGPoint progressOrigin = [self materialStatusLayoutForBubbleFrame:_backgroundModel.frame].progressOrigin;
+                    _progressModel.frame = CGRectMake(progressOrigin.x, progressOrigin.y, 15.0f, 15.0f);
+                } else if (_incomingAppearance) {
                     _progressModel.frame = CGRectMake(CGRectGetMaxX(_backgroundModel.frame) - _dateModel.frame.size.width - 27.0f - layoutConstants->rightInset - unsentOffset + (TGIsPad() ? 12.0f : 0.0f) - signatureSize, _contentModel.frame.origin.y + _contentModel.frame.size.height - 17 + 1.0f, 15, 15);
                 } else {
                     _progressModel.frame = CGRectMake(CGRectGetMaxX(_backgroundModel.frame) - 23.0f - layoutConstants->rightInset - unsentOffset + (TGIsPad() ? 12.0f : 0.0f) - signatureSize, _contentModel.frame.origin.y + _contentModel.frame.size.height - 17 + 1.0f, 15, 15);
@@ -1504,6 +1530,32 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     return ![TGPresentation brandedIOS6Style] && ![TGPresentation classicTelegramStyle] && ![TGPresentation messagesStyle] && ![_authorPeer isKindOfClass:[TGConversation class]] && _messageViewsModel == nil;
 }
 
+- (bool)usesMaterialStatusLayout
+{
+    return [TGPresentation materialStyle] && [self usesInlineMessageLayout];
+}
+
+- (CGFloat)materialStatusWidth
+{
+    CGFloat dateWidth = _dateModel.frame.size.width;
+    if (_checkFirstModel == nil)
+        return dateWidth + (_incomingAppearance ? 10.0f : 7.0f);
+    return dateWidth + (_incomingAppearance ? 22.0f : 25.0f);
+}
+
+- (TGMaterialMessageStatusLayout)materialStatusLayoutForBubbleFrame:(CGRect)bubbleFrame
+{
+    CGFloat capHeight = (CGFloat)CTFontGetCapHeight([TGModernDateViewModel inlineDateFont]);
+    return TGMaterialMessageStatusLayoutMake(bubbleFrame, !_incomingAppearance, _checkFirstModel != nil, _dateModel.frame.size, capHeight, [self discussionCommentsFooterHeight] + _materialVerticalInset);
+}
+
+- (CGFloat)timeRowSpacingForTextModel:(TGModernTextViewModel *)textModel
+{
+    if (![self usesMaterialStatusLayout] || !textModel.containsEmptyNewline)
+        return 0.0f;
+    return TGContentBubbleMaterialTimeRowSpacing;
+}
+
 - (bool)hidesMessageInfo
 {
     return [TGPresentation messagesStyle] && _messageViewsModel == nil && _authorSignature.length == 0 && ![self isAuthoredByCurrentChannel] && !_deletedMarked;
@@ -1646,6 +1698,7 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     UIEdgeInsets messagesTextInsets = messagesStyle ? [TGMessagesStyle bubbleTextInsetsOutgoing:!_incomingAppearance] : UIEdgeInsetsZero;
     CGFloat contentVerticalPadding = telegramStyle ? 5.0f : (messagesStyle ? 6.0f : TGMessageFontMetric(6.0f));
     bool inlineMessageLayout = [self usesInlineMessageLayout];
+    bool materialStatusLayout = [self usesMaterialStatusLayout];
     bool hasReactions = [self reactionsShareTimeRow];
     OGConversationAppearance *brandedAppearance = brandedIOS6Style ? [TGPresentation brandedIOS6ConversationAppearance] : nil;
     UIEdgeInsets brandedBubbleInsets = brandedIOS6Style ? [TGPresentation brandedIOS6BubbleImageInsetsOutgoing:!_incomingAppearance] : UIEdgeInsetsZero;
@@ -1734,7 +1787,7 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     
     CGFloat infoWidth = 0.0f;
     if (inlineMessageLayout) {
-        infoWidth = _dateModel.frame.size.width + 10.0f + (_incoming ? 0.0f : 12.0f);
+        infoWidth = materialStatusLayout ? [self materialStatusWidth] : _dateModel.frame.size.width + 10.0f + (_incoming ? 0.0f : 12.0f);
         if (_editedLabelModel != nil)
             infoWidth += _editedLabelModel.frame.size.width + 4.0f;
         if (hasSignature)
@@ -1945,7 +1998,9 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
         minimumBackgroundHeight = webpageOnly ? 0.0f : (_hasAvatar ? 42.0f : 31.0f);
     else if (_hasAvatar && webPageSize.height <= FLT_EPSILON)
         minimumBackgroundHeight = 44.0f;
-    CGRect backgroundFrame = CGRectMake(_incomingAppearance ? (avatarOffset + layoutConstants->leftInset) : (containerSize.width - backgroundWidth - layoutConstants->rightInset - unsentOffset), topSpacing, backgroundWidth, MAX(minimumBackgroundHeight, headerSize.height + contentSize.height + backgroundVerticalPadding));
+    CGFloat naturalBackgroundHeight = headerSize.height + contentSize.height + backgroundVerticalPadding;
+    _materialVerticalInset = materialStatusLayout && contentSize.height > FLT_EPSILON ? TGRetinaFloor(MAX(0.0f, minimumBackgroundHeight - naturalBackgroundHeight) / 2.0f) : 0.0f;
+    CGRect backgroundFrame = CGRectMake(_incomingAppearance ? (avatarOffset + layoutConstants->leftInset) : (containerSize.width - backgroundWidth - layoutConstants->rightInset - unsentOffset), topSpacing, backgroundWidth, MAX(minimumBackgroundHeight, naturalBackgroundHeight));
     if (_incomingAppearance && _editing)
         backgroundFrame.origin.x += 42.0f;
     
@@ -1968,9 +2023,11 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
 
     CGSize previousContentModelSize = _contentModel.frame.size;
     CGFloat contentWidth = MAX(32.0f, backgroundFrame.size.width - contentLeftInset - contentTrailingInset);
-    if (inlineMessageLayout)
+    if (materialStatusLayout)
+        contentWidth = MAX(32.0f, backgroundFrame.size.width - backgroundHorizontalChrome + (_incomingAppearance ? 2.0f : 4.0f));
+    else if (inlineMessageLayout)
         contentWidth = hasReactions ? MAX(32.0f, backgroundFrame.size.width - backgroundHorizontalChrome) : MAX(32.0f, MAX(headerSize.width, contentSize.width) + 2.0f + (_incomingAppearance ? 0.0f : 5.0f));
-    CGFloat contentTop = inlineMessageLayout ? topSpacing + 2.0f : (brandedIOS6Style ? (topSpacing + brandedBubbleInsets.top + brandedBubblePadding.top - layoutConstants->textBubbleTextOffsetTop) : (topSpacing + contentVerticalPadding - layoutConstants->textBubbleTextOffsetTop));
+    CGFloat contentTop = inlineMessageLayout ? topSpacing + 2.0f + _materialVerticalInset : (brandedIOS6Style ? (topSpacing + brandedBubbleInsets.top + brandedBubblePadding.top - layoutConstants->textBubbleTextOffsetTop) : (topSpacing + contentVerticalPadding - layoutConstants->textBubbleTextOffsetTop));
     CGFloat contentBottomPadding = inlineMessageLayout ? 5.0f : layoutConstants->textBubbleTextOffsetTop;
     CGFloat contentHeight = MAX(headerSize.height + contentSize.height + contentBottomPadding, (_hasAvatar && webPageSize.height <= FLT_EPSILON) ? 30.0f : (webpageOnly ? 0.0f : 14.0f)) + webPageSize.height + reactionsBlockHeight;
     if (!brandedIOS6Style && !inlineMessageLayout)
@@ -2062,6 +2119,13 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
         else
             dateY = TGRetinaFloor(reactionsTop + CGRectGetMinY(reactionsLayout.trailingFrame));
     }
+    TGMaterialMessageStatusLayout materialStatus = {};
+    if (materialStatusLayout)
+    {
+        materialStatus = [self materialStatusLayoutForBubbleFrame:backgroundFrame];
+        dateX = materialStatus.dateOrigin.x - _contentModel.frame.origin.x;
+        dateY = materialStatus.dateOrigin.y - _contentModel.frame.origin.y;
+    }
     CGFloat brandedFooterTop = 0.0f;
     if (brandedIOS6Style && [self brandedCommentsFooterTop:&brandedFooterTop bubbleFrame:backgroundFrame])
     {
@@ -2104,7 +2168,9 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     
     CGFloat dateBaselineY = CGRectGetMaxY(_dateModel.frame);
     if (_progressModel != nil) {
-        if (!brandedIOS6Style && !inlineMessageLayout && !_incomingAppearance) {
+        if (materialStatusLayout) {
+            _progressModel.frame = CGRectMake(materialStatus.progressOrigin.x, materialStatus.progressOrigin.y, 15.0f, 15.0f);
+        } else if (!brandedIOS6Style && !inlineMessageLayout && !_incomingAppearance) {
             CGFloat clockSize = TGMessageFontMetric(15.0f);
             _progressModel.frame = CGRectMake(_contentModel.frame.origin.x + infoRight - clockSize, _contentModel.frame.origin.y + dateBaselineY - CGRound((dateCapHeight + clockSize) / 2.0f), clockSize, clockSize);
         } else if (_incomingAppearance) {
@@ -2149,7 +2215,7 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
     CGFloat checkHeight = brandedIOS6Style ? TGContentBubbleCheckSize : TGMessageFontMetric(TGContentBubbleCheckSize);
     CGFloat checksY = brandedIOS6Style ? CGFloor(CGRectGetMidY(_dateModel.frame) - 5.5f) : (dateBaselineY - CGRound((dateCapHeight + checkHeight) / 2.0f));
     if (inlineMessageLayout)
-        checksY = contentHeight - 14.0f + TGScreenPixel + dateY - inlineDateY;
+        checksY = contentHeight - 16.0f + TGScreenPixel + dateY - inlineDateY;
     CGFloat secondCheckRightInset = checkWidth;
     CGFloat firstCheckRightInset = brandedIOS6Style ? TGContentBubbleBrandedChecksWidth : (secondCheckRightInset + TGMessageFontMetric(TGContentBubbleSecondCheckOffset));
     if (inlineMessageLayout) {
@@ -2157,6 +2223,12 @@ static char TGContentBubbleViewModelDoubleTapRecognizerPoolKey;
         secondCheckRightInset = 13.0f;
         checkWidth = 12.0f;
         checkHeight = 11.0f;
+    }
+    if (materialStatusLayout) {
+        CGFloat contentMaxX = CGRectGetMaxX(_contentModel.frame);
+        checksY = materialStatus.firstCheckOrigin.y - _contentModel.frame.origin.y;
+        firstCheckRightInset = contentMaxX - materialStatus.firstCheckOrigin.x;
+        secondCheckRightInset = contentMaxX - materialStatus.secondCheckOrigin.x;
     }
     if (telegramStyle && _checkFirstModel != nil) {
         checkWidth = _checkFirstModel.image.size.width;

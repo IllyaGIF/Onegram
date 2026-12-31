@@ -28,6 +28,7 @@
 @property (nonatomic) bool transparent;
 @property (nonatomic) bool groupedInTelegramStyle;
 @property (nonatomic) bool ignoreSeparatorInset;
+@property (nonatomic, copy) NSString *linkAlias;
 @property (nonatomic, copy) bool (^canBeMovedToSectionAtIndex)(NSUInteger, NSUInteger);
 @property (nonatomic, strong) TGPresentation *presentation;
 
@@ -42,6 +43,7 @@
 - (TGCollectionItemView *)dequeueItemView:(PSUICollectionView *)collectionView registeredIdentifiers:(NSMutableSet *)registeredIdentifiers forIndexPath:(NSIndexPath *)indexPath;
 - (CGSize)itemSizeForContainerSize:(CGSize)containerSize;
 - (bool)scalesWithInterface;
+- (bool)spansContainerWidth;
 - (CGSize)itemSizeForContainerSize:(CGSize)containerSize safeAreaInset:(UIEdgeInsets)safeAreaInset;
 
 - (void)bindView:(TGCollectionItemView *)view;

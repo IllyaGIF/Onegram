@@ -58,5 +58,7 @@ extern NSString *const TGOnegramUpdaterStateChangedNotification;
 - (void)checkForUpdatesIfNeeded;
 - (void)installLatestRelease;
 - (void)cancel;
+- (void)finishInstallation;
+- (void)restart;
 
 @end

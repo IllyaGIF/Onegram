@@ -6,6 +6,7 @@
 @class TLPeerNotifySettings;
 @class TLBotInfo;
 @class TLDocument;
+@class TGCachedUserData;
 
 @interface TLUserFull$userFull : TLUserFull
 
@@ -26,5 +27,10 @@
 @property (nonatomic, strong) id business_location;
 @property (nonatomic, strong) id business_intro;
 @property (nonatomic, strong) id bot_verification;
+@property (nonatomic) int32_t flags2;
+@property (nonatomic, strong) TLPhoto *personal_photo;
+@property (nonatomic, strong) id note;
+
+- (TGCachedUserData *)updateContactFieldsInCachedData:(TGCachedUserData *)data;
 
 @end

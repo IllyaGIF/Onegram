@@ -136,8 +136,18 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
     if (count == 0)
         return;
     NSMutableArray *views = [[NSMutableArray alloc] initWithCapacity:MIN((NSUInteger)count, limit)];
-    for (CFIndex index = count - 1; index >= 0 && views.count < limit; index--)
-        [views addObject:(__bridge TGAnimatedStickerView *)CFArrayGetValueAtIndex(_views, index)];
+    NSUInteger limitedViewCount = 0;
+    for (CFIndex index = count - 1; index >= 0; index--)
+    {
+        TGAnimatedStickerView *view = (__bridge TGAnimatedStickerView *)CFArrayGetValueAtIndex(_views, index);
+        if (!view.ignoresPlayingLimit)
+        {
+            if (limitedViewCount >= limit)
+                continue;
+            limitedViewCount++;
+        }
+        [views addObject:view];
+    }
     for (TGAnimatedStickerView *view in views)
         [view tick];
 }
@@ -317,6 +327,23 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
     [TGAnimatedStickerDownloads ensureFileForDocument:document path:filePath completion:^(bool success)
     {
         completion(success ? filePath : nil);
+    }];
+}
+
++ (void)prepareFramesForDocument:(TGDocumentMediaAttachment *)document pointSize:(CGSize)pointSize
+{
+    CGSize pixelSize = [self pixelSizeForPointSize:pointSize];
+    if (document == nil || CGSizeEqualToSize(pixelSize, CGSizeZero))
+        return;
+    NSString *key = [self animationKeyForDocument:document];
+    [self ensureFileForDocument:document completion:^(NSString *filePath)
+    {
+        if (filePath == nil)
+            return;
+        [[OGStickerWorker preparationWorker] perform:^
+        {
+            [[TGAnimatedStickerFrames framesWithKey:key filePath:filePath pixelSize:pixelSize] renderRemainingFramesCancelled:nil];
+        }];
     }];
 }
 
@@ -514,6 +541,16 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
     [self loadIfNeeded];
 }
 
+- (bool)framesComplete
+{
+    return _frames != nil && [_frames isComplete];
+}
+
+- (bool)playbackAdvanced
+{
+    return _frameIndex != 0;
+}
+
 - (void)restart
 {
     _playing = true;
@@ -522,6 +559,14 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
     _restartPending = true;
     [self prepareFramesIfNeeded];
     [self updateRegistration];
+}
+
+- (void)setLoops:(bool)loops
+{
+    if (_loops == loops)
+        return;
+    _loops = loops;
+    _playbackStartTime = 0.0;
 }
 
 - (void)setPlaying:(bool)playing
@@ -541,9 +586,8 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
     [self updateRegistration];
 }
 
-- (CGSize)targetPixelSize
++ (CGSize)pixelSizeForPointSize:(CGSize)size
 {
-    CGSize size = self.bounds.size;
     if (size.width < 1.0f || size.height < 1.0f)
         return CGSizeZero;
     CGFloat pointSide = MAX(size.width, size.height);
@@ -558,7 +602,7 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
     [super layoutSubviews];
     _placeholderView.frame = self.bounds;
     _frameLayer.frame = self.bounds;
-    CGSize pixelSize = [self targetPixelSize];
+    CGSize pixelSize = [TGAnimatedStickerView pixelSizeForPointSize:self.bounds.size];
     if (_frames != nil && !CGSizeEqualToSize(pixelSize, _framesPixelSize))
     {
         [self cancelFramePreparation];
@@ -619,7 +663,7 @@ static const CGFloat TGAnimatedStickerPixelSideQuantum = 32.0f;
 {
     if (self.window == nil || _filePath == nil || _frames != nil || _waitingForFile)
         return;
-    CGSize pixelSize = [self targetPixelSize];
+    CGSize pixelSize = [TGAnimatedStickerView pixelSizeForPointSize:self.bounds.size];
     if (CGSizeEqualToSize(pixelSize, CGSizeZero))
         return;
     if (![[NSFileManager defaultManager] fileExistsAtPath:_filePath])

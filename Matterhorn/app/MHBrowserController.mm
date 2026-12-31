@@ -1,9 +1,14 @@
 #import "MHBrowserController.h"
+
+#import "MHSystemSupport.h"
+
+#import "MHDeviceCenter.h"
+#import "MHFormArea.h"
+#import "MHNotificationPresenter.h"
 #import "MHLayerTree.h"
+#import "MHRefreshLink.h"
 
 #import <QuartzCore/QuartzCore.h>
-
-#import "../../OnegramRuntime/OGDiagnostics.h"
 
 #include <mach/mach.h>
 
@@ -14,6 +19,11 @@ namespace {
 
 constexpr int kTileSize = 256;
 constexpr CGFloat kBarHeight = 44;
+constexpr NSUInteger kMaximumChosenScales = 32;
+constexpr CGFloat kToolbarButtonWidth = 64;
+constexpr CGFloat kToolbarGlyphSide = 24;
+constexpr CGFloat kToolbarHighlightedAlpha = 0.4f;
+constexpr CGFloat kToolbarDisabledAlpha = 0.3f;
 constexpr CGFloat kMainButtonHeight = 44;
 constexpr CGFloat kMainButtonSideInset = 8;
 constexpr CGFloat kMainButtonVerticalInset = 6;
@@ -36,11 +46,98 @@ constexpr unsigned long long kPreparedMiniAppMemoryShare = 3;
 constexpr CFTimeInterval kMiniAppTouchInterval = 10;
 constexpr CGFloat kLightHeaderLuminance = 0.705f;
 constexpr NSUInteger kDeviceStorageCapacity = 5 * 1024 * 1024;
+constexpr NSInteger kPromptFieldTag = 1;
+constexpr CGFloat kPromptFieldHeight = 31;
+constexpr CGFloat kPromptFieldSideInset = 12;
+constexpr CGFloat kPromptFieldBottomInset = 68;
 
 UINavigationController* retainedMiniAppNavigation = nil;
 MHBrowserController* retainedMiniAppBrowser = nil;
 NSTimer* retainedMiniAppSuspendTimer = nil;
 NSTimer* retainedMiniAppExpirationTimer = nil;
+bool tracingRequested = false;
+MHJsonReader fallbackJsonReader = NULL;
+MHJsonWriter fallbackJsonWriter = NULL;
+
+id jsonObjectFromData(NSData* data)
+{
+    if (![data length])
+        return nil;
+    if ([NSJSONSerialization class])
+        return [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingAllowFragments error:NULL];
+    return fallbackJsonReader ? fallbackJsonReader(data, NULL) : nil;
+}
+
+NSData* dataFromJsonContainer(id container)
+{
+    if (![container isKindOfClass:[NSDictionary class]] && ![container isKindOfClass:[NSArray class]])
+        return nil;
+    if (![NSJSONSerialization class])
+        return fallbackJsonWriter ? fallbackJsonWriter(container, NULL) : nil;
+    return [NSJSONSerialization isValidJSONObject:container] ? [NSJSONSerialization dataWithJSONObject:container options:0 error:NULL] : nil;
+}
+
+NSString* keyboardFrameNotification()
+{
+#if __IPHONE_OS_VERSION_MIN_REQUIRED < 50000
+    if (&UIKeyboardWillChangeFrameNotification == NULL)
+        return UIKeyboardWillShowNotification;
+#endif
+    return UIKeyboardWillChangeFrameNotification;
+}
+
+void disableScrollGestures(UIScrollView* scrollView)
+{
+    if ([scrollView respondsToSelector:@selector(panGestureRecognizer)]) {
+        scrollView.panGestureRecognizer.enabled = NO;
+        scrollView.pinchGestureRecognizer.enabled = NO;
+        return;
+    }
+    if (![scrollView respondsToSelector:@selector(gestureRecognizers)]) {
+        scrollView.scrollEnabled = NO;
+        scrollView.canCancelContentTouches = NO;
+        return;
+    }
+    for (UIGestureRecognizer* recognizer in scrollView.gestureRecognizers) {
+        if ([recognizer isKindOfClass:[UIPanGestureRecognizer class]] || [recognizer isKindOfClass:[UIPinchGestureRecognizer class]])
+            recognizer.enabled = NO;
+    }
+}
+
+void dismissFromPresenter(UIViewController* controller)
+{
+#if __IPHONE_OS_VERSION_MIN_REQUIRED < 50000
+    if (![controller respondsToSelector:@selector(presentingViewController)]) {
+        [controller dismissModalViewControllerAnimated:YES];
+        return;
+    }
+#endif
+    UIViewController* navigation = controller.navigationController;
+    UIViewController* presenter = navigation.presentingViewController ? navigation.presentingViewController : controller.presentingViewController;
+    [presenter dismissViewControllerAnimated:YES completion:nil];
+}
+
+UITextField* addPromptField(UIAlertView* alertView)
+{
+    if ([alertView respondsToSelector:@selector(setAlertViewStyle:)]) {
+        alertView.alertViewStyle = UIAlertViewStylePlainTextInput;
+        return [alertView textFieldAtIndex:0];
+    }
+    alertView.message = [alertView.message stringByAppendingString:@"\n\n"];
+    UITextField* field = [[[UITextField alloc] initWithFrame:CGRectZero] autorelease];
+    field.tag = kPromptFieldTag;
+    field.borderStyle = UITextBorderStyleRoundedRect;
+    field.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
+    [alertView addSubview:field];
+    return field;
+}
+
+UITextField* promptField(UIAlertView* alertView)
+{
+    if ([alertView respondsToSelector:@selector(textFieldAtIndex:)])
+        return [alertView textFieldAtIndex:0];
+    return (UITextField*)[alertView viewWithTag:kPromptFieldTag];
+}
 
 mh::app::TileViewport tileViewport(CGRect area, CGFloat tilePoints, int columns, int rows)
 {
@@ -52,6 +149,75 @@ mh::app::TileViewport tileViewport(CGRect area, CGFloat tilePoints, int columns,
         MIN(columns - 1, static_cast<int>(ceilf(CGRectGetMaxX(area) / tilePoints)) - 1),
         MIN(rows - 1, static_cast<int>(ceilf(CGRectGetMaxY(area) / tilePoints)) - 1)
     };
+}
+
+enum class ToolbarGlyph {
+    Back,
+    Forward,
+    Reload,
+    Stop,
+};
+
+void drawReloadGlyph(CGContextRef context)
+{
+    constexpr CGFloat center = kToolbarGlyphSide / 2;
+    constexpr CGFloat radius = 8;
+    constexpr CGFloat startAngle = 0.6f;
+    constexpr CGFloat endAngle = 5.6f;
+    constexpr CGFloat arrowLength = 5;
+    constexpr CGFloat arrowHalfWidth = 4;
+    const CGFloat outwardX = cosf(endAngle);
+    const CGFloat outwardY = sinf(endAngle);
+    const CGFloat endX = center + radius * outwardX;
+    const CGFloat endY = center + radius * outwardY;
+    CGContextAddArc(context, center, center, radius, startAngle, endAngle, 0);
+    CGContextStrokePath(context);
+    CGContextMoveToPoint(context, endX - arrowLength * outwardY, endY + arrowLength * outwardX);
+    CGContextAddLineToPoint(context, endX + arrowHalfWidth * outwardX, endY + arrowHalfWidth * outwardY);
+    CGContextAddLineToPoint(context, endX - arrowHalfWidth * outwardX, endY - arrowHalfWidth * outwardY);
+    CGContextClosePath(context);
+    CGContextFillPath(context);
+}
+
+UIImage* toolbarGlyphImage(ToolbarGlyph glyph, UIColor* color, CGFloat alpha)
+{
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(kToolbarGlyphSide, kToolbarGlyphSide), NO, 0);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSetAlpha(context, alpha);
+    CGContextBeginTransparencyLayer(context, NULL);
+    CGContextSetStrokeColorWithColor(context, color.CGColor);
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextSetLineWidth(context, 2);
+    CGContextSetLineCap(context, kCGLineCapRound);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    switch (glyph) {
+    case ToolbarGlyph::Back:
+        CGContextMoveToPoint(context, 15.5f, 3.5f);
+        CGContextAddLineToPoint(context, 7, 12);
+        CGContextAddLineToPoint(context, 15.5f, 20.5f);
+        CGContextStrokePath(context);
+        break;
+    case ToolbarGlyph::Forward:
+        CGContextMoveToPoint(context, 8.5f, 3.5f);
+        CGContextAddLineToPoint(context, 17, 12);
+        CGContextAddLineToPoint(context, 8.5f, 20.5f);
+        CGContextStrokePath(context);
+        break;
+    case ToolbarGlyph::Reload:
+        drawReloadGlyph(context);
+        break;
+    case ToolbarGlyph::Stop:
+        CGContextMoveToPoint(context, 5, 5);
+        CGContextAddLineToPoint(context, 19, 19);
+        CGContextMoveToPoint(context, 19, 5);
+        CGContextAddLineToPoint(context, 5, 19);
+        CGContextStrokePath(context);
+        break;
+    }
+    CGContextEndTransparencyLayer(context);
+    UIImage* image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
 }
 
 dispatch_queue_t engineClosingQueue()
@@ -136,7 +302,8 @@ BOOL miniAppEventNeedsUser(NSString* name)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         names = [[NSSet alloc] initWithObjects:@"web_app_open_popup", @"web_app_open_link", @"web_app_open_tg_link", @"web_app_open_invoice",
-            @"web_app_open_scan_qr_popup", @"web_app_request_write_access", @"web_app_request_phone", @"web_app_switch_inline_query", @"web_app_data_send", nil];
+            @"web_app_open_scan_qr_popup", @"web_app_request_write_access", @"web_app_request_phone", @"web_app_switch_inline_query", @"web_app_data_send",
+            @"web_app_biometry_request_access", @"web_app_biometry_request_auth", @"web_app_biometry_open_settings", nil];
     });
     return [names containsObject:name];
 }
@@ -156,10 +323,6 @@ NSDictionary* unavailableMiniAppReplies()
             @"web_app_exit_fullscreen": @[@"fullscreen_changed", @{@"is_fullscreen": @NO}],
             @"web_app_check_home_screen": @[@"home_screen_checked", @{@"status": @"unsupported"}],
             @"web_app_add_to_home_screen": @[@"home_screen_failed", unsupported],
-            @"web_app_biometry_get_info": @[@"biometry_info_received", unavailable],
-            @"web_app_biometry_request_access": @[@"biometry_info_received", unavailable],
-            @"web_app_biometry_request_auth": @[@"biometry_auth_requested", @{@"status": @"failed"}],
-            @"web_app_biometry_update_token": @[@"biometry_token_updated", @{@"status": @"failed"}],
             @"web_app_check_location": @[@"location_checked", unavailable],
             @"web_app_request_location": @[@"location_requested", unavailable],
             @"web_app_start_accelerometer": @[@"accelerometer_failed", unsupported],
@@ -304,7 +467,7 @@ mh::StringView viewOf(NSString* string)
         self.titleLabel.minimumFontSize = 11;
 #endif
         self.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 10);
-        self.layer.cornerRadius = 8;
+        roundCorners(self.layer, 8);
         self.hidden = YES;
         _progress = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
         [self addSubview:_progress];
@@ -352,7 +515,8 @@ mh::StringView viewOf(NSString* string)
     self.accessibilityLabel = title;
     self.enabled = [[data objectForKey:@"is_active"] isEqual:@YES];
     self.hidden = NO;
-    _progress.color = textColor;
+    if ([_progress respondsToSelector:@selector(setColor:)])
+        _progress.color = textColor;
     if (progress)
         [_progress startAnimating];
     else
@@ -374,11 +538,20 @@ public:
         CFRunLoopWakeUp(CFRunLoopGetMain());
     }
 
+    void setRefreshSource(CFRunLoopSourceRef source) { m_refreshSource = source; }
+
+    void hostWantsRefresh() override
+    {
+        CFRunLoopSourceSignal(m_refreshSource);
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    }
+
 private:
     CFRunLoopSourceRef m_source;
+    CFRunLoopSourceRef m_refreshSource { nullptr };
 };
 
-@interface MHBrowserController ()
+@interface MHBrowserController () <MHNotificationPresenterDelegate>
 + (void)clearRetainedMiniApp;
 + (void)retainMiniApp:(MHBrowserController*)browser navigation:(UINavigationController*)navigation activeInterval:(NSTimeInterval)activeInterval;
 + (void)closeRetainedMiniAppInBackground;
@@ -396,9 +569,14 @@ private:
 - (void)updateMiniAppBottomBarColor:(NSDictionary *)data;
 - (UIColor *)miniAppHeaderColor;
 - (void)drainMessages;
+- (void)applyMessage:(mh::app::HostMessage&)message;
+- (void)clearContent;
+- (void)rememberPageScale;
 - (void)applyState:(const mh::app::PageState&)state;
 - (void)resetContent:(const mh::app::PageState&)state address:(NSString*)address;
 - (void)applyPageZoom:(const mh::page::TouchZoom&)zoom;
+- (void)settlePageScale;
+- (void)rescalePage:(CGFloat)scale offset:(CGPoint)offset;
 - (void)trackPanTouches:(const MHPageTouch*)contacts count:(NSUInteger)count phase:(MHPageTouchPhase)phase;
 - (void)sendTouches:(const MHPageTouch*)contacts count:(NSUInteger)count phase:(MHPageTouchPhase)phase;
 - (void)beginPan:(const mh::page::PanGesture&)gesture;
@@ -420,14 +598,37 @@ private:
 - (void)removeStaleTiles;
 - (void)presentTilesIfVisibleComplete;
 - (void)updateToolbar;
+- (UIButton*)toolbarButtonWithGlyph:(ToolbarGlyph)glyph x:(CGFloat)x action:(SEL)action label:(NSString*)label;
 - (void)startEngine;
 - (void)showDialog:(mh::app::HostMessage&)message;
 - (void)reportScroll:(BOOL)force;
 - (mh::page::Screen)currentScreen;
+- (mh::page::ScreenOrientation)currentOrientation;
 - (void)applyTextInput:(const mh::page::TextInputState&)state;
 - (void)hideTextInput;
+- (void)showChoices:(const mh::page::ChoiceList&)list;
+- (void)hideChoices;
+- (void)showFilePicker:(const mh::page::FileRequest&)request;
+- (void)finishFiles:(NSArray*)files;
+- (void)hideFilePicker;
+- (UIToolbar*)createInputToolbar;
+- (UIReturnKeyType)returnKeyForInputType:(NSString*)type hint:(NSString*)hint;
+- (NSString*)defaultDialogCancelTitle;
+- (void)showNotice:(NSString*)text;
+- (void)presentDialogWithTitle:(NSString*)title message:(NSString*)message cancelTitle:(NSString*)cancelTitle acceptTitle:(NSString*)acceptTitle input:(NSString*)input;
+- (void)finishDialogAccepted:(BOOL)accepted input:(NSString*)input;
+- (void)dismissDialog;
+- (void)applyDeviceRequest:(mh::device::Request&)request;
+- (void)removePermissionQuestion:(uint32_t)identifier;
+- (void)showNextDialog;
+- (MHNotificationPresenter*)notificationPresenter;
+- (NSString*)questionForPermission:(mh::device::PermissionTopic)topic;
+- (NSString*)allowTitle;
+- (NSString*)refuseTitle;
 - (void)positionTextInput;
-- (void)sendTextInputFinished:(BOOL)finished submit:(BOOL)submit;
+- (void)sendTextInput:(mh::page::TextInputKey)key finished:(BOOL)finished;
+- (void)backspaceWithoutText;
+- (void)rememberInputText:(NSString*)text;
 - (void)formFieldChanged:(UITextField*)field;
 - (void)finishTextInput:(id)sender;
 - (void)keyboardChanged:(NSNotification*)notification;
@@ -436,10 +637,30 @@ private:
 - (void)applicationWillEnterForeground:(NSNotification*)notification;
 @end
 
+@interface MHFixedViewport : UIView
+@end
+
+@implementation MHFixedViewport
+
+- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
+{
+    UIView* target = [super hitTest:point withEvent:event];
+    return target == self ? nil : target;
+}
+
+@end
+
 @interface MHFormField : UITextField
 @end
 
 @implementation MHFormField
+- (void)deleteBackward
+{
+    if (deletesNothing(self))
+        [(MHBrowserController*)self.delegate backspaceWithoutText];
+    [super deleteBackward];
+}
+
 - (void)setSelectedTextRange:(UITextRange*)range
 {
     [super setSelectedTextRange:range];
@@ -458,6 +679,17 @@ void performMessages(void* info)
 
 @implementation MHBrowserController
 
++ (void)setTracingEnabled:(BOOL)enabled
+{
+    tracingRequested = enabled;
+}
+
++ (void)setFallbackJsonReader:(MHJsonReader)reader writer:(MHJsonWriter)writer
+{
+    fallbackJsonReader = reader;
+    fallbackJsonWriter = writer;
+}
+
 - (id)init
 {
     self = [super init];
@@ -466,6 +698,7 @@ void performMessages(void* info)
     _tiles = [[NSMutableDictionary alloc] init];
     _fixedTiles = [[NSMutableDictionary alloc] init];
     _staleTiles = [[NSMutableArray alloc] init];
+    _chosenScales = [[NSMutableDictionary alloc] init];
     _colorSpace = CGColorSpaceCreateDeviceRGB();
     _lastRequest = mh::constructAt<mh::Vector<mh::app::TileCoordinate>>(mh::memory::allocate(mh::Pool::Base, sizeof(mh::Vector<mh::app::TileCoordinate>)));
     CFRunLoopSourceContext context {};
@@ -476,11 +709,16 @@ void performMessages(void* info)
     CFRunLoopAddSource(CFRunLoopGetMain(), _messageSource, (CFStringRef)UITrackingRunLoopMode);
     _bridge = mh::constructAt<MHHostBridge>(mh::memory::allocate(mh::Pool::Base, sizeof(MHHostBridge)), _messageSource);
     _host = mh::constructAt<mh::app::EngineHost>(mh::memory::allocate(mh::Pool::Base, sizeof(mh::app::EngineHost)), *_bridge, true, true);
+    _refreshLink = [[MHRefreshLink alloc] initWithHost:_host];
+    _bridge->setRefreshSource(_refreshLink.requestSource);
+    _host->setSupportsFullscreen(true);
     UIScreen* screen = [UIScreen mainScreen];
     _screenScale = [screen respondsToSelector:@selector(scale)] ? [screen scale] : 1;
     _pageScale = 1;
     _pageZoom = 1;
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [self setToolbarBackgroundColor:[UIColor colorWithWhite:0.97f alpha:1] separatorColor:[UIColor colorWithWhite:0.7f alpha:1]
+        buttonColor:[UIColor colorWithRed:0 green:0.48f blue:1 alpha:1]];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardChanged:) name:keyboardFrameNotification() object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillHideNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationWillResignActive:) name:UIApplicationWillResignActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -530,7 +768,15 @@ void performMessages(void* info)
     _dialog.delegate = nil;
     [_dialog dismissWithClickedButtonIndex:_dialog.cancelButtonIndex animated:NO];
     [_dialog release];
+    [_deviceCenter invalidate];
+    [_deviceCenter release];
+    [_notifications invalidate];
+    [_notifications release];
+    [_permissionQuestions release];
+    [_waitingDialog release];
     [self shutdown];
+    [_refreshLink invalidate];
+    [_refreshLink release];
     mh::destroyAt(_host);
     mh::memory::deallocate(mh::Pool::Base, _host, sizeof(mh::app::EngineHost));
     if (_layerTree) {
@@ -546,20 +792,33 @@ void performMessages(void* info)
     CGColorSpaceRelease(_colorSpace);
     [_committedAddress release];
     [_staleTiles release];
+    [_chosenScales release];
     [_tiles release];
     [_fixedTiles release];
     [_fixedPlane release];
     [_fixedViewport release];
-    [_backItem release];
-    [_forwardItem release];
-    [_reloadItem release];
-    [_stopItem release];
-    [_spaceItem release];
+    [_backButton release];
+    [_forwardButton release];
+    [_reloadButton release];
+    [_stopButton release];
+    [_toolbarBackgroundColor release];
+    [_toolbarSeparatorColor release];
+    [_toolbarButtonColor release];
+    [_toolbarSeparator release];
     [_toolbar release];
     [_pageView release];
     [_scrollView release];
     [_formField release];
     [_formArea release];
+    [_formAreaClip release];
+    [_inputFontName release];
+    [_inputFallbackFonts release];
+    [_inputText release];
+    _choiceView.delegate = nil;
+    [_choiceView release];
+    [_filePicker dismiss];
+    [_filePicker release];
+    [_offeredFiles release];
     [_addressField release];
     [_topBar release];
     [super dealloc];
@@ -598,8 +857,7 @@ void performMessages(void* info)
     _scrollView.delegate = self;
     _scrollView.scrollsToTop = YES;
     _scrollView.bouncesZoom = YES;
-    _scrollView.panGestureRecognizer.enabled = NO;
-    _scrollView.pinchGestureRecognizer.enabled = NO;
+    disableScrollGestures(_scrollView);
     _scrollView.delaysContentTouches = NO;
     _pageView = [[MHPageView alloc] initWithFrame:CGRectZero];
     _pageView.delegate = self;
@@ -607,9 +865,8 @@ void performMessages(void* info)
     _pageView.backgroundColor = [UIColor whiteColor];
     [_scrollView addSubview:_pageView];
     [root addSubview:_scrollView];
-    _fixedViewport = [[UIView alloc] initWithFrame:_scrollView.frame];
+    _fixedViewport = [[MHFixedViewport alloc] initWithFrame:_scrollView.frame];
     _fixedViewport.autoresizingMask = _scrollView.autoresizingMask;
-    _fixedViewport.userInteractionEnabled = NO;
     _fixedViewport.clipsToBounds = YES;
     _fixedPlane = [[CALayer alloc] init];
     _fixedPlane.anchorPoint = CGPointZero;
@@ -617,13 +874,26 @@ void performMessages(void* info)
     _layerTree = mh::constructAt<MHLayerTree>(mh::memory::allocate(mh::Pool::Base, sizeof(MHLayerTree)), _pageView.layer, _fixedPlane, _colorSpace);
     [root addSubview:_fixedViewport];
 
-    _toolbar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, height - kBarHeight, width, kBarHeight)];
+    _toolbar = [[UIView alloc] initWithFrame:CGRectMake(0, height - kBarHeight, width, kBarHeight)];
     _toolbar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
-    _backItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRewind target:self action:@selector(goBack:)];
-    _forwardItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFastForward target:self action:@selector(goForward:)];
-    _reloadItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reload:)];
-    _stopItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemStop target:self action:@selector(stopLoading:)];
-    _spaceItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:NULL];
+    _toolbar.backgroundColor = _toolbarBackgroundColor;
+    const CGFloat separatorHeight = 1 / _screenScale;
+    _toolbarSeparator = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, separatorHeight)];
+    _toolbarSeparator.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _toolbarSeparator.backgroundColor = _toolbarSeparatorColor;
+    [_toolbar addSubview:_toolbarSeparator];
+    const CGFloat centerX = floorf((width - kToolbarButtonWidth) / 2);
+    const CGFloat rightX = width - kToolbarButtonWidth;
+    _backButton = [[self toolbarButtonWithGlyph:ToolbarGlyph::Back x:0 action:@selector(goBack:) label:@"Back"] retain];
+    _backButton.autoresizingMask = UIViewAutoresizingFlexibleRightMargin;
+    _forwardButton = [[self toolbarButtonWithGlyph:ToolbarGlyph::Forward x:centerX action:@selector(goForward:) label:@"Forward"] retain];
+    _forwardButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    _reloadButton = [[self toolbarButtonWithGlyph:ToolbarGlyph::Reload x:rightX action:@selector(reload:) label:@"Reload"] retain];
+    _reloadButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    _stopButton = [[self toolbarButtonWithGlyph:ToolbarGlyph::Stop x:rightX action:@selector(stopLoading:) label:@"Stop"] retain];
+    _stopButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    _backButton.enabled = NO;
+    _forwardButton.enabled = NO;
     [root addSubview:_toolbar];
 
     if (_miniAppURL) {
@@ -919,6 +1189,7 @@ void performMessages(void* info)
 - (void)viewDidLayoutSubviews
 {
     [super viewDidLayoutSubviews];
+    [_notifications layoutBanner];
     if (!_miniAppURL || _miniAppPreparing)
         return;
 
@@ -1061,7 +1332,7 @@ void performMessages(void* info)
     if (retainedMiniAppBrowser == self)
         return YES;
     UINavigationController *navigation = self.navigationController;
-    if (!_miniAppRetentionKey || !navigation || !_started || !_hasContent || _loading || _dialog
+    if (!_miniAppRetentionKey || !navigation || !_started || !_hasContent || _loading || _dialogOpen
         || !_miniAppDocumentId || _miniAppDocumentId != _documentId
         || [UIApplication sharedApplication].applicationState == UIApplicationStateBackground
         || !fitsMemoryShare(kRetainedMiniAppMemoryShare))
@@ -1123,8 +1394,7 @@ void performMessages(void* info)
 
 - (void)dismissMiniApp
 {
-    UIViewController *presenter = self.navigationController.presentingViewController ? self.navigationController.presentingViewController : self.presentingViewController;
-    [presenter dismissViewControllerAnimated:YES completion:nil];
+    dismissFromPresenter(self);
     if (_miniAppClose) {
         void (^close)(void) = [_miniAppClose retain];
         close();
@@ -1134,7 +1404,7 @@ void performMessages(void* info)
 
 - (void)sendMiniAppEvent:(NSString *)name data:(NSDictionary *)data
 {
-    NSData *json = data ? [NSJSONSerialization dataWithJSONObject:data options:0 error:NULL] : nil;
+    NSData *json = dataFromJsonContainer(data);
     if (!data || json)
         _host->sendMiniAppEvent(_miniAppDocumentId, viewOf(name), mh::StringView(static_cast<const char*>([json bytes]), [json length]));
 }
@@ -1171,7 +1441,7 @@ void performMessages(void* info)
         return;
     }
     NSData *bytes = [NSData dataWithBytes:message.miniAppEventData.data() length:message.miniAppEventData.size()];
-    id value = bytes.length ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL] : nil;
+    id value = jsonObjectFromData(bytes);
     NSDictionary *data = [value isKindOfClass:[NSDictionary class]] ? value : nil;
     NSArray *reply = [unavailableMiniAppReplies() objectForKey:name];
     if (reply) {
@@ -1387,7 +1657,7 @@ void performMessages(void* info)
     if (![requestId isKindOfClass:[NSString class]] || !requestId.length)
         return;
     id parameters = [request objectForKey:@"params"];
-    NSData *json = [method isKindOfClass:[NSString class]] && method.length && [NSJSONSerialization isValidJSONObject:parameters] ? [NSJSONSerialization dataWithJSONObject:parameters options:0 error:NULL] : nil;
+    NSData *json = [method isKindOfClass:[NSString class]] && method.length ? dataFromJsonContainer(parameters) : nil;
     if (!json || !_miniAppCustomMethod) {
         [self completeMiniAppCustomMethod:requestId documentId:_miniAppDocumentId result:nil error:json ? @"UNSUPPORTED" : @"PARAMS_INVALID"];
         return;
@@ -1400,7 +1670,7 @@ void performMessages(void* info)
     if (!_started || documentId != _miniAppDocumentId)
         return;
     NSData *json = [result dataUsingEncoding:NSUTF8StringEncoding];
-    id value = json ? [NSJSONSerialization JSONObjectWithData:json options:NSJSONReadingAllowFragments error:NULL] : nil;
+    id value = jsonObjectFromData(json);
     if (value)
         [self sendMiniAppEvent:@"custom_method_invoked" data:@{@"req_id": requestId, @"result": value}];
     else
@@ -1503,12 +1773,35 @@ void performMessages(void* info)
     [self miniAppButtonsChanged];
 }
 
+- (mh::page::ScreenOrientation)currentOrientation
+{
+    using Type = mh::page::ScreenOrientation::Type;
+    switch ([UIApplication sharedApplication].statusBarOrientation) {
+    case UIInterfaceOrientationLandscapeRight:
+        return { Type::LandscapePrimary, 90 };
+    case UIInterfaceOrientationPortraitUpsideDown:
+        return { Type::PortraitSecondary, 180 };
+    case UIInterfaceOrientationLandscapeLeft:
+        return { Type::LandscapeSecondary, 270 };
+    default:
+        return {};
+    }
+}
+
 - (mh::page::Screen)currentScreen
 {
     CGSize size = _scrollView.bounds.size;
     if (_miniAppPreparing)
         size.height -= self.navigationController.navigationBar.frame.size.height + [self miniAppButtonAreaHeight];
-    return { floorf(static_cast<float>(size.width) / _pageZoom + static_cast<float>(kScaleRoundingTolerance)), static_cast<float>(size.height) / _pageZoom, _screenScale * _pageZoom, [[_miniAppTheme objectForKey:@"isDark"] boolValue] == YES };
+    return { floorf(static_cast<float>(size.width) / _pageZoom + static_cast<float>(kScaleRoundingTolerance)), static_cast<float>(size.height) / _pageZoom, _screenScale * _pageZoom, [[_miniAppTheme objectForKey:@"isDark"] boolValue] == YES,
+        [self currentOrientation], _fullscreen == YES };
+}
+
+- (void)setFullscreen:(BOOL)fullscreen
+{
+    _fullscreen = fullscreen;
+    if (_started)
+        _host->setScreen([self currentScreen]);
 }
 
 - (void)startEngine
@@ -1522,7 +1815,7 @@ void performMessages(void* info)
     if (_miniAppStorageKey) {
         caches = [[caches stringByAppendingPathComponent:@"MiniApps"] stringByAppendingPathComponent:_miniAppStorageKey];
     }
-    mh::platform::trace::setEnabled(OGDiagnosticsEnabled());
+    mh::platform::trace::setEnabled(tracingRequested);
     [files createDirectoryAtPath:library withIntermediateDirectories:YES attributes:nil error:NULL];
     [files createDirectoryAtPath:caches withIntermediateDirectories:YES attributes:nil error:NULL];
     UIDevice* device = [UIDevice currentDevice];
@@ -1556,6 +1849,11 @@ void performMessages(void* info)
 - (void)purgeMemory
 {
     _host->purgeMemory();
+    [self renewTiles];
+}
+
+- (void)renewTiles
+{
     [self removeStaleTiles];
     _tileWindowValid = NO;
     [self updateTiles];
@@ -1577,12 +1875,14 @@ void performMessages(void* info)
 
 - (void)applicationDidEnterBackground:(NSNotification*)notification
 {
+    _refreshLink.suspended = YES;
     if (!_miniAppMinimized)
         [self setPageVisible:NO];
 }
 
 - (void)applicationWillEnterForeground:(NSNotification*)notification
 {
+    _refreshLink.suspended = NO;
     if (!_miniAppMinimized)
         [self setPageVisible:YES];
 }
@@ -1629,7 +1929,8 @@ void performMessages(void* info)
 - (void)didReceiveMemoryWarning
 {
     [super didReceiveMemoryWarning];
-    [self purgeMemory];
+    _host->systemWarnedAboutMemory();
+    [self renewTiles];
 }
 
 - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation
@@ -1639,6 +1940,7 @@ void performMessages(void* info)
 
 - (void)didRotateFromInterfaceOrientation:(UIInterfaceOrientation)orientation
 {
+    [_notifications layoutBanner];
     _host->setScreen([self currentScreen]);
 }
 
@@ -1662,19 +1964,70 @@ void performMessages(void* info)
     _host->stopLoading();
 }
 
+- (void)setToolbarBackgroundColor:(UIColor*)backgroundColor separatorColor:(UIColor*)separatorColor buttonColor:(UIColor*)buttonColor
+{
+    [backgroundColor retain];
+    [_toolbarBackgroundColor release];
+    _toolbarBackgroundColor = backgroundColor;
+    [separatorColor retain];
+    [_toolbarSeparatorColor release];
+    _toolbarSeparatorColor = separatorColor;
+    [buttonColor retain];
+    [_toolbarButtonColor release];
+    _toolbarButtonColor = buttonColor;
+    _toolbar.backgroundColor = backgroundColor;
+    _toolbarSeparator.backgroundColor = separatorColor;
+}
+
+- (BOOL)usesLightControls
+{
+    return NO;
+}
+
+- (CGFloat)consumeVerticalPan:(CGFloat)distance
+{
+    return distance;
+}
+
+- (CGFloat)hiddenBarHeight
+{
+    return 0;
+}
+
+- (CGFloat)revealedHeight
+{
+    return 0;
+}
+
+- (CGFloat)unsettledHeight
+{
+    return 0;
+}
+
+- (UIButton*)toolbarButtonWithGlyph:(ToolbarGlyph)glyph x:(CGFloat)x action:(SEL)action label:(NSString*)label
+{
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.frame = CGRectMake(x, 0, kToolbarButtonWidth, kBarHeight);
+    [button setImage:toolbarGlyphImage(glyph, _toolbarButtonColor, 1) forState:UIControlStateNormal];
+    [button setImage:toolbarGlyphImage(glyph, _toolbarButtonColor, kToolbarHighlightedAlpha) forState:UIControlStateHighlighted];
+    [button setImage:toolbarGlyphImage(glyph, _toolbarButtonColor, kToolbarDisabledAlpha) forState:UIControlStateDisabled];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    button.accessibilityLabel = label;
+    [_toolbar addSubview:button];
+    return button;
+}
+
 - (void)updateToolbar
 {
-    NSArray* items = [NSArray arrayWithObjects:_backItem, _spaceItem, _forwardItem, _spaceItem, _loading ? _stopItem : _reloadItem, nil];
-    [_toolbar setItems:items animated:NO];
+    _reloadButton.hidden = _loading;
+    _stopButton.hidden = !_loading;
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)textField
 {
     if (textField == _formField) {
-        [self sendTextInputFinished:YES submit:YES];
-        _dismissedInputSession = _inputSession;
-        [self hideTextInput];
-        return YES;
+        [self sendTextInput:mh::page::TextInputKey::Enter finished:NO];
+        return NO;
     }
     NSString* text = textField.text;
     [textField resignFirstResponder];
@@ -1685,7 +2038,7 @@ void performMessages(void* info)
 - (void)textFieldDidEndEditing:(UITextField*)textField
 {
     if (textField == _formField) {
-        [self sendTextInputFinished:YES submit:NO];
+        [self sendTextInput:mh::page::TextInputKey::None finished:YES];
         return;
     }
     if (![textField.text length] && _committedAddress)
@@ -1705,60 +2058,92 @@ void performMessages(void* info)
             [MHBrowserController discardRetainedMiniApp];
             return;
         }
-        switch (message.type) {
-        case mh::app::MessageType::State:
-            [self applyState:message.state];
-            break;
-        case mh::app::MessageType::Scroll:
-            if (message.scrollDocumentId == _documentId && _hasContent && !_pagePinching) {
-                CGSize content = _scrollView.contentSize;
-                CGSize bounds = _scrollView.bounds.size;
-                CGFloat scale = _pageScale * _scrollView.zoomScale;
-                CGFloat x = MIN(message.x * scale, MAX(0, content.width - bounds.width));
-                CGFloat y = MIN(message.y * scale, MAX(0, content.height - bounds.height));
-                _applyingPageScroll = YES;
-                [_scrollView setContentOffset:CGPointMake(MAX(0, x), MAX(0, y)) animated:NO];
-                _reportedOffset = _scrollView.contentOffset;
-                _applyingPageScroll = NO;
-                if (!_pan.scroller)
-                    _panOffset = _scrollView.contentOffset;
-                [self updateTiles];
-            }
-            break;
-        case mh::app::MessageType::PanMoved:
-            if (message.panDocumentId == _documentId && _panScrolling && message.pan.scroller == _pan.scroller)
-                [self moveScrollerTo:CGPointMake(message.pan.scrollX, message.pan.scrollY)];
-            break;
-        case mh::app::MessageType::Pan:
-            if (message.panDocumentId == _documentId && _hasContent && !_pagePinching)
-                [self beginPan:message.pan];
-            break;
-        case mh::app::MessageType::Zoom:
-            if (message.zoomDocumentId == _documentId && _hasContent)
-                [self applyPageZoom:message.zoom];
-            break;
-        case mh::app::MessageType::Tile:
-            [self addTile:message.tile];
-            break;
-        case mh::app::MessageType::External: {
-            NSURL* url = [NSURL URLWithString:stringFromText(message.text)];
-            if (url)
-                [[UIApplication sharedApplication] openURL:url];
-            break;
+        [self applyMessage:message];
+        if (!_started)
+            return;
+    }
+}
+
+- (void)applyMessage:(mh::app::HostMessage&)message
+{
+    switch (message.type) {
+    case mh::app::MessageType::State:
+        [self applyState:message.state];
+        break;
+    case mh::app::MessageType::Scroll:
+        _host->acceptScroll(message.scrollRequest);
+        if (message.scrollDocumentId == _documentId && _hasContent && !_pagePinching) {
+            CGSize content = _scrollView.contentSize;
+            CGSize bounds = _scrollView.bounds.size;
+            CGFloat scale = _pageScale * _scrollView.zoomScale;
+            CGFloat x = MIN(message.x * scale, MAX(0, content.width - bounds.width));
+            CGFloat y = MIN(message.y * scale, MAX(0, content.height - bounds.height));
+            _applyingPageScroll = YES;
+            [_scrollView setContentOffset:CGPointMake(MAX(0, x), MAX(0, y)) animated:NO];
+            _reportedOffset = _scrollView.contentOffset;
+            _applyingPageScroll = NO;
+            [self holdPosition];
+            if (!_pan.scroller)
+                _panOffset = _scrollView.contentOffset;
+            [self updateTiles];
         }
-        case mh::app::MessageType::Dialog:
-            [self showDialog:message];
-            break;
-        case mh::app::MessageType::MiniAppEvent:
-            if (_miniAppURL)
-                [self handleMiniAppEvent:message];
-            if (!_started)
-                return;
-            break;
-        case mh::app::MessageType::TextInput:
-            [self applyTextInput:message.textInput];
-            break;
-        }
+        break;
+    case mh::app::MessageType::PanMoved:
+        if (message.panDocumentId == _documentId && _panScrolling && message.pan.scroller == _pan.scroller)
+            [self moveScrollerTo:CGPointMake(message.pan.scrollX, message.pan.scrollY)];
+        break;
+    case mh::app::MessageType::Pan:
+        if (message.panDocumentId == _documentId && _hasContent && !_pagePinching)
+            [self beginPan:message.pan];
+        break;
+    case mh::app::MessageType::Zoom:
+        if (message.zoomDocumentId == _documentId && _hasContent)
+            [self applyPageZoom:message.zoom];
+        break;
+    case mh::app::MessageType::Tile:
+        [self addTile:message.tile];
+        break;
+    case mh::app::MessageType::External: {
+        NSURL* url = [NSURL URLWithString:stringFromText(message.text)];
+        if (url)
+            [[UIApplication sharedApplication] openURL:url];
+        break;
+    }
+    case mh::app::MessageType::Dialog:
+        [self showDialog:message];
+        break;
+    case mh::app::MessageType::MiniAppEvent:
+        if (_miniAppURL)
+            [self handleMiniAppEvent:message];
+        break;
+    case mh::app::MessageType::Device:
+        [self applyDeviceRequest:message.device];
+        break;
+    case mh::app::MessageType::TextInput:
+        [self applyTextInput:message.textInput];
+        break;
+    case mh::app::MessageType::Fullscreen:
+        [self setFullscreen:message.fullscreen];
+        break;
+    case mh::app::MessageType::Choices:
+        [self showChoices:message.choices];
+        break;
+    case mh::app::MessageType::Files:
+        [self showFilePicker:message.fileRequest];
+        break;
+    case mh::app::MessageType::TabOpened:
+    case mh::app::MessageType::TabActivated:
+    case mh::app::MessageType::TabUpdated:
+    case mh::app::MessageType::TabClosed:
+    case mh::app::MessageType::Target:
+    case mh::app::MessageType::Image:
+    case mh::app::MessageType::Icon:
+    case mh::app::MessageType::Download:
+    case mh::app::MessageType::DownloadRequested:
+    case mh::app::MessageType::Found:
+    case mh::app::MessageType::Article:
+    case mh::app::MessageType::MemoryLow:
+        break;
     }
 }
 
@@ -1767,8 +2152,8 @@ void performMessages(void* info)
     NSString* address = stringFromText(state.url);
     if (![_addressField isEditing] && [address length])
         _addressField.text = address;
-    _backItem.enabled = state.canGoBack;
-    _forwardItem.enabled = state.canGoForward;
+    _backButton.enabled = state.canGoBack;
+    _forwardButton.enabled = state.canGoForward;
     if (_loading != state.loading) {
         _loading = state.loading;
         [self updateToolbar];
@@ -1786,8 +2171,12 @@ void performMessages(void* info)
         _panTracked = NO;
         _pagePinching = NO;
         [self hideTextInput];
+        [self hideChoices];
+        [self hideFilePicker];
         _dismissedInputSession = 0;
     }
+    if (!sameDocument)
+        [self rememberPageScale];
     [_committedAddress release];
     _committedAddress = [address copy];
     const bool incremental = sameDocument && state.damageBase == _generation;
@@ -1807,8 +2196,11 @@ void performMessages(void* info)
     _contentHeight = state.contentHeight;
     _minimumScale = state.minimumScale * _pageZoom;
     _maximumScale = state.maximumScale * _pageZoom;
-    if (!sameDocument)
-        _pageScale = (state.initialScale > 0 ? state.initialScale : 1) * _pageZoom;
+    if (!sameDocument) {
+        NSNumber* chosenScale = [_chosenScales objectForKey:[NSNumber numberWithUnsignedInt:state.documentId]];
+        _initialPageScale = (state.initialScale > 0 ? state.initialScale : 1) * _pageZoom;
+        _pageScale = chosenScale ? [chosenScale floatValue] : _initialPageScale;
+    }
     [CATransaction begin];
     [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
     if (!sameDocument) {
@@ -1853,11 +2245,195 @@ void performMessages(void* info)
             _scrollView.contentSize = size;
         }
     }
+    if (!sameDocument && (state.scrollX || state.scrollY)) {
+        const CGSize viewport = _scrollView.bounds.size;
+        _applyingPageScroll = YES;
+        _scrollView.contentOffset = CGPointMake(MAX(0, MIN(state.scrollX * _pageScale, size.width - viewport.width)),
+            MAX(0, MIN(state.scrollY * _pageScale, size.height - viewport.height)));
+        _applyingPageScroll = NO;
+    }
     _pageView.backgroundColor = colorFromRgba(state.canvasColor);
     [CATransaction commit];
+    [self settlePageScale];
     [self updateTiles];
     [self reportScroll:!sameDocument];
     [self positionTextInput];
+}
+
+- (void)rememberPageScale
+{
+    if (!_hasContent || _pageScale <= 0)
+        return;
+    NSNumber* key = [NSNumber numberWithUnsignedInt:_documentId];
+    const float scale = static_cast<float>(_pageScale * _scrollView.zoomScale);
+    if (fabsf(scale - _initialPageScale) < 0.001f) {
+        [_chosenScales removeObjectForKey:key];
+        return;
+    }
+    if ([_chosenScales count] >= kMaximumChosenScales)
+        [_chosenScales removeAllObjects];
+    [_chosenScales setObject:[NSNumber numberWithFloat:scale] forKey:key];
+}
+
+- (void)clearContent
+{
+    [self rememberPageScale];
+    [self finishPan];
+    _panTracked = NO;
+    _pagePinching = NO;
+    [self hideTextInput];
+    [self hideChoices];
+    [self hideFilePicker];
+    _hasContent = NO;
+    _documentId = 0;
+    _presentationPending = NO;
+    [_committedAddress release];
+    _committedAddress = nil;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self removeStaleTiles];
+    for (NSMutableDictionary* tiles in [NSArray arrayWithObjects:_tiles, _fixedTiles, nil]) {
+        for (CALayer* layer in [tiles allValues])
+            [layer removeFromSuperlayer];
+        [tiles removeAllObjects];
+    }
+    _layerTree->clear();
+    [CATransaction commit];
+}
+
+- (void)showChoices:(const mh::page::ChoiceList&)list
+{
+    if (!_hasContent || list.documentId != _documentId)
+        return;
+    [self hideFilePicker];
+    [self hideChoices];
+    NSMutableArray* items = [NSMutableArray arrayWithCapacity:list.items.size()];
+    for (const mh::page::ChoiceItem& item : list.items)
+        [items addObject:[MHChoice choiceWithTitle:stringFromText(item.label) heading:item.heading enabled:item.enabled chosen:item.chosen]];
+    _choiceFrame = list.frame;
+    _choiceSession = list.session;
+    _choiceView = [[MHChoiceView alloc] initWithChoices:items multiple:list.multiple light:[self usesLightControls]];
+    _choiceView.delegate = self;
+    const CGRect control = CGRectMake(list.x * _pageScale, list.y * _pageScale, list.width * _pageScale, list.height * _pageScale);
+    [_choiceView presentInView:self.view anchor:[self.view convertRect:control fromView:_scrollView]];
+}
+
+- (void)hideChoices
+{
+    _choiceView.delegate = nil;
+    [_choiceView dismiss];
+    [_choiceView release];
+    _choiceView = nil;
+}
+
+- (NSArray*)downloadedFiles
+{
+    return nil;
+}
+
+- (void)showFilePicker:(const mh::page::FileRequest&)request
+{
+    if (!_hasContent || request.documentId != _documentId) {
+        _host->finishFiles(request.documentId, request.frame, request.session, mh::Vector<mh::page::ChosenFile>());
+        return;
+    }
+    _fileDocument = request.documentId;
+    _fileFrame = request.frame;
+    _fileSession = request.session;
+    if (_filePicker)
+        return;
+    [self hideChoices];
+    [self hideTextInput];
+    _fileMultiple = request.multiple;
+    _filePicker = [[MHFilePicker alloc] initWithAccept:stringFromText(request.accept) files:[self downloadedFiles] light:[self usesLightControls]];
+    _filePicker.delegate = self;
+    const CGRect control = CGRectMake(request.x * _pageScale, request.y * _pageScale, request.width * _pageScale, request.height * _pageScale);
+    [_filePicker presentFromController:self anchor:[self.view convertRect:control fromView:_scrollView] capture:request.capture frontCamera:request.frontCamera];
+}
+
+- (void)filePicker:(MHFilePicker*)picker offerFiles:(NSArray*)files
+{
+    [_offeredFiles release];
+    _offeredFiles = [files copy];
+    NSMutableArray* items = [NSMutableArray arrayWithCapacity:[files count] + 1];
+    for (MHPickedFile* file in files)
+        [items addObject:[MHChoice choiceWithTitle:file.name heading:NO enabled:YES chosen:NO]];
+    if (![items count])
+        [items addObject:[MHChoice choiceWithTitle:NSLocalizedString(@"No downloaded files", nil) heading:YES enabled:NO chosen:NO]];
+    _choiceView = [[MHChoiceView alloc] initWithChoices:items multiple:_fileMultiple light:[self usesLightControls]];
+    _choiceView.delegate = self;
+    const CGRect bounds = self.view.bounds;
+    [_choiceView presentInView:self.view anchor:CGRectMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds), 1, 1)];
+}
+
+- (void)filePicker:(MHFilePicker*)picker didChooseFiles:(NSArray*)files
+{
+    [self finishFiles:files];
+}
+
+- (void)finishFiles:(NSArray*)files
+{
+    mh::Vector<mh::page::ChosenFile> chosen;
+    BOOL tooLarge = NO;
+    for (MHPickedFile* file in files) {
+        const unsigned long long size = [[[NSFileManager defaultManager] attributesOfItemAtPath:file.path error:NULL] fileSize];
+        if (size > mh::page::kLargestChosenFile) {
+            tooLarge = YES;
+            if (file.temporary)
+                [[NSFileManager defaultManager] removeItemAtPath:file.path error:NULL];
+            continue;
+        }
+        mh::page::ChosenFile entry;
+        const auto copy = [](mh::Vector<char>& target, mh::StringView text) { target.append(text.data(), text.length()); };
+        copy(entry.path, viewOf(file.path));
+        copy(entry.name, viewOf(file.name));
+        copy(entry.type, viewOf(file.type));
+        entry.modified = floor([file.modified timeIntervalSince1970] * 1000);
+        entry.temporary = file.temporary;
+        chosen.push(mh::move(entry));
+    }
+    _host->finishFiles(_fileDocument, _fileFrame, _fileSession, mh::move(chosen));
+    _filePicker.delegate = nil;
+    [_filePicker autorelease];
+    _filePicker = nil;
+    [_offeredFiles release];
+    _offeredFiles = nil;
+    if (tooLarge)
+        [self showNotice:NSLocalizedString(@"The file is larger than 64 MB and cannot be attached.", nil)];
+}
+
+- (void)showNotice:(NSString*)text
+{
+    [[[[UIAlertView alloc] initWithTitle:nil message:text delegate:nil cancelButtonTitle:NSLocalizedString(@"Close", nil) otherButtonTitles:nil] autorelease] show];
+}
+
+- (void)hideFilePicker
+{
+    if (!_filePicker)
+        return;
+    [_filePicker dismiss];
+    if (_offeredFiles)
+        [self hideChoices];
+    [self finishFiles:nil];
+}
+
+- (void)choiceView:(MHChoiceView*)choiceView didFinishAccepted:(BOOL)accepted
+{
+    if (_offeredFiles) {
+        NSMutableArray* files = [NSMutableArray array];
+        if (accepted) {
+            for (NSNumber* position in [choiceView chosenPositions]) {
+                if ([position unsignedIntegerValue] < [_offeredFiles count])
+                    [files addObject:[_offeredFiles objectAtIndex:[position unsignedIntegerValue]]];
+            }
+        }
+        [self hideChoices];
+        [self finishFiles:files];
+        return;
+    }
+    NSString* chosen = [[choiceView chosenPositions] componentsJoinedByString:@","];
+    _host->finishChoices(_documentId, _choiceFrame, _choiceSession, accepted, viewOf(chosen));
+    [self hideChoices];
 }
 
 - (void)hideTextInput
@@ -1867,6 +2443,7 @@ void performMessages(void* info)
     [_formArea resignFirstResponder];
     _formField.hidden = YES;
     _formArea.hidden = YES;
+    _formAreaClip.hidden = YES;
     _inputDocumentId = 0;
     _inputSession = 0;
     _inputRevision = 0;
@@ -1879,10 +2456,53 @@ void performMessages(void* info)
         return;
     CGRect frame = CGRectMake(_inputRect.origin.x * _pageScale, _inputRect.origin.y * _pageScale, MAX(1, _inputRect.size.width * _pageScale), MAX(1, _inputRect.size.height * _pageScale));
     _formField.frame = frame;
-    _formArea.frame = frame;
-    UIFont* font = [UIFont systemFontOfSize:MAX(1, _inputFontSize * _pageScale)];
+    _formAreaClip.frame = frame;
+    const CGFloat size = MAX(1, _inputFontSize * _pageScale);
+    UIFont* font = _inputFontName ? [UIFont fontWithName:_inputFontName size:size] : nil;
+    if (!font)
+        font = [UIFont systemFontOfSize:size];
     _formField.font = font;
-    _formArea.font = font;
+    _formArea.fallbackFonts = _inputFallbackFonts;
+    _formArea.lineHeight = _inputLineHeight * _pageScale;
+    _formArea.baseline = _inputBaseline * _pageScale;
+    _formArea.letterSpacing = _inputLetterSpacing * _pageScale;
+    _formArea.lineAlignment = _inputAlignment;
+    _formArea.wrapsLines = _inputWraps;
+    [_formArea arrangeInBounds:_formAreaClip.bounds font:font];
+}
+
+- (UIToolbar*)createInputToolbar
+{
+    UIToolbar* toolbar = [[[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)] autorelease];
+    UIBarButtonItem* space = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:NULL];
+    UIBarButtonItem* done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finishTextInput:)];
+    toolbar.items = [NSArray arrayWithObjects:space, done, nil];
+    [done release];
+    [space release];
+    return toolbar;
+}
+
+- (UIReturnKeyType)returnKeyForInputType:(NSString*)type hint:(NSString*)hint
+{
+    static const struct {
+        NSString* hint;
+        UIReturnKeyType key;
+    } keys[] = {
+        { @"enter", UIReturnKeyDefault },
+        { @"done", UIReturnKeyDone },
+        { @"go", UIReturnKeyGo },
+        { @"next", UIReturnKeyNext },
+        { @"previous", UIReturnKeyDefault },
+        { @"search", UIReturnKeySearch },
+        { @"send", UIReturnKeySend },
+    };
+    for (size_t index = 0; index < sizeof(keys) / sizeof(keys[0]); ++index) {
+        if ([hint isEqualToString:keys[index].hint])
+            return keys[index].key;
+    }
+    if ([type isEqualToString:@"textarea"])
+        return UIReturnKeyDefault;
+    return [type isEqualToString:@"search"] ? UIReturnKeySearch : UIReturnKeyGo;
 }
 
 - (void)applyTextInput:(const mh::page::TextInputState&)state
@@ -1904,46 +2524,74 @@ void performMessages(void* info)
         _formField.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
         [_formField addTarget:self action:@selector(formFieldChanged:) forControlEvents:UIControlEventEditingChanged];
         _formField.layer.zPosition = 10;
-        [_pageView addSubview:_formField];
-        _formArea = [[UITextView alloc] initWithFrame:CGRectZero];
+        _formArea = [[MHFormArea alloc] initWithFrame:CGRectZero];
         _formArea.delegate = self;
-        _formArea.contentInset = UIEdgeInsetsMake(-8, -8, -8, -8);
-        _formArea.layer.zPosition = 10;
-        [_pageView addSubview:_formArea];
-        UIToolbar* accessory = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
-        UIBarButtonItem* space = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:NULL];
-        UIBarButtonItem* done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finishTextInput:)];
-        accessory.items = [NSArray arrayWithObjects:space, done, nil];
-        _formField.inputAccessoryView = accessory;
-        _formArea.inputAccessoryView = accessory;
-        [done release];
-        [space release];
-        [accessory release];
+        _formAreaClip = [[UIView alloc] initWithFrame:CGRectZero];
+        _formAreaClip.clipsToBounds = YES;
+        _formAreaClip.layer.zPosition = 10;
+        [_formAreaClip addSubview:_formArea];
+        UIToolbar* toolbar = [self createInputToolbar];
+        if ([_formField respondsToSelector:@selector(setInputAccessoryView:)]) {
+            _formField.inputAccessoryView = toolbar;
+            _formArea.inputAccessoryView = toolbar;
+        }
+    }
+    UIView* plane = state.fixed ? _fixedViewport : _pageView;
+    if (_formField.superview != plane) {
+        [plane addSubview:_formField];
+        [plane addSubview:_formAreaClip];
     }
     _inputDocumentId = state.documentId;
     _inputSession = state.session;
     _inputRevision = state.revision;
     _inputRect = CGRectMake(state.x, state.y, state.width, state.height);
     _inputFontSize = state.fontSize;
+    _inputWraps = state.wraps;
+    [_inputFontName release];
+    _inputFontName = state.fontName.isEmpty() ? nil : [stringFromText(state.fontName) copy];
+    [_inputFallbackFonts release];
+    _inputFallbackFonts = state.fallbackFonts.isEmpty() ? nil : [[stringFromText(state.fallbackFonts) componentsSeparatedByString:@"\n"] retain];
+    _inputBaseline = state.baseline;
+    _inputLineHeight = state.lineHeight;
+    _inputLetterSpacing = state.letterSpacing;
+    _inputAlignment = static_cast<NSUInteger>(state.alignment);
     _inputReadOnly = state.readOnly;
     _formField.hidden = state.multiline;
     _formArea.hidden = !state.multiline;
+    _formAreaClip.hidden = !state.multiline;
     _formField.textColor = colorFromRgba(state.color);
     _formArea.textColor = colorFromRgba(state.color);
     _formField.backgroundColor = colorFromRgba(state.background);
-    _formArea.backgroundColor = colorFromRgba(state.background);
+    _formAreaClip.backgroundColor = colorFromRgba(state.background);
     NSString* type = [stringFromText(state.type) lowercaseString];
     BOOL secure = [type isEqualToString:@"password"];
     if (_formField.secureTextEntry != secure)
         _formField.secureTextEntry = secure;
-    _formField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     _formField.autocorrectionType = UITextAutocorrectionTypeNo;
     _formField.keyboardType = [type isEqualToString:@"email"] ? UIKeyboardTypeEmailAddress : [type isEqualToString:@"url"] ? UIKeyboardTypeURL : [type isEqualToString:@"tel"] ? UIKeyboardTypePhonePad : [type isEqualToString:@"number"] ? UIKeyboardTypeDecimalPad : UIKeyboardTypeDefault;
-    _formField.returnKeyType = [type isEqualToString:@"search"] ? UIReturnKeySearch : UIReturnKeyGo;
+    const mh::StringView capitalization(state.capitalization.data(), state.capitalization.size());
+    UITextAutocapitalizationType capitals = state.multiline ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone;
+    if (capitalization.equalsIgnoringAsciiCase("off") || capitalization.equalsIgnoringAsciiCase("none"))
+        capitals = UITextAutocapitalizationTypeNone;
+    else if (capitalization.equalsIgnoringAsciiCase("on") || capitalization.equalsIgnoringAsciiCase("sentences"))
+        capitals = UITextAutocapitalizationTypeSentences;
+    else if (capitalization.equalsIgnoringAsciiCase("words"))
+        capitals = UITextAutocapitalizationTypeWords;
+    else if (capitalization.equalsIgnoringAsciiCase("characters"))
+        capitals = UITextAutocapitalizationTypeAllCharacters;
+    UITextAutocorrectionType correction = state.corrects ? UITextAutocorrectionTypeDefault : UITextAutocorrectionTypeNo;
+    BOOL traitsChanged = state.multiline && (_formArea.autocorrectionType != correction || _formArea.autocapitalizationType != capitals);
+    _formField.autocapitalizationType = capitals;
+    _formArea.autocapitalizationType = capitals;
+    _formArea.autocorrectionType = correction;
+    UIReturnKeyType returnKey = [self returnKeyForInputType:type hint:[stringFromText(state.enterKeyHint) lowercaseString]];
+    BOOL returnKeyChanged = (state.multiline ? _formArea.returnKeyType : _formField.returnKeyType) != returnKey;
+    _formField.returnKeyType = returnKey;
+    _formArea.returnKeyType = returnKey;
     if (_formArea.editable == state.readOnly)
         _formArea.editable = !state.readOnly;
     NSString* value = stringFromText(state.value);
-    BOOL composing = state.multiline ? _formArea.markedTextRange != nil : _formField.markedTextRange != nil;
+    BOOL composing = composesText(state.multiline ? static_cast<UIView*>(_formArea) : _formField);
     if (!composing || !sameSession) {
         if (state.multiline) {
             if (![_formArea.text isEqualToString:value])
@@ -1958,10 +2606,11 @@ void performMessages(void* info)
                 _formField.text = value;
             NSUInteger start = MIN(static_cast<NSUInteger>(state.selectionStart), [value length]);
             NSUInteger end = MIN(static_cast<NSUInteger>(state.selectionEnd), [value length]);
-            UITextPosition* beginning = _formField.beginningOfDocument;
-            UITextRange* current = _formField.selectedTextRange;
-            if (!current || [_formField offsetFromPosition:beginning toPosition:current.start] != static_cast<NSInteger>(start)
-                || [_formField offsetFromPosition:beginning toPosition:current.end] != static_cast<NSInteger>(end)) {
+            const BOOL selects = [_formField respondsToSelector:@selector(setSelectedTextRange:)];
+            UITextPosition* beginning = selects ? _formField.beginningOfDocument : nil;
+            UITextRange* current = selects ? _formField.selectedTextRange : nil;
+            if (selects && (!current || [_formField offsetFromPosition:beginning toPosition:current.start] != static_cast<NSInteger>(start)
+                || [_formField offsetFromPosition:beginning toPosition:current.end] != static_cast<NSInteger>(end))) {
                 UITextPosition* first = [_formField positionFromPosition:beginning offset:start];
                 UITextPosition* last = [_formField positionFromPosition:beginning offset:end];
                 if (first && last)
@@ -1969,12 +2618,20 @@ void performMessages(void* info)
             }
         }
     }
+    [self rememberInputText:state.multiline ? _formArea.text : _formField.text];
     [self positionTextInput];
+    UIResponder* const field = state.multiline ? static_cast<UIResponder*>(_formArea) : _formField;
+    if ((returnKeyChanged || traitsChanged) && [field respondsToSelector:@selector(reloadInputViews)])
+        [field reloadInputViews];
     if (!state.readOnly) {
         if (state.multiline) {
             [_formField resignFirstResponder];
             if (![_formArea isFirstResponder])
                 [_formArea becomeFirstResponder];
+            if (!sameSession) {
+                _formArea.selectedRange = NSMakeRange(state.selectionStart, MAX(state.selectionStart, state.selectionEnd) - state.selectionStart);
+                _formArea.contentOffset = CGPointMake(0, state.scrollY * _pageScale);
+            }
         } else {
             [_formArea resignFirstResponder];
             if (![_formField isFirstResponder])
@@ -1993,51 +2650,87 @@ void performMessages(void* info)
             [_scrollView setZoomScale:zoom animated:YES];
         UIView* editor = _formField;
         if (state.multiline)
-            editor = _formArea;
-        [_scrollView scrollRectToVisible:editor.frame animated:YES];
+            editor = _formAreaClip;
+        if (editor.superview == _pageView)
+            [_scrollView scrollRectToVisible:editor.frame animated:YES];
     }
 }
 
-- (void)sendTextInputFinished:(BOOL)finished submit:(BOOL)submit
+- (void)sendTextInput:(mh::page::TextInputKey)key finished:(BOOL)finished
 {
     if (_applyingInput || !_inputSession || !_started)
         return;
     NSString* value;
     NSUInteger start;
     NSUInteger end;
+    float scrollY = -1;
     if (!_formArea.hidden) {
         value = _formArea.text;
         start = _formArea.selectedRange.location;
         end = start + _formArea.selectedRange.length;
+        scrollY = static_cast<float>(_formArea.contentOffset.y) / _pageScale;
     } else {
         value = _formField.text;
-        UITextRange* range = _formField.selectedTextRange;
+        UITextRange* range = [_formField respondsToSelector:@selector(setSelectedTextRange:)] ? _formField.selectedTextRange : nil;
         start = range ? [_formField offsetFromPosition:_formField.beginningOfDocument toPosition:range.start] : [value length];
         end = range ? [_formField offsetFromPosition:_formField.beginningOfDocument toPosition:range.end] : start;
     }
-    ++_inputRevision;
-    mh::platform::trace::event("input.queue", _traceNavigation, "doc=%u session=%u revision=%u finish=%d submit=%d", _inputDocumentId, _inputSession, _inputRevision, finished, submit);
-    _host->editTextInput(_inputDocumentId, _inputSession, _inputRevision, viewOf(value), static_cast<mh::u32>(start), static_cast<mh::u32>(end), finished, submit);
+    mh::page::TextInputEdit edit;
+    edit.session = _inputSession;
+    edit.revision = ++_inputRevision;
+    edit.selectionStart = static_cast<mh::u32>(start);
+    edit.selectionEnd = static_cast<mh::u32>(end);
+    edit.scrollY = scrollY;
+    edit.key = key;
+    edit.composing = composesText(!_formArea.hidden ? static_cast<UIView*>(_formArea) : _formField);
+    edit.finish = finished;
+    mh::platform::trace::event("input.queue", _traceNavigation, "doc=%u session=%u revision=%u finish=%d key=%u", _inputDocumentId, _inputSession, _inputRevision, finished, static_cast<mh::u32>(key));
+    _host->editTextInput(_inputDocumentId, edit, viewOf(_inputText), viewOf(value));
+    [self rememberInputText:value];
+}
+
+- (void)rememberInputText:(NSString*)text
+{
+    NSString* kept = [text copy];
+    [_inputText release];
+    _inputText = kept;
+}
+
+- (void)backspaceWithoutText
+{
+    [self sendTextInput:mh::page::TextInputKey::Backspace finished:NO];
+}
+
+- (BOOL)textView:(UITextView*)textView shouldChangeTextInRange:(NSRange)range replacementText:(NSString*)text
+{
+    if (textView != _formArea)
+        return YES;
+    if (_inputReadOnly)
+        return NO;
+    if (![text isEqualToString:@"\n"] || composesText(textView))
+        return YES;
+    [self sendTextInput:mh::page::TextInputKey::Enter finished:NO];
+    return NO;
 }
 
 - (void)formFieldChanged:(UITextField*)field
 {
-    [self sendTextInputFinished:NO submit:NO];
+    [self sendTextInput:mh::page::TextInputKey::None finished:NO];
 }
 
 - (void)textViewDidChange:(UITextView*)textView
 {
-    [self sendTextInputFinished:NO submit:NO];
+    [self sendTextInput:mh::page::TextInputKey::None finished:NO];
 }
 
 - (void)textViewDidChangeSelection:(UITextView*)textView
 {
-    [self sendTextInputFinished:NO submit:NO];
+    [self sendTextInput:mh::page::TextInputKey::None finished:NO];
 }
 
 - (void)textViewDidEndEditing:(UITextView*)textView
 {
-    [self sendTextInputFinished:YES submit:NO];
+    [self sendTextInput:mh::page::TextInputKey::None finished:YES];
 }
 
 - (BOOL)textField:(UITextField*)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString*)string
@@ -2052,7 +2745,7 @@ void performMessages(void* info)
 
 - (void)finishTextInput:(id)sender
 {
-    [self sendTextInputFinished:YES submit:NO];
+    [self sendTextInput:mh::page::TextInputKey::None finished:YES];
     _dismissedInputSession = _inputSession;
     [self hideTextInput];
 }
@@ -2061,18 +2754,20 @@ void performMessages(void* info)
 {
     if (!_scrollView)
         return;
-    CGRect keyboard = [[[notification userInfo] objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect keyboard = keyboardFrame(notification);
     CGRect frame = [self.view convertRect:keyboard fromView:nil];
     CGFloat overlap = MAX(0, CGRectGetMaxY(_scrollView.frame) - CGRectGetMinY(frame));
     UIEdgeInsets inset = _scrollView.contentInset;
     inset.bottom = overlap;
     _scrollView.contentInset = inset;
     _scrollView.scrollIndicatorInsets = inset;
+    [self reportScroll:YES];
     if (_inputSession) {
         UIView* editor = _formField;
         if (!_formArea.hidden)
-            editor = _formArea;
-        [_scrollView scrollRectToVisible:editor.frame animated:YES];
+            editor = _formAreaClip;
+        if (editor.superview == _pageView)
+            [_scrollView scrollRectToVisible:editor.frame animated:YES];
     }
 }
 
@@ -2313,7 +3008,7 @@ void performMessages(void* info)
 - (void)showDialog:(mh::app::HostMessage&)message
 {
     const BOOL clipboardAllowed = retainedMiniAppBrowser != self && !_miniAppMinimized && [self miniAppTouchedRecently];
-    if (_dialog || (isClipboardDialog(message.dialog) && !clipboardAllowed)) {
+    if (_dialogOpen || (isClipboardDialog(message.dialog) && (!clipboardAllowed || !clipboardAvailable()))) {
         _host->answerDialog(false, mh::StringView());
         return;
     }
@@ -2327,53 +3022,238 @@ void performMessages(void* info)
         [_pageView offerCopyingText:stringFromText(message.text)];
         return;
     }
-    _dialogKind = message.dialog;
+    const mh::script::DialogKind kind = message.dialog;
     NSString* title = [[NSURL URLWithString:_committedAddress] host];
     NSString* text = stringFromText(message.text);
-    BOOL alert = _dialogKind == mh::script::DialogKind::Alert;
+    BOOL alert = kind == mh::script::DialogKind::Alert;
     NSString* cancelTitle = [_miniAppTheme objectForKey:@"cancelTitle"];
     NSString* acceptTitle = @"OK";
-    if (_dialogKind == mh::script::DialogKind::Paste) {
+    if (kind == mh::script::DialogKind::Paste) {
         NSString* pasteTitle = [_miniAppTheme objectForKey:@"pasteTitle"];
         NSString* pasteText = [_miniAppTheme objectForKey:@"pasteText"];
         acceptTitle = pasteTitle ? pasteTitle : @"Paste";
         text = pasteText ? pasteText : @"Allow this page to read the clipboard?";
     }
-    _dialog = [[UIAlertView alloc] initWithTitle:[title length] ? title : @"" message:text delegate:self cancelButtonTitle:alert ? nil : cancelTitle ? cancelTitle : @"Cancel" otherButtonTitles:acceptTitle, nil];
-    if (_dialogKind == mh::script::DialogKind::Prompt) {
-        _dialog.alertViewStyle = UIAlertViewStylePlainTextInput;
-        [_dialog textFieldAtIndex:0].text = stringFromText(message.defaultText);
+    NSString* input = kind == mh::script::DialogKind::Prompt ? stringFromText(message.defaultText) : nil;
+    _dialogOpen = YES;
+    void (^present)(void) = ^{
+        _dialogKind = kind;
+        [self presentDialogWithTitle:[title length] ? title : @"" message:text cancelTitle:alert ? nil : cancelTitle ? cancelTitle : [self defaultDialogCancelTitle]
+            acceptTitle:acceptTitle input:input];
+    };
+    if (_permissionShown)
+        _waitingDialog = [present copy];
+    else
+        present();
+}
+
+- (MHNotificationPresenter*)notificationPresenter
+{
+    if (!_notifications)
+        _notifications = [[MHNotificationPresenter alloc] initWithHost:_host delegate:self];
+    _notifications.light = [self usesLightControls];
+    return _notifications;
+}
+
+- (UIView*)viewForNotificationPresenter:(MHNotificationPresenter*)presenter
+{
+    return self.view;
+}
+
+- (void)notificationPresenter:(MHNotificationPresenter*)presenter didOpenTab:(uint32_t)tab address:(NSString*)address
+{
+    [self openNotificationTab:tab address:address];
+}
+
+- (void)openNotificationTab:(uint32_t)tab address:(NSString*)address
+{
+    if (!tab && [address length])
+        [self openAddress:address];
+}
+
+- (BOOL)openLocalNotification:(UILocalNotification*)notification
+{
+    return [[self notificationPresenter] openLocalNotification:notification];
+}
+
+- (void)applyDeviceRequest:(mh::device::Request&)request
+{
+    if (!_deviceCenter)
+        _deviceCenter = [[MHDeviceCenter alloc] initWithHost:_host];
+    if (request.type == mh::device::Request::Type::AskPermission) {
+        if (!_permissionQuestions)
+            _permissionQuestions = [[NSMutableArray alloc] init];
+        NSString* origin = stringFromText(request.origin);
+        NSString* host = [[NSURL URLWithString:origin] host];
+        [_permissionQuestions addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithUnsignedInt:request.id], @"id",
+            [NSNumber numberWithUnsignedInt:static_cast<unsigned>(request.topic)], @"topic", [host length] ? host : @"", @"host", nil]];
+        [self showNextDialog];
+    } else if (request.type == mh::device::Request::Type::CancelPermission) {
+        [self removePermissionQuestion:request.id];
+    } else if (request.type == mh::device::Request::Type::ShowNotification || request.type == mh::device::Request::Type::CloseNotification) {
+        [[self notificationPresenter] applyRequest:request];
+    } else {
+        [_deviceCenter applyRequest:request];
     }
+}
+
+- (void)removePermissionQuestion:(uint32_t)identifier
+{
+    for (NSUInteger index = 0; index < [_permissionQuestions count]; ++index) {
+        if ([[[_permissionQuestions objectAtIndex:index] objectForKey:@"id"] unsignedIntValue] != identifier)
+            continue;
+        [_permissionQuestions removeObjectAtIndex:index];
+        if (!index && _permissionShown) {
+            _permissionShown = NO;
+            [self dismissDialog];
+            [self showNextDialog];
+        }
+        return;
+    }
+}
+
+- (void)showNextDialog
+{
+    if (_permissionShown)
+        return;
+    if (void (^present)(void) = _waitingDialog) {
+        _waitingDialog = nil;
+        present();
+        [present release];
+        return;
+    }
+    if (_dialogOpen || ![_permissionQuestions count])
+        return;
+    NSDictionary* question = [_permissionQuestions objectAtIndex:0];
+    const auto topic = static_cast<mh::device::PermissionTopic>([[question objectForKey:@"topic"] unsignedIntValue]);
+    _permissionShown = YES;
+    _dialogKind = mh::script::DialogKind::Confirm;
+    [self presentDialogWithTitle:[question objectForKey:@"host"] message:[self questionForPermission:topic] cancelTitle:[self refuseTitle]
+        acceptTitle:[self allowTitle] input:nil];
+}
+
+- (NSString*)questionForPermission:(mh::device::PermissionTopic)topic
+{
+    switch (topic) {
+    case mh::device::PermissionTopic::Location:
+        return @"Allow this site to use your location?";
+    case mh::device::PermissionTopic::Motion:
+        return @"Allow this site to use the motion sensors?";
+    case mh::device::PermissionTopic::Notifications:
+        return @"Allow this site to show notifications?";
+    }
+    return nil;
+}
+
+- (NSString*)allowTitle
+{
+    return @"Allow";
+}
+
+- (NSString*)refuseTitle
+{
+    return @"Don’t Allow";
+}
+
+- (NSString*)defaultDialogCancelTitle
+{
+    return @"Cancel";
+}
+
+- (void)presentDialogWithTitle:(NSString*)title message:(NSString*)message cancelTitle:(NSString*)cancelTitle acceptTitle:(NSString*)acceptTitle input:(NSString*)input
+{
+    _dialog = [[UIAlertView alloc] initWithTitle:title message:message delegate:self cancelButtonTitle:cancelTitle otherButtonTitles:acceptTitle, nil];
+    if (input)
+        addPromptField(_dialog).text = input;
     [_dialog show];
+}
+
+- (void)dismissDialog
+{
+    _dialog.delegate = nil;
+    [_dialog dismissWithClickedButtonIndex:_dialog.cancelButtonIndex animated:NO];
+    [_dialog release];
+    _dialog = nil;
+}
+
+- (void)finishDialogAccepted:(BOOL)accepted input:(NSString*)input
+{
+    if (_permissionShown) {
+        NSDictionary* question = [[[_permissionQuestions objectAtIndex:0] retain] autorelease];
+        [_permissionQuestions removeObjectAtIndex:0];
+        _permissionShown = NO;
+        void (^answer)(void) = ^{
+            mh::device::Report report;
+            report.type = mh::device::Report::Type::Permission;
+            report.id = [[question objectForKey:@"id"] unsignedIntValue];
+            report.granted = accepted;
+            _host->reportDevice(mh::move(report));
+        };
+        const auto topic = static_cast<mh::device::PermissionTopic>([[question objectForKey:@"topic"] unsignedIntValue]);
+        if (accepted && topic == mh::device::PermissionTopic::Notifications)
+            [[self notificationPresenter] authorizeWithCompletion:answer];
+        else if (accepted)
+            [_deviceCenter authorizeTopic:topic completion:answer];
+        else
+            answer();
+        [self showNextDialog];
+        return;
+    }
+    _dialogOpen = NO;
+    if (_dialogKind == mh::script::DialogKind::Paste)
+        input = [UIPasteboard generalPasteboard].string;
+    _host->answerDialog(accepted || _dialogKind == mh::script::DialogKind::Alert, input ? viewOf(input) : mh::StringView());
+    [self showNextDialog];
+}
+
+- (void)willPresentAlertView:(UIAlertView*)alertView
+{
+    if (alertView != _dialog || _dialogKind != mh::script::DialogKind::Prompt || [alertView respondsToSelector:@selector(textFieldAtIndex:)])
+        return;
+    const CGSize size = alertView.bounds.size;
+    promptField(alertView).frame = CGRectMake(kPromptFieldSideInset, size.height - kPromptFieldBottomInset - kPromptFieldHeight,
+        size.width - kPromptFieldSideInset * 2, kPromptFieldHeight);
+    [promptField(alertView) becomeFirstResponder];
 }
 
 - (void)alertView:(UIAlertView*)alertView didDismissWithButtonIndex:(NSInteger)buttonIndex
 {
     if (alertView != _dialog)
         return;
-    BOOL accepted = _dialogKind == mh::script::DialogKind::Alert || buttonIndex != alertView.cancelButtonIndex;
-    NSString* text = _dialogKind == mh::script::DialogKind::Prompt ? [alertView textFieldAtIndex:0].text : nil;
-    if (_dialogKind == mh::script::DialogKind::Paste)
-        text = [UIPasteboard generalPasteboard].string;
-    _host->answerDialog(accepted, text ? viewOf(text) : mh::StringView());
+    const BOOL accepted = buttonIndex != alertView.cancelButtonIndex;
+    NSString* input = _dialogKind == mh::script::DialogKind::Prompt ? promptField(alertView).text : nil;
     _dialog.delegate = nil;
     [_dialog autorelease];
     _dialog = nil;
+    [self finishDialogAccepted:accepted input:input];
 }
 
 - (void)reportScroll:(BOOL)force
 {
     if (!_hasContent || _pageScale <= 0)
         return;
-    CGPoint offset = _scrollView.contentOffset;
-    if (CGPointEqualToPoint(offset, _reportedOffset))
+    const CGPoint offset = _scrollView.contentOffset;
+    const CGFloat scale = _pageScale * _scrollView.zoomScale;
+    const UIEdgeInsets inset = _scrollView.contentInset;
+    const CGSize bounds = _scrollView.bounds.size;
+    const CGSize visible = CGSizeMake((bounds.width - inset.left - inset.right) / scale, (bounds.height - [self unsettledHeight] - inset.top - inset.bottom) / scale);
+    const BOOL moved = !CGPointEqualToPoint(offset, _reportedOffset);
+    const BOOL resized = scale != _reportedScale || !CGSizeEqualToSize(visible, _reportedVisibleSize) || _documentId != _reportedDocument;
+    if (!moved && !resized)
         return;
     CFTimeInterval now = CACurrentMediaTime();
     if (!force && now - _lastScrollReport < 0.1)
         return;
     _lastScrollReport = now;
+    if (resized) {
+        _reportedScale = scale;
+        _reportedVisibleSize = visible;
+        _reportedDocument = _documentId;
+        _host->setVisualViewport(scale, MAX(0, visible.width), MAX(0, visible.height), _documentId);
+    }
+    if (!moved)
+        return;
     _reportedOffset = offset;
-    CGFloat scale = _pageScale * _scrollView.zoomScale;
     _host->setScrollPosition(MAX(0, offset.x) / scale, MAX(0, offset.y) / scale, _documentId);
 }
 
@@ -2386,12 +3266,45 @@ void performMessages(void* info)
     [CATransaction begin];
     [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
     _layerTree->setViewportScroll(offset.x / scale, offset.y / scale);
+    _layerTree->setRevealedHeight([self revealedHeight] / scale);
     [CATransaction commit];
+}
+
+- (void)holdPosition
+{
+    if (!_hasContent || _pageScale <= 0 || _rescalingPage)
+        return;
+    const BOOL moved = !_applyingPageScroll && ((_panScrolling && !_pan.scroller) || _pagePinching || _scrollView.zooming || _scrollView.zoomBouncing);
+    const CGFloat scale = _pageScale * _scrollView.zoomScale;
+    const CGPoint offset = _scrollView.contentOffset;
+    if (!moved || !_layerTree->holdsX())
+        _heldPosition.x = MAX(0, offset.x) / scale;
+    if (!moved || !_layerTree->holdsY())
+        _heldPosition.y = MAX(0, offset.y) / scale;
+}
+
+- (void)pageOffsetFrom:(CGPoint*)minimum to:(CGPoint*)maximum
+{
+    const CGSize content = _scrollView.contentSize;
+    const CGSize viewport = _scrollView.bounds.size;
+    const CGFloat scale = _pageScale * _scrollView.zoomScale;
+    const CGFloat zoom = _initialPageScale > 0 ? MAX(1, scale / _initialPageScale) : 1;
+    *minimum = CGPointZero;
+    *maximum = CGPointMake(MAX(0, content.width - viewport.width), MAX(0, content.height - viewport.height));
+    if (_layerTree->holdsX()) {
+        minimum->x = MIN(maximum->x, _heldPosition.x * scale);
+        maximum->x = MIN(maximum->x, minimum->x + viewport.width * (zoom - 1));
+    }
+    if (_layerTree->holdsY()) {
+        minimum->y = MIN(maximum->y, _heldPosition.y * scale);
+        maximum->y = MIN(maximum->y, minimum->y + viewport.height * (zoom - 1));
+    }
 }
 
 - (void)scrollViewDidScroll:(UIScrollView*)scrollView
 {
     CGPoint offset = scrollView.contentOffset;
+    [self holdPosition];
     if (_applyingPageScroll || (_panScrolling && !_pan.scroller) || scrollView.dragging || scrollView.decelerating) {
         if (offset.x != _lastTileOffset.x)
             _tileDirection.x = offset.x > _lastTileOffset.x ? 1 : -1;
@@ -2425,6 +3338,8 @@ void performMessages(void* info)
 
 - (BOOL)scrollViewShouldScrollToTop:(UIScrollView*)scrollView
 {
+    if (_layerTree->holdsY())
+        return NO;
     [self finishPan];
     return YES;
 }
@@ -2461,9 +3376,30 @@ void performMessages(void* info)
     if (scale == 1) {
         [self updateTiles];
         [self presentTilesIfVisibleComplete];
-        return;
+    } else {
+        [self rescalePage:scale offset:_scrollView.contentOffset];
     }
+    [self settlePageScale];
+}
+
+- (void)settlePageScale
+{
+    if (!_hasContent || _pagePinching || _scrollView.zooming || _scrollView.zoomBouncing || _scrollView.zoomScale != 1)
+        return;
+    const CGFloat scale = MIN(_maximumScale, MAX(_minimumScale, _pageScale)) / _pageScale;
+    if (fabs(scale - 1) < 0.001)
+        return;
+    const CGSize content = scaledContentSize(_contentWidth, _contentHeight, _pageScale * scale);
+    const CGSize viewport = _scrollView.bounds.size;
     CGPoint offset = _scrollView.contentOffset;
+    offset.x = MIN(MAX(0, content.width - viewport.width), MAX(0, offset.x * scale));
+    offset.y = MIN(MAX(0, content.height - viewport.height), MAX(0, offset.y * scale));
+    [self rescalePage:scale offset:offset];
+}
+
+- (void)rescalePage:(CGFloat)scale offset:(CGPoint)offset
+{
+    _rescalingPage = YES;
     _pageScale *= scale;
     [CATransaction begin];
     [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
@@ -2493,6 +3429,7 @@ void performMessages(void* info)
     _pageView.frame = CGRectMake(0, 0, size.width, size.height);
     _scrollView.contentSize = size;
     _scrollView.contentOffset = offset;
+    _rescalingPage = NO;
     [self updateViewportScroll];
     [CATransaction commit];
     _lastRequest->clear();
@@ -2516,16 +3453,19 @@ void performMessages(void* info)
     const CGFloat oldScale = _scrollView.zoomScale;
     CGFloat newScale = MIN(_maximumScale / _pageScale, MAX(_minimumScale / _pageScale, oldScale * zoom.scale));
     const CGPoint oldOffset = _scrollView.contentOffset;
-    const CGPoint anchor = [_scrollView convertPoint:CGPointMake(zoom.previousX, zoom.previousY) fromView:nil];
-    const CGPoint center = [_scrollView convertPoint:CGPointMake(zoom.screenX, zoom.screenY) fromView:nil];
+    const CGPoint anchor = [_scrollView convertPoint:CGPointMake(zoom.previousX, zoom.previousY) fromView:[_pageView screenView]];
+    const CGPoint center = [_scrollView convertPoint:CGPointMake(zoom.screenX, zoom.screenY) fromView:[_pageView screenView]];
     CGPoint offset = CGPointMake(anchor.x * (newScale / oldScale) - (center.x - oldOffset.x),
         anchor.y * (newScale / oldScale) - (center.y - oldOffset.y));
     [_scrollView setZoomScale:newScale animated:NO];
-    const CGSize content = _scrollView.contentSize;
-    const CGSize viewport = _scrollView.bounds.size;
-    offset.x = MIN(MAX(0, content.width - viewport.width), MAX(0, offset.x));
-    offset.y = MIN(MAX(0, content.height - viewport.height), MAX(0, offset.y));
+    const CGPoint pageOrigin = _pageView.frame.origin;
+    _pageView.center = CGPointMake(_pageView.center.x - pageOrigin.x, _pageView.center.y - pageOrigin.y);
+    CGPoint minimum, maximum;
+    [self pageOffsetFrom:&minimum to:&maximum];
+    offset.x = MIN(maximum.x, MAX(minimum.x, offset.x));
+    offset.y = MIN(maximum.y, MAX(minimum.y, offset.y));
     [_scrollView setContentOffset:offset animated:NO];
+    [self updateViewportScroll];
     [self reportScroll:YES];
 }
 
@@ -2662,12 +3602,14 @@ void performMessages(void* info)
     const CGFloat distance = hypotf(point.x - _panStart.x, point.y - _panStart.y);
     const CGFloat scale = _pageScale * _scrollView.zoomScale;
     const CGPoint offset = _scrollView.contentOffset;
-    const CGSize content = _scrollView.contentSize;
-    const CGSize viewport = _scrollView.bounds.size;
+    CGPoint minimum, maximum;
+    [self pageOffsetFrom:&minimum to:&maximum];
+    minimum.y -= [self hiddenBarHeight];
     const mh::page::TouchQuery query = { static_cast<float>(_panClient.x), static_cast<float>(_panClient.y),
         static_cast<float>((_panStart.x - point.x) / scale), static_cast<float>((_panStart.y - point.y) / scale),
         static_cast<float>(offset.x / scale), static_cast<float>(offset.y / scale),
-        static_cast<float>(MAX(0, content.width - viewport.width) / scale), static_cast<float>(MAX(0, content.height - viewport.height) / scale) };
+        static_cast<float>(MIN(minimum.x, offset.x) / scale), static_cast<float>(MIN(minimum.y, offset.y) / scale),
+        static_cast<float>(maximum.x / scale), static_cast<float>(maximum.y / scale) };
     mh::page::TouchDecision decision = _layerTree->decidePan(query);
     if (_pagePinching || _scrollView.zooming || _scrollView.zoomBouncing)
         decision.refusal = "zoom";
@@ -2737,6 +3679,12 @@ void performMessages(void* info)
 
 - (BOOL)scrollPanByX:(CGFloat)x y:(CGFloat)y
 {
+    BOOL consumed = NO;
+    if (!_pan.scroller && _pan.vertical) {
+        const CGFloat rest = [self consumeVerticalPan:y];
+        consumed = rest != y;
+        y = rest;
+    }
     const CGPoint previous = _panOffset;
     CGPoint minimum = CGPointMake(_pan.minimumX, _pan.minimumY);
     CGPoint maximum = CGPointMake(_pan.maximumX, _pan.maximumY);
@@ -2745,18 +3693,19 @@ void performMessages(void* info)
         x *= _pan.unitsX / scale;
         y *= _pan.unitsY / scale;
     } else {
-        const CGSize content = _scrollView.contentSize;
-        const CGSize viewport = _scrollView.bounds.size;
-        minimum = CGPointZero;
-        maximum = CGPointMake(content.width - viewport.width, content.height - viewport.height);
+        [self pageOffsetFrom:&minimum to:&maximum];
+        minimum = CGPointMake(MIN(minimum.x, previous.x), MIN(minimum.y, previous.y));
+        maximum = CGPointMake(MAX(maximum.x, previous.x), MAX(maximum.y, previous.y));
     }
     CGPoint offset = previous;
     if (_pan.horizontal)
         offset.x = MAX(minimum.x, MIN(maximum.x, previous.x + x));
     if (_pan.vertical)
         offset.y = MAX(minimum.y, MIN(maximum.y, previous.y + y));
+    if (consumed && _panShiftTime == 0)
+        _panShiftTime = CACurrentMediaTime();
     if (CGPointEqualToPoint(offset, previous))
-        return NO;
+        return consumed;
     if (_panShiftTime == 0)
         _panShiftTime = CACurrentMediaTime();
     if (_pan.scroller) {

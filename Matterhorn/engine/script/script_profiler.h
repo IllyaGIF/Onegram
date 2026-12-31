@@ -3,7 +3,7 @@
 #include "base/hash_map.h"
 #include "base/vector.h"
 
-#include <quickjs.h>
+#include "js/js.h"
 
 namespace mh::script {
 
@@ -15,17 +15,19 @@ public:
 
     void beginTask(u64 now);
     void endTask() { m_active = false; }
-    void sample(JSRuntime* runtime, u64 now);
+    void sample(js::Runtime* runtime, u64 now);
     void resume(u64 now);
-    void report(JSRuntime* runtime, u32 navigation, u64 now);
-    void clear(JSRuntime* runtime);
+    void report(u32 navigation, u64 now);
+    void flush(u32 navigation, u64 now);
+    void clear();
 
     static constexpr u64 kSampleIntervalMicroseconds = 2000;
     static constexpr u64 kReportIntervalMicroseconds = 5000000;
 
 private:
     struct Entry {
-        JSValue function;
+        char name[96];
+        char location[160];
         u64 selfTime;
         u64 totalTime;
         u32 samples;
@@ -35,10 +37,10 @@ private:
     static constexpr u32 kEntryLimit = 4096;
     static constexpr u32 kReportedEntries = 8;
 
-    Entry* entryFor(JSRuntime* runtime, JSValueConst function);
-    void reportRanking(JSRuntime* runtime, u32 navigation, const char* kind, bool bySelfTime);
+    Entry* entryFor(const js::StackFrame& frame);
+    void reportRanking(u32 navigation, const char* kind, bool bySelfTime);
 
-    HashMap<void*, Entry, DefaultHash<void*>, Pool::Script> m_entries;
+    HashMap<u64, Entry, DefaultHash<u64>, Pool::Script> m_entries;
     u64 m_lastSample { 0 };
     u64 m_windowStart { 0 };
     u64 m_sampledTime { 0 };

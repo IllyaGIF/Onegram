@@ -4,6 +4,7 @@
 #include "base/spatial_transform.h"
 
 #include "dom/document.h"
+#include "dom/node_release.h"
 #include "layout/algorithms.h"
 #include "style/style_resolver.h"
 
@@ -56,18 +57,26 @@ public:
     void build(dom::Document& document, style::StyleResolver& resolver);
     void layout(LayoutUnit width, LayoutUnit height);
     bool restyle(const style::StyleResolver::RestyledElements& restyled, const style::StyleResolver::GeneratedRestyles& generated);
+    void setRevealedHeight(LayoutUnit height);
+    void adoptStyles(dom::Document& document, const style::StyleResolver::RestyledElements& restyled);
     void clear();
 
     Box* root() const { return m_root; }
     LayoutUnit contentWidth() const { return m_contentWidth; }
     LayoutUnit contentHeight() const { return m_contentHeight; }
     LayoutContext& context() { return m_context; }
-    bool hasFixedContent() const { return m_hasFixedContent; }
-    bool hasStickyContent() const { return m_hasStickyContent; }
+    bool hasFixedContent() const { return m_fixedBoxes > 0; }
+    void invalidateElementPaint(const dom::ElementData* owner);
+    void invalidateDecoratedText(const dom::ElementData* owner);
+    bool usesNodes(const dom::DetachedTree& tree) const;
+    bool hasStickyContent() const { return m_stickyBoxes > 0; }
+    void invalidateStickyPaint();
     static bool absoluteGeometry(const Box& box, BoxGeometry& geometry, float scrollX = 0, float scrollY = 0);
     static PlaneTransform absoluteTransform(const Box& box, float scrollX = 0, float scrollY = 0);
     static SpatialContext spatialContext(const Box& box, float scrollX, float scrollY, const SpatialContext* ancestor);
     static SpatialTransform absoluteSpatialTransform(const Box& box, float scrollX, float scrollY, bool viewportTranslation = true);
+    bool updateFieldText(dom::Element* element);
+    bool fieldCaret(dom::Element* element, u32 offset, LayoutUnit& top, LayoutUnit& bottom) const;
     void scrollExtent(const Box& box, LayoutUnit& width, LayoutUnit& height);
     void scrollRange(const Box& box, LayoutUnit& x, LayoutUnit& y);
     static void scrollOffset(const Box& box, float& x, float& y);
@@ -82,11 +91,13 @@ private:
     };
 
     void reset();
+    void linkStyleOwners();
+    void unlinkStyleOwner(Box& box);
+    void discardTree(Box* root);
     void layoutTree(LayoutUnit width, LayoutUnit height);
     void measureContent();
     ScrollLimits measureScroll(const Box& box);
 
-    text::Shaper m_shaper;
     LayoutContext m_context;
     Box* m_root { nullptr };
     HashMap<const dom::ElementData*, Box*, DefaultHash<const dom::ElementData*>, Pool::Layout> m_styleBoxes;
@@ -97,9 +108,10 @@ private:
     u32 m_reusedBoxes { 0 };
     bool m_retainedBoxes { false };
     bool m_hadTopLayer { false };
-    bool m_hasFixedContent { false };
+    bool m_countersVisible { true };
+    u32 m_fixedBoxes { 0 };
+    u32 m_stickyBoxes { 0 };
     bool m_hasSizeContainers { false };
-    bool m_hasStickyContent { false };
 };
 
 }

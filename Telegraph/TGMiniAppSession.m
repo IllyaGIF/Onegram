@@ -1,3 +1,4 @@
+#import "TGOnegramSettings.h"
 #import "TGMiniAppSession.h"
 
 #import <objc/message.h>
@@ -12,7 +13,10 @@
 #import "TGCustomAlertView.h"
 #import "TGDatabase.h"
 #import "TGInterfaceManager.h"
+#import "TGMiniAppBiometry.h"
 #import "TGMiniAppBrowser.h"
+#import "TGAgeVerification.h"
+#import "TGBotSettingsController.h"
 #import "TGMiniAppCoordinator.h"
 #import "TGMiniAppLaunch.h"
 #import "TGMiniAppTheme.h"
@@ -205,6 +209,54 @@ static NSString *TGMiniAppString(NSDictionary *data, NSString *key)
         [self switchInlineQuery:data];
     else if ([name isEqualToString:@"web_app_data_send"])
         [self sendData:TGMiniAppString(data, @"data")];
+    else if ([name isEqualToString:@"web_app_verify_age"])
+        [self finishAgeVerification:data];
+    else if ([name hasPrefix:@"web_app_biometry_"])
+        [self handleBiometryEvent:name data:data documentId:documentId];
+}
+
+- (void)finishAgeVerification:(NSDictionary *)data
+{
+    NSNumber *age = data[@"age"];
+    if ([age isKindOfClass:[NSNumber class]] && [self accountIsActive] && [TGAgeVerification finishWithAge:age.intValue fromBot:_launch.bot])
+        [_browser endMiniApp];
+}
+
+#pragma mark - Biometry
+
+- (void)handleBiometryEvent:(NSString *)name data:(NSDictionary *)data documentId:(uint32_t)documentId
+{
+    TGMiniAppBiometry *biometry = [TGMiniAppBiometry stateForBotId:_launch.bot.uid accountId:_accountId];
+    if ([name isEqualToString:@"web_app_biometry_get_info"])
+        [self sendBiometryInfoWithDocumentId:documentId];
+    else if ([name isEqualToString:@"web_app_biometry_request_access"])
+    {
+        [biometry requestAccessForBot:_launch.bot reason:TGMiniAppString(data, @"reason") completion:^
+        {
+            [self sendBiometryInfoWithDocumentId:documentId];
+        }];
+    }
+    else if ([name isEqualToString:@"web_app_biometry_request_auth"])
+    {
+        [biometry authorizeBot:_launch.bot completion:^(bool authorized, NSString *token)
+        {
+            [self reply:@"biometry_auth_requested" data:authorized ? @{@"status": @"authorized", @"token": token ?: @""} : @{@"status": @"failed"} documentId:documentId];
+        }];
+    }
+    else if ([name isEqualToString:@"web_app_biometry_update_token"])
+    {
+        NSString *token = TGMiniAppString(data, @"token");
+        bool updated = [biometry updateToken:token];
+        NSString *savedStatus = token.length == 0 ? @"removed" : @"updated";
+        [self reply:@"biometry_token_updated" data:@{@"status": updated ? savedStatus : @"failed"} documentId:documentId];
+    }
+    else if ([name isEqualToString:@"web_app_biometry_open_settings"] && [_browser miniAppTouchedRecently])
+        [_browser.navigationController pushViewController:[[TGBotSettingsController alloc] initWithBot:_launch.bot] animated:true];
+}
+
+- (void)sendBiometryInfoWithDocumentId:(uint32_t)documentId
+{
+    [self reply:@"biometry_info_received" data:[[TGMiniAppBiometry stateForBotId:_launch.bot.uid accountId:_accountId] info] documentId:documentId];
 }
 
 #pragma mark - Requests to the bot
@@ -567,6 +619,8 @@ static NSString *TGMiniAppString(NSDictionary *data, NSString *key)
 
 - (void)triggerHapticFeedback:(NSDictionary *)data
 {
+    if (!TGOnegramHapticsEnabled())
+        return;
     NSString *type = TGMiniAppString(data, @"type");
     if ([type isEqualToString:@"impact"])
     {

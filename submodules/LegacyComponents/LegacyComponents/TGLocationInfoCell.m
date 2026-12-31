@@ -177,7 +177,7 @@ const CGFloat TGLocationInfoCellHeight = 134.0f;
     {
         addressSignal = [[[TGLocationSignals reverseGeocodeCoordinate:CLLocationCoordinate2DMake(location.latitude, location.longitude)] map:^id(TGLocationReverseGeocodeResult *result)
         {
-            return [result displayAddress];
+            return [result displayAddress] ?: [TGLocationUtils stringForCoordinate:CLLocationCoordinate2DMake(location.latitude, location.longitude)];
         }] catch:^SSignal *(__unused id error)
         {
             return [SSignal single:[TGLocationUtils stringForCoordinate:CLLocationCoordinate2DMake(location.latitude, location.longitude)]];

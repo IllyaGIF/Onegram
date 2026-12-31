@@ -26,6 +26,7 @@
 #import "TGSharedMediaSignals.h"
 
 #import "TGBotContextResultSendMessageGeo.h"
+#import "TGSecretChatMaps.h"
 
 static SSignal *OGCompatExternalThumbnail(NSString *url, CGSize size, NSString *variantKey)
 {
@@ -442,7 +443,7 @@ static SSignal *OGCompatExternalResultThumbnail(TGBotContextExternalResult *resu
                     TGBotContextResultSendMessageGeo *concreteMessage = (TGBotContextResultSendMessageGeo *)externalResult.sendMessage;
                     CGSize mapImageSize = CGSizeMake(75.0f, 75.0f);
                     NSString *mapUri = [[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&flat=1&cornerRadius=-1&offset=-10", concreteMessage.location.latitude, concreteMessage.location.longitude, (int)mapImageSize.width, (int)mapImageSize.height];
-                    imageUrl = mapUri;
+                    imageUrl = [TGSecretChatMaps thumbnailUri:mapUri forPeerId:_peerId];
                 }
                 
                 if (imageSignal != nil) {
@@ -561,6 +562,7 @@ static SSignal *OGCompatExternalResultThumbnail(TGBotContextExternalResult *resu
         [self.contentView addSubview:_content];
     }
     
+    _content.peerId = _peerId;
     [_content setResult:result];
 }
 

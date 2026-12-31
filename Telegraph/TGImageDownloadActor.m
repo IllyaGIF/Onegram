@@ -840,13 +840,7 @@ static void OnegramPumpPeerAvatarRenderQueue(void)
                                     return currentOperation.isCancelled;
                                 });
                             if (cachedImage == nil && !blockOperation.isCancelled)
-                                cachedImage = OGPlatformDecodeImageWithBlock(^UIImage *
-                                {
-                                    return [cache cachedImage:cachedUrl availability:TGCacheDisk];
-                                }, CGSizeZero, onegramImagePriority, ^bool
-                                {
-                                    return blockOperation.isCancelled;
-                                });
+                                cachedImage = [cache cachedImage:cachedUrl availability:TGCacheDisk];
                             if (cachedImage == nil && [cachedUrl hasPrefix:@"documentthumb:"])
                                 cachedImage = TGImageDownloadVideoPoster([cache cachedDataForUrl:cachedUrl], [cache pathForCachedData:cachedUrl],
                                     OnegramImageDecodeSize(nil, processorName, userProperties), onegramImagePriority, ^bool

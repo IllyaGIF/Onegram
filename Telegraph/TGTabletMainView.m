@@ -4,13 +4,18 @@
 
 #import "TGPresentation.h"
 
+static const CGFloat TGTabletMainViewBarHeight = 44.0f;
+static const CGFloat TGTabletMainViewModernBarHeight = 50.0f;
+static const CGFloat TGTabletMainViewMinimumStatusBarHeight = 20.0f;
+static const CGFloat TGTabletMainViewMaximumStatusBarHeight = 40.0f;
+
 @interface TGTabletMainView ()
 {
     UIView *_stripeView;
     UIView *_masterViewContainer;
     UIView *_detailViewContainer;
     
-    UIView *_fakeNavigationBarView;
+    UIImageView *_fakeNavigationBarView;
     UIView *_fakeNavigationBarSeparatorView;
     
     UIImageView *_blankLogoView;
@@ -30,14 +35,14 @@
         
         CGRect detailViewContainerFrame = [self rectForDetailViewForFrame:frame];
         
-        _fakeNavigationBarView = [[UIView alloc] initWithFrame:CGRectMake(detailViewContainerFrame.origin.x, 0.0f, detailViewContainerFrame.size.width, 64.0f)];
+        _fakeNavigationBarView = [[UIImageView alloc] init];
         _fakeNavigationBarView.backgroundColor = UIColorRGBA(0xf7f7f7, 1.0f);
         [self addSubview:_fakeNavigationBarView];
         
-        CGFloat separatorHeight = TGScreenPixel;
-        _fakeNavigationBarSeparatorView = [[UIView alloc] initWithFrame:CGRectMake(detailViewContainerFrame.origin.x, 64.0f - separatorHeight, detailViewContainerFrame.size.width, separatorHeight)];
+        _fakeNavigationBarSeparatorView = [[UIView alloc] init];
         _fakeNavigationBarSeparatorView.backgroundColor = UIColorRGB(0xb2b2b2);
         [self addSubview:_fakeNavigationBarSeparatorView];
+        [self layoutFakeNavigationBarInFrame:detailViewContainerFrame];
         
         if (TGIsPad())
         {
@@ -73,6 +78,40 @@
         _blankLogoView.image = TGTintedImage(TGImageNamed(@"DetailLogoBlank.png"), presentation.pallete.barSeparatorColor);
     
     _stripeView.backgroundColor = presentation.pallete.padSeparatorColor;
+    
+    [self layoutFakeNavigationBarInFrame:[self rectForDetailViewForFrame:self.frame]];
+}
+
+- (CGFloat)statusBarHeight
+{
+    CGSize statusBarSize = [[LegacyComponentsGlobals provider] statusBarFrame].size;
+    return MIN(TGTabletMainViewMaximumStatusBarHeight, MAX(TGTabletMainViewMinimumStatusBarHeight, MIN(statusBarSize.width, statusBarSize.height)));
+}
+
+- (void)layoutFakeNavigationBarInFrame:(CGRect)frame
+{
+    bool floatingBar = [TGPresentation floatingStyle];
+    bool artworkBar = [TGPresentation brandedIOS6Style] || TGLegacyProvidedBarArtworkActive();
+    CGFloat barHeight = iosMajorVersion() >= 12 ? TGTabletMainViewModernBarHeight : TGTabletMainViewBarHeight;
+    CGFloat statusBarHeight = [self statusBarHeight];
+    CGFloat overflow = iosMajorVersion() >= 7 ? statusBarHeight : 0.0f;
+    CGRect barFrame = CGRectMake(frame.origin.x, statusBarHeight - overflow, frame.size.width, barHeight + overflow);
+    
+    _fakeNavigationBarView.hidden = floatingBar;
+    _fakeNavigationBarSeparatorView.hidden = floatingBar || artworkBar;
+    
+    UIImage *artwork = nil;
+    if (artworkBar && !_fullScreenDetail && frame.size.width >= 1.0f)
+        artwork = [[LegacyComponentsGlobals provider] brandedIOS6NavigationBarBackgroundImageForSize:CGSizeMake(frame.size.width, barHeight) overflow:overflow variant:TGNavigationBarBackgroundVariantDefault];
+    _fakeNavigationBarView.image = artwork;
+    if (artworkBar)
+        _fakeNavigationBarView.backgroundColor = [UIColor clearColor];
+    if (artwork != nil)
+        barFrame.size.height = artwork.size.height;
+    _fakeNavigationBarView.frame = barFrame;
+    
+    CGFloat separatorHeight = TGScreenPixel;
+    _fakeNavigationBarSeparatorView.frame = CGRectMake(barFrame.origin.x, CGRectGetMaxY(barFrame) - separatorHeight, barFrame.size.width, separatorHeight);
 }
 
 - (void)updateBottomInset:(CGFloat)inset
@@ -101,12 +140,9 @@
     
     CGRect detailViewContainerFrame = [self rectForDetailViewForFrame:frame];
     
-    _fakeNavigationBarView.frame = CGRectMake(detailViewContainerFrame.origin.x, 0.0f, detailViewContainerFrame.size.width, 64.0f);
+    [self layoutFakeNavigationBarInFrame:detailViewContainerFrame];
     
     _blankLogoView.frame = CGRectMake(CGFloor(CGRectGetMidX(detailViewContainerFrame) - _blankLogoView.frame.size.width / 2.0f), CGFloor(CGRectGetMidY(detailViewContainerFrame) - _blankLogoView.frame.size.height / 2.0f) + 9.0f, _blankLogoView.frame.size.width, _blankLogoView.frame.size.height);
-    
-    CGFloat separatorHeight = [[UIScreen mainScreen] scale] > 1.0f + FLT_EPSILON ? 0.5f : 1.0f;
-    _fakeNavigationBarSeparatorView.frame = CGRectMake(detailViewContainerFrame.origin.x, 64.0f - separatorHeight, detailViewContainerFrame.size.width, separatorHeight);
     
     _detailViewContainer.frame = detailViewContainerFrame;
     

@@ -3,6 +3,7 @@
 #import "LegacyComponentsInternal.h"
 
 #import "TGPhotoEditorInterfaceAssets.h"
+#import "../../../OnegramPlatform/OGPlatformMaterial.h"
 
 const CGFloat TGPhotoEditorSliderViewLineSize = 3.0f;
 const CGFloat TGPhotoEditorSliderViewMargin = 15.0f;
@@ -136,6 +137,13 @@ static void OGCompatHapticTick(id generator, bool changed)
     
     CGFloat knobPosition = _knobPadding + (_knobView.highlighted ? _knobDragCenter : [self centerPositionForValue:_value totalLength:totalLength knobSize:_knobView.image.size.width vertical:vertical]);
     knobPosition = MAX(_knobPadding, MIN(knobPosition, _knobPadding + totalLength));
+    
+    if (_materialStyle && !vertical)
+    {
+        CGRect trackRect = CGRectMake(0.0f, 0.0f, margin * 2.0f + totalLength, sideLength);
+        OGPlatformDrawMaterialSlider(context, CGRectInset(trackRect, visualMargin, 0.0f), knobPosition, _knobView.highlighted, _positionsCount, _trackColor, _backColor);
+        return;
+    }
     
     CGFloat startPosition = visualMargin + visualTotalLength / (_maximumValue - _minimumValue) * (ABS(_minimumValue) + _startValue);
     if (vertical)
@@ -272,6 +280,13 @@ static void OGCompatHapticTick(id generator, bool changed)
 {
     _knobView.image = knobImage;
     [self setNeedsLayout];
+}
+
+- (void)setMaterialStyle:(bool)materialStyle
+{
+    _materialStyle = materialStyle;
+    _knobView.hidden = materialStyle;
+    [self setNeedsDisplay];
 }
 
 - (void)setBordered:(bool)bordered

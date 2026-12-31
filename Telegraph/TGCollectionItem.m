@@ -83,6 +83,11 @@
     return true;
 }
 
+- (bool)spansContainerWidth
+{
+    return false;
+}
+
 - (void)bindView:(TGCollectionItemView *)view
 {
     _view = view;

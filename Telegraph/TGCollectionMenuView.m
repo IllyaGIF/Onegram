@@ -213,6 +213,21 @@
         [host collectionMenuView:self revealItemAtIndexPath:indexPath top:(scrollPosition & PSTCollectionViewScrollPositionTop) != 0];
 }
 
+- (void)focusItemAtIndexPath:(NSIndexPath *)indexPath
+{
+    UIView<TGCollectionMenuViewHost> *host = _contentHost;
+    if (host != nil)
+    {
+        [host collectionMenuView:self focusItemAtIndexPath:indexPath];
+        return;
+    }
+    [super scrollToItemAtIndexPath:indexPath atScrollPosition:PSTCollectionViewScrollPositionCenteredVertically animated:false];
+    [self updateVisibleItemsNow];
+    PSUICollectionViewCell *cell = [super cellForItemAtIndexPath:indexPath];
+    if ([cell isKindOfClass:[TGCollectionItemView class]])
+        [(TGCollectionItemView *)cell playFocusHighlight];
+}
+
 - (PSUICollectionViewCell *)cellForItemAtIndexPath:(NSIndexPath *)indexPath
 {
     UIView<TGCollectionMenuViewHost> *host = _contentHost;
@@ -223,6 +238,12 @@
 {
     UIView<TGCollectionMenuViewHost> *host = _contentHost;
     return host == nil ? [super visibleCells] : [host visibleCellsInCollectionMenuView:self];
+}
+
+- (NSArray *)indexPathsForVisibleItems
+{
+    UIView<TGCollectionMenuViewHost> *host = _contentHost;
+    return host == nil ? [super indexPathsForVisibleItems] : [host indexPathsForVisibleItemsInCollectionMenuView:self];
 }
 
 - (void)reloadData

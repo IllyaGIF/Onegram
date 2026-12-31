@@ -54,6 +54,8 @@ static const CGFloat TGCallAlertViewMaterialScreenMargin = 24.0f;
 
 @property (nonatomic, copy) void (^onDismiss)(void);
 
+- (void)fitRotatedKeyboardWindow;
+
 @end
 
 static UIViewController *OGCompatPrimaryRootController(void)
@@ -451,6 +453,22 @@ static UIViewController *OGCompatPrimaryRootController(void)
     }
 }
 
+- (void)moveToKeyboardWindow:(UIWindow *)keyboardWindow
+{
+    _alertWindow.userInteractionEnabled = false;
+    [keyboardWindow addSubview:self];
+    [self fitRotatedKeyboardWindow];
+}
+
+- (void)fitRotatedKeyboardWindow
+{
+    UIView *superview = self.superview;
+    if (iosMajorVersion() >= 8 || superview == nil || superview == _alertWindow)
+        return;
+    self.transform = CGAffineTransformIdentity;
+    self.frame = superview.bounds;
+}
+
 - (void)layoutSubviews
 {
     _dimView.frame = self.bounds;
@@ -787,6 +805,12 @@ static UIViewController *OGCompatPrimaryRootController(void)
 {
     [super willAnimateRotationToInterfaceOrientation:toInterfaceOrientation duration:duration];
     
+    if (self.view.window != _alertView.alertWindow)
+    {
+        [_alertView fitRotatedKeyboardWindow];
+        return;
+    }
+    
     [self.view.window.layer removeAnimationForKey:@"backgroundColor"];
     [CATransaction begin];
     [CATransaction setDisableActions:true];
@@ -803,5 +827,10 @@ static UIViewController *OGCompatPrimaryRootController(void)
     }
 }
 
+- (void)didRotateFromInterfaceOrientation:(UIInterfaceOrientation)fromInterfaceOrientation
+{
+    [super didRotateFromInterfaceOrientation:fromInterfaceOrientation];
+    [_alertView fitRotatedKeyboardWindow];
+}
 
 @end

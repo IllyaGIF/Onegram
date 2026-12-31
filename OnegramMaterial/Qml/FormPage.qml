@@ -11,6 +11,8 @@ Item {
     readonly property bool editing: pageState.editing ?? false
     readonly property real insetTop: pageState.insetTop ?? 0
     readonly property real insetBottom: pageState.insetBottom ?? 0
+    readonly property real insetLeft: pageState.insetLeft ?? 0
+    readonly property real insetRight: pageState.insetRight ?? 0
     readonly property bool reportsDisplay: pageState.reportsDisplay ?? false
     readonly property string searchHint: pageState.searchHint ?? ""
     readonly property string emptyText: pageState.emptyText ?? ""
@@ -25,6 +27,43 @@ Item {
     readonly property bool loading: pageState.loading ?? false
     readonly property var reveal: pageState.reveal ?? ({})
     readonly property var pan: pageState.pan ?? ({})
+
+    property bool panning: false
+    readonly property bool scrolling: list.moving || panning
+
+    onScrollingChanged: {
+        root.shell.moving = scrolling;
+        root.shell.trigger(scrolling ? "scrollStarted" : "scrollEnded", {});
+    }
+
+    readonly property bool compact: root.height <= 568
+    property real headerBottom: -1
+    readonly property bool headerVisible: headerBottom >= 0 && list.count > 0 && headerBottom - list.contentY > 8
+
+    onHeaderVisibleChanged: root.shell.trigger("headerVisible", { "visible": headerVisible })
+
+    property real turn: 0
+    readonly property real avatarAngle: Math.round(turn * 2) / 2
+
+    NumberAnimation on turn {
+        from: 0
+        to: 360
+        duration: 20000
+        loops: Animation.Infinite
+        running: (root.pageState.avatarRotation ?? false) && (root.pageState.active ?? false) && root.headerVisible
+        paused: running && (root.scrolling || rowsSettling.running)
+    }
+
+    Timer {
+        id: rowsSettling
+        interval: 500
+    }
+
+    function rowCreated() {
+        rowsSettling.restart();
+    }
+
+    signal highlighted(string key)
 
     property var nativeItems: ({})
     property int nativeCount: 0
@@ -101,10 +140,11 @@ Item {
         const frames = [];
         for (const key in root.nativeItems) {
             const frame = root.itemRect(root.nativeItems[key]);
+            frame.y += list.contentY;
             frame.key = key;
             frames.push(frame);
         }
-        root.shell.trigger("nativeLayout", { "frames": frames });
+        root.shell.trigger("nativeLayout", { "frames": frames, "offset": list.contentY });
     }
 
     function beginDrag(cell, offset) {
@@ -156,9 +196,11 @@ Item {
     onRevealChanged: {
         const row = list.model.indexOfKey(reveal.key ?? "");
         if (row >= 0)
-            list.positionViewAtIndex(row, reveal.top ? ListView.Beginning : ListView.Contain);
+            list.positionViewAtIndex(row, reveal.top ? ListView.Beginning : reveal.highlighted ? ListView.Center : ListView.Contain);
         else if (reveal.top ?? false)
             list.positionViewAtBeginning();
+        if (row >= 0 && (reveal.highlighted ?? false))
+            Qt.callLater(root.highlighted, reveal.key);
     }
 
     onPanChanged: {
@@ -167,8 +209,10 @@ Item {
                 list.flick(0, pan.velocity);
             else
                 list.returnToBounds();
+            panning = false;
             return;
         }
+        panning = pan.delta !== undefined;
         const minimum = list.originY - list.topMargin;
         const maximum = Math.max(minimum, list.originY + list.contentHeight + list.bottomMargin - list.height);
         list.contentY = Math.max(minimum, Math.min(maximum, list.contentY - (pan.delta ?? 0)));
@@ -191,8 +235,9 @@ Item {
 
     Column {
         id: tools
+        x: root.insetLeft
         y: root.insetTop
-        width: root.width
+        width: root.width - root.insetLeft - root.insetRight
 
         Item {
             width: parent.width
@@ -232,10 +277,12 @@ Item {
         objectName: "formList"
         anchors.fill: parent
         anchors.topMargin: root.insetTop + tools.height
+        anchors.leftMargin: root.insetLeft
+        anchors.rightMargin: root.insetRight
         clip: true
-        topMargin: 8
+        topMargin: root.headerBottom >= 0 ? 0 : 8
         bottomMargin: root.insetBottom + (root.bottomAction.length > 0 ? 104 : 24)
-        cacheBuffer: 400
+        cacheBuffer: 3200
         interactive: root.dragKey.length === 0
         boundsBehavior: Flickable.DragAndOvershootBounds
         model: root.shell.list("rows")
@@ -246,38 +293,27 @@ Item {
             width: list.width
         }
 
-        add: Transition {
-            NumberAnimation {
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: MD.Token.duration.short4
-            }
-        }
+        readonly property bool nearEnd: contentY + height * 2 > originY + contentHeight
 
-        displaced: Transition {
+        displaced: root.dragKey.length > 0 ? dragShift : null
+
+        property Transition dragTransition: Transition {
+            id: dragShift
+
             NumberAnimation {
                 properties: "y"
                 duration: MD.Token.duration.short4
                 easing: MD.Token.easing.standard
             }
-            NumberAnimation {
-                property: "opacity"
-                to: 1
-                duration: MD.Token.duration.short4
-            }
         }
 
         onContentYChanged: {
             if (root.nativeCount > 0)
-                root.layoutNative();
-            if (contentY + height * 2 > originY + contentHeight)
-                Qt.callLater(root.requestMore);
+                root.shell.trigger("nativeScroll", { "offset": contentY });
         }
-        onMovementStarted: {
-            root.dismissKeyboard();
-            root.shell.trigger("scrollStarted", {});
-        }
+        onNearEndChanged: Qt.callLater(root.requestMore)
+        onMovementEnded: root.requestMore()
+        onMovementStarted: root.dismissKeyboard()
         onCountChanged: Qt.callLater(root.requestMore)
     }
 
@@ -299,7 +335,7 @@ Item {
     }
 
     FormFastScroller {
-        anchors.right: parent.right
+        anchors.right: list.right
         y: list.y + 8
         height: list.height - root.insetBottom - 16
         view: list
@@ -313,8 +349,8 @@ Item {
         property string title
 
         objectName: "formBottomAction"
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(root.width - 32, 420)
+        anchors.horizontalCenter: list.horizontalCenter
+        width: Math.min(list.width - 32, 420)
         height: 56
         y: root.height - (root.bottomAction.length > 0 ? root.insetBottom + 16 + height : 0)
         visible: y < root.height

@@ -105,11 +105,14 @@
 
             TGPreparedLocalImageMessage *preparedMessage = [TGPreparedLocalImageMessage messageWithImageData:imageData imageSize:imageSize thumbnailData:thumbnailData thumbnailSize:thumbnailSize assetUrl:nil text:description[@"caption"] entities:description[@"entities"] replyMessage:nil replyMarkup:nil stickerDocuments:description[@"stickers"] messageLifetime:0 groupedId:0];
             
+            preparedMessage.hasMediaSpoiler = [description[@"spoiler"] boolValue];
             NSArray *messages = [self _setupMessages:preparedMessage peerIds:peerIds];
             
             return [[TGUploadFileSignals uploadedFileWithData:imageData mediaTypeTag:TGNetworkMediaTypeTagImage] mapToSignal:^SSignal *(TLInputFile *file) {
                 TLInputMediaUploadedPhoto *uploadedPhoto = [[TLInputMediaUploadedPhoto alloc] init];
                 uploadedPhoto.file = file;
+                if (preparedMessage.hasMediaSpoiler)
+                    uploadedPhoto.flags |= (1 << 2);
                 
                 if (preparedMessage.stickerDocuments.count != 0) {
                     NSMutableArray *inputStickers = [[NSMutableArray alloc] init];
@@ -163,6 +166,8 @@
                             
                             remotePhoto.n_id = inputPhoto;
                             remotePhoto.ttl_seconds = preparedMessage.messageLifetime;
+                            if (preparedMessage.hasMediaSpoiler)
+                                remotePhoto.flags |= (1 << 1);
                             
                             return remotePhoto;
                         }]];
@@ -271,6 +276,7 @@
             
             [preparedMessage setImageInfoWithThumbnailData:thumbnailData thumbnailSize:finalDimensions];
             
+            preparedMessage.hasMediaSpoiler = [description[@"spoiler"] boolValue];
             NSArray *messages = [self _setupMessages:preparedMessage peerIds:peerIds];
             
 #if defined(ONEGRAM_ARMV6)
@@ -356,6 +362,8 @@
                         uploadedDocument.file = videoFile;
                         uploadedDocument.thumb = thumbnailFile;
                         uploadedDocument.flags |= (1 << 2);
+                        if (preparedMessage.hasMediaSpoiler)
+                            uploadedDocument.flags |= (1 << 5);
                         
                         TLDocumentAttribute$documentAttributeVideo *video = [[TLDocumentAttribute$documentAttributeVideo alloc] init];
                         video.duration = (int32_t)preparedMessage.duration;
@@ -428,6 +436,8 @@
                                     }
                                     remoteDocument.n_id = inputDocument;
                                     remoteDocument.ttl_seconds = preparedMessage.messageLifetime;
+                                    if (preparedMessage.hasMediaSpoiler)
+                                        remoteDocument.flags |= (1 << 2);
 
                                     return remoteDocument;
                                 }]];

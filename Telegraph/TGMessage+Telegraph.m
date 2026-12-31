@@ -26,7 +26,13 @@
 #import "TLMessage$modernMessageService.h"
 #import "TGRichMessageMediaAttachment.h"
 #import "TGPollMediaAttachment+Telegraph.h"
+#import "TGDiceMediaAttachment.h"
+#import "TGTodoMediaAttachment.h"
+#import "TGGiveawayMediaAttachment.h"
 #import "TGPollSignals.h"
+#import "TGStoryItem.h"
+#import "TGTLDynamic.h"
+#import "TGStoryMediaAttachment.h"
 
 #import "TGDatabase.h"
 #import "TGOnegramGhostReceipts.h"
@@ -171,6 +177,15 @@ static NSArray *OGCompatAttachmentsWithSecretReply(NSArray *attachments, NSNumbe
     return combined;
 }
 
+static bool TGMessageMediaHasSpoiler(id media)
+{
+    if ([media isKindOfClass:[TLMessageMedia$messageMediaPhoto class]])
+        return (((TLMessageMedia$messageMediaPhoto *)media).flags & (1 << 3)) != 0;
+    if ([media isKindOfClass:[TLMessageMedia$messageMediaDocument class]])
+        return (((TLMessageMedia$messageMediaDocument *)media).flags & (1 << 4)) != 0;
+    return false;
+}
+
 @implementation TGMessage (Telegraph)
 
 + (NSArray *)parseTelegraphMedia:(id)media mediaLifetime:(int32_t *)mediaLifetime cid:(int64_t)cid mid:(int32_t)mid
@@ -269,6 +284,27 @@ static NSArray *OGCompatAttachmentsWithSecretReply(NSArray *attachments, NSNumbe
         }
         
         locationMediaAttachment.venue = [[TGVenueAttachment alloc] initWithTitle:mediaVenue.title address:mediaVenue.address provider:mediaVenue.provider venueId:mediaVenue.venue_id type:mediaVenue.venue_type];
+    }
+    else if ([media isKindOfClass:[TLMessageMedia$messageMediaStory class]])
+    {
+        TLMessageMedia$messageMediaStory *storyMedia = (TLMessageMedia$messageMediaStory *)media;
+        TGStoryMediaAttachment *storyAttachment = [[TGStoryMediaAttachment alloc] initWithPeerId:[TGPollMediaAttachment peerIdWithTelegraphPeer:storyMedia.peer] storyId:storyMedia.storyId viaMention:storyMedia.viaMention state:TGStoryMediaStateNotLoaded];
+        if (storyMedia.story != nil)
+            [mediaAttachments addObjectsFromArray:[storyAttachment attachmentsWithStory:[TGStoryItem storyItemWithObject:storyMedia.story peerId:storyAttachment.peerId] conversationId:cid messageId:mid]];
+        else
+            [mediaAttachments addObject:storyAttachment];
+    }
+    else if ([media isKindOfClass:[TLMessageMedia$messageMediaDynamic class]])
+    {
+        TGTLDynamicObject *mediaObject = ((TLMessageMedia$messageMediaDynamic *)media).object;
+        TGMediaAttachment *structuredAttachment = nil;
+        if ([mediaObject isConstructor:@"messageMediaDice"])
+            structuredAttachment = [[TGDiceMediaAttachment alloc] initWithTelegraphObject:mediaObject];
+        else if ([mediaObject isConstructor:@"messageMediaToDo"])
+            structuredAttachment = [[TGTodoMediaAttachment alloc] initWithTelegraphObject:mediaObject];
+        else if ([mediaObject isConstructor:@"messageMediaGiveaway"] || [mediaObject isConstructor:@"messageMediaGiveawayResults"])
+            structuredAttachment = [[TGGiveawayMediaAttachment alloc] initWithTelegraphObject:mediaObject];
+        [mediaAttachments addObject:structuredAttachment ?: [[TGUnsupportedMediaAttachment alloc] init]];
     }
     else if ([media isKindOfClass:[TLMessageMedia$messageMediaPollModern class]])
     {
@@ -498,6 +534,9 @@ static NSArray *OGCompatAttachmentsWithSecretReply(NSArray *attachments, NSNumbe
         } else if ([entity isKindOfClass:[TLMessageEntity$messageEntityBlockquote class]]) {
             TLMessageEntity$messageEntityBlockquote *messageEntityBlockquote = entity;
             [result addObject:[[TGMessageEntityBlockquote alloc] initWithRange:NSMakeRange(messageEntityBlockquote.offset, messageEntityBlockquote.length)]];
+        } else if ([entity isKindOfClass:[TLMessageEntity$messageEntityFormattedDate class]]) {
+            TLMessageEntity$messageEntityFormattedDate *formattedDateEntity = entity;
+            [result addObject:[[TGMessageEntityFormattedDate alloc] initWithRange:NSMakeRange(formattedDateEntity.offset, formattedDateEntity.length) date:formattedDateEntity.date formatFlags:formattedDateEntity.flags]];
         } else if ([entity isKindOfClass:[TLMessageEntity$messageEntityCustomEmoji class]]) {
             TLMessageEntity$messageEntityCustomEmoji *customEmojiEntity = entity;
             if (customEmojiEntity.document_id != 0)
@@ -745,7 +784,7 @@ static TGRichMessageMediaAttachment *TGRichMessageAttachmentForModernMessage(TLM
                 }
                 
                 if (modernMessage.flags & (1 << 10)) {
-                    self.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:modernMessage.views];
+                    self.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:modernMessage.views forwardCount:modernMessage.forwards];
                 }
 
                 if (modernMessage.discussion_comments)
@@ -814,6 +853,9 @@ static TGRichMessageMediaAttachment *TGRichMessageAttachmentForModernMessage(TLM
                         break;
                     }
                 }
+                
+                if (TGMessageMediaHasSpoiler(concreteMessage.media))
+                    self.contentProperties = OGCompatPropertiesWithEntry(self.contentProperties, TGMessageMediaSpoilerContentPropertyKey, [[TGMessageMediaSpoilerContentProperty alloc] init]);
                 
                 if (hasContentToRead)
                     self.contentProperties = OGCompatPropertiesWithEntry(self.contentProperties, @"contentsRead", [[TGMessageViewedContentProperty alloc] init]);

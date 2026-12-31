@@ -133,6 +133,11 @@ static NSString *TGOnegramUpdateErrorText(TGOnegramUpdaterError error)
 - (void)updaterStateChanged:(NSNotification *)__unused notification
 {
     TGOnegramUpdater *updater = [TGOnegramUpdater sharedUpdater];
+    if (updater.state == TGOnegramUpdaterStateInstalled && self.isViewLoaded && self.view.window != nil && [UIApplication sharedApplication].applicationState == UIApplicationStateActive)
+    {
+        [updater restart];
+        return;
+    }
     if (updater.state == _builtState && _progressItem != nil)
     {
         _progressItem.variant = [self progressText];
@@ -281,8 +286,7 @@ static NSString *TGOnegramUpdateErrorText(TGOnegramUpdaterError error)
 
 - (void)restartPressed
 {
-    [[NSUserDefaults standardUserDefaults] synchronize];
-    exit(0);
+    [[TGOnegramUpdater sharedUpdater] restart];
 }
 
 @end

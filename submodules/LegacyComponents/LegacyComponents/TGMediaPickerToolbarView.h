@@ -16,6 +16,7 @@
 
 @property (nonatomic, copy) void (^leftPressed)(void);
 @property (nonatomic, copy) void (^rightPressed)(void);
+@property (nonatomic, copy) void (^rightLongPressed)(UIView *sourceView);
 @property (nonatomic, copy) void (^centerPressed)(void);
 
 - (void)setPallete:(TGMediaAssetsPallete *)pallete;

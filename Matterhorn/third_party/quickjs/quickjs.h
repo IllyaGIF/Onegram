@@ -565,6 +565,8 @@ typedef void JSGCPrologue(JSRuntime *rt, void *opaque);
 JS_EXTERN void JS_SetGCPrologue(JSRuntime *rt, JSGCPrologue *prologue, void *opaque);
 JS_EXTERN void JS_RunGC(JSRuntime *rt);
 JS_EXTERN uint32_t JS_GetGCCount(JSRuntime *rt);
+JS_EXTERN void JS_ReleaseInlineCaches(JSRuntime *rt);
+JS_EXTERN void JS_ResetTimeZoneCache(JSRuntime *rt);
 JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
 
 JS_EXTERN JSContext *JS_NewContext(JSRuntime *rt);
@@ -1004,6 +1006,8 @@ JS_EXTERN bool JS_IsArray(JSValueConst val);
 JS_EXTERN bool JS_IsProxy(JSValueConst val);
 JS_EXTERN JSValue JS_GetProxyTarget(JSContext *ctx, JSValueConst proxy);
 JS_EXTERN JSValue JS_GetProxyHandler(JSContext *ctx, JSValueConst proxy);
+JS_EXTERN JSValue JS_NewIndexedProxy(JSContext *ctx, JSValueConst target,
+                                     JSValueConst handler, JSValueConst lookup);
 JS_EXTERN JSValue JS_NewWindowProxy(JSContext *ctx, JSValueConst target,
                                     JSValueConst handler);
 JS_EXTERN JSValue JS_NewProxy(JSContext *ctx, JSValueConst target,
@@ -1348,6 +1352,8 @@ JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
 JS_EXTERN JSContext *JS_GetCallingScriptContext(JSContext *ctx);
 JS_EXTERN JSContext *JS_GetCallingScriptContextSkipping(JSContext *ctx, JSContext *skip);
 JS_EXTERN JSContext *JS_GetEntryScriptContext(JSContext *ctx);
+JS_EXTERN int JS_SetContextOrigin(JSContext *ctx, const char *origin, size_t length);
+JS_EXTERN JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj);
 /* only exported for os.Worker() */
 JS_EXTERN JSValue JS_LoadModule(JSContext *ctx, const char *basename,
                                 const char *filename);

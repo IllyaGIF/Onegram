@@ -14,8 +14,33 @@
 #import "TGFlatControls.h"
 #import "TGCollectionItemDescription.h"
 
+static const CGFloat TGSwitchCounterSpacing = 8.0f;
+static const CGFloat TGSwitchChevronSpacing = 4.0f;
+
+static UIImage *TGSwitchChevronImage(bool expanded, UIColor *color)
+{
+    CGSize size = CGSizeMake(11.0f, 7.0f);
+    UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGFloat tip = expanded ? 1.0f : size.height - 1.0f;
+    CGContextSetStrokeColorWithColor(context, color.CGColor);
+    CGContextSetLineWidth(context, 1.5f);
+    CGContextSetLineCap(context, kCGLineCapRound);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    CGContextMoveToPoint(context, 1.0f, size.height - tip);
+    CGContextAddLineToPoint(context, size.width / 2.0f, tip);
+    CGContextAddLineToPoint(context, size.width - 1.0f, size.height - tip);
+    CGContextStrokePath(context);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
 @interface TGSwitchCollectionItemView ()
 {
+    UILabel *_counterLabel;
+    UIImageView *_chevronView;
+    bool _expanded;
     UILabel *_titleLabel;
     UILabel *_descriptionLabel;
     UIControl<TGSwitchControl> *_switchView;
@@ -76,6 +101,7 @@
         self.classicIOS6HorizontalInset = 9.0f;
     }
     [self updateIcon];
+    [self updateCounterColors];
     if ([_switchView setSwitchOnColor:presentation.pallete.collectionMenuSwitchColor offColor:presentation.pallete.collectionMenuSwitchColor != nil ? presentation.pallete.collectionMenuAccessoryColor : nil])
     {
         if ([_switchView isKindOfClass:[TGIconSwitchView class]])
@@ -112,6 +138,50 @@
     _descriptionLabel.hidden = false;
     _descriptionLabel.text = descriptionText;
     [self setNeedsLayout];
+}
+
+- (void)setCounterText:(NSString *)counterText expanded:(bool)expanded
+{
+    bool visible = counterText.length != 0;
+    if (visible && _counterLabel == nil)
+    {
+        _counterLabel = [[UILabel alloc] init];
+        _counterLabel.backgroundColor = [UIColor clearColor];
+        [self addSubview:_counterLabel];
+        _chevronView = [[UIImageView alloc] init];
+        [self addSubview:_chevronView];
+    }
+    _expanded = expanded;
+    _counterLabel.text = counterText;
+    _counterLabel.hidden = !visible;
+    _chevronView.hidden = !visible;
+    [self updateCounterColors];
+    [self setNeedsLayout];
+}
+
+- (void)updateCounterColors
+{
+    if (_counterLabel == nil || self.presentation == nil)
+        return;
+    UIColor *color = self.presentation.pallete.collectionMenuTextColor;
+    _counterLabel.font = _titleLabel.font;
+    _counterLabel.textColor = color;
+    _chevronView.image = TGSwitchChevronImage(_expanded, color);
+}
+
+- (void)layoutCounterWithTitleWidth:(CGFloat)titleWidth
+{
+    if (_counterLabel == nil || _counterLabel.hidden)
+        return;
+    CGSize chevronSize = _chevronView.image.size;
+    CGFloat counterWidth = CGCeil([_counterLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width);
+    CGFloat reservedWidth = TGSwitchCounterSpacing + counterWidth + TGSwitchChevronSpacing + chevronSize.width;
+    CGRect titleFrame = _titleLabel.frame;
+    CGFloat naturalWidth = CGCeil([_titleLabel.text sizeWithFont:_titleLabel.font].width);
+    titleFrame.size.width = MAX(0.0f, MIN(naturalWidth, titleWidth - reservedWidth));
+    _titleLabel.frame = titleFrame;
+    _counterLabel.frame = CGRectMake(CGRectGetMaxX(titleFrame) + TGSwitchCounterSpacing, titleFrame.origin.y, counterWidth, titleFrame.size.height);
+    _chevronView.frame = CGRectMake(CGRectGetMaxX(_counterLabel.frame) + TGSwitchChevronSpacing, CGFloor(CGRectGetMidY(titleFrame) - chevronSize.height / 2.0f) + 1.0f, chevronSize.width, chevronSize.height);
 }
 
 - (void)setIsOn:(bool)isOn animated:(bool)animated
@@ -214,6 +284,7 @@
         CGFloat titleHeight = MAX(MAX(24.0f, ceilf(OGPlatformFontLineHeight(_titleLabel.font))), MIN(wrappedHeight, titleSpace));
         _titleLabel.frame = CGRectMake(titleX, CGFloor((bounds.size.height - titleHeight) / 2.0f), titleWidth, titleHeight);
     }
+    [self layoutCounterWithTitleWidth:titleWidth];
 }
 
 @end

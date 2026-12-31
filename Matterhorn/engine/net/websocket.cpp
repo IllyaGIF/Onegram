@@ -3,6 +3,7 @@
 #include "base/memory.h"
 #include "base/utility.h"
 #include "base/utf8.h"
+#include "net/authentication.h"
 #include "net/cors.h"
 #include "net/cookie_jar.h"
 #include "net/network_thread.h"
@@ -12,7 +13,7 @@
 
 #include <mbedtls/sha1.h>
 #include <pthread.h>
-#include <quickjs.h>
+#include "js/js.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -121,7 +122,7 @@ bool WebSocketClient::supports(const Url& url)
     return !url.hostname().isEmpty();
 }
 
-bool WebSocketClient::connect(const Url& url, StringView origin, StringView protocols)
+bool WebSocketClient::connect(const Url& url, StringView origin, StringView protocols, StringView cookies, StringView userAgent)
 {
     if (m_phase != Phase::Idle || !supports(url))
         return false;
@@ -184,9 +185,23 @@ bool WebSocketClient::connect(const Url& url, StringView origin, StringView prot
         appendStr(m_protocols.data(), m_protocols.size());
         appendLit("\r\n");
     }
-    if (!m_network.userAgent.isEmpty()) {
+    if (!url.username().isEmpty() || !url.password().isEmpty()) {
+        Vector<char, Pool::Network> authorization;
+        appendBasicAuthorization(url, authorization);
+        appendLit("Authorization: ");
+        appendStr(authorization.data(), authorization.size());
+        appendLit("\r\n");
+    }
+    if (!cookies.isEmpty()) {
+        appendLit("Cookie: ");
+        appendStr(cookies.data(), cookies.length());
+        appendLit("\r\n");
+    }
+    if (userAgent.isEmpty())
+        userAgent = m_network.userAgent;
+    if (!userAgent.isEmpty()) {
         appendLit("User-Agent: ");
-        appendStr(m_network.userAgent.data(), m_network.userAgent.length());
+        appendStr(userAgent.data(), userAgent.length());
         appendLit("\r\n");
     }
     appendLit("\r\n");
@@ -521,6 +536,8 @@ bool WebSocketClient::parseUpgradeResponse()
             }
             seenProtocol = true;
             negotiatedProto.append(val.data(), val.length());
+        } else if (equalsIgnoreCase(name, StringView("Set-Cookie", 10))) {
+            m_delegate.onWebSocketCookie(val);
         } else if (equalsIgnoreCase(name, StringView("Sec-WebSocket-Extensions", 24))) {
             failConnection();
             return false;
@@ -693,6 +710,24 @@ bool WebSocketClient::processFrames()
     return true;
 }
 
+void WebSocketClient::dropSentBytes()
+{
+    if (m_writeOffset < m_writeBuf.size() / 2 || !m_writeOffset)
+        return;
+    const usize remaining = m_writeBuf.size() - m_writeOffset;
+    memmove(m_writeBuf.data(), m_writeBuf.data() + m_writeOffset, remaining);
+    m_writeBuf.resize(remaining);
+    usize kept = 0;
+    for (usize index = m_nextPayloadSpan; index < m_payloadSpans.size(); ++index) {
+        const PayloadSpan span = m_payloadSpans[index];
+        const u32 sent = static_cast<u32>(m_writeOffset);
+        m_payloadSpans[kept++] = PayloadSpan { span.begin > sent ? span.begin - sent : 0, span.end - sent };
+    }
+    m_payloadSpans.resize(kept);
+    m_nextPayloadSpan = 0;
+    m_writeOffset = 0;
+}
+
 bool WebSocketClient::enqueueFrame(u8 opcode, const u8* payload, usize length)
 {
     u8 header[14];
@@ -723,6 +758,7 @@ bool WebSocketClient::enqueueFrame(u8 opcode, const u8* payload, usize length)
     memcpy(header + hlen, mask, 4);
     hlen += 4;
 
+    dropSentBytes();
     usize startPos = m_writeBuf.size();
     constexpr usize maximumQueue = kMaxFramePayload + 1024;
     if (length > maximumQueue - hlen || startPos > maximumQueue - hlen - length) {
@@ -765,8 +801,7 @@ void WebSocketClient::close(u16 code, StringView reason)
         return;
 
     if (m_phase == Phase::Resolving || m_phase == Phase::TcpConnecting || m_phase == Phase::TlsHandshaking || m_phase == Phase::HttpUpgrading) {
-        abort();
-        m_delegate.onWebSocketClose(1006, StringView(), false);
+        failConnection();
         return;
     }
 
@@ -830,26 +865,22 @@ namespace {
 struct JsWsSession;
 
 struct RealtimeRegistry {
-    JSContext* context { nullptr };
+    js::Context* context { nullptr };
     RealtimeHost* host { nullptr };
     u32 nextId { 1 };
     Vector<JsWsSession*, Pool::Script> sessions;
+    RealtimeRegistry* next { nullptr };
 };
 
-constexpr usize kMaxRealtimeContexts = 32;
 pthread_mutex_t g_rtMutex = PTHREAD_MUTEX_INITIALIZER;
-RealtimeRegistry* g_registries[kMaxRealtimeContexts] {};
+RealtimeRegistry* g_registries { nullptr };
 
-RealtimeRegistry* findRegistry(JSContext* ctx)
+RealtimeRegistry* findRegistry(js::Context* ctx)
 {
     pthread_mutex_lock(&g_rtMutex);
-    RealtimeRegistry* found = nullptr;
-    for (usize i = 0; i < kMaxRealtimeContexts; ++i) {
-        if (g_registries[i] && g_registries[i]->context == ctx) {
-            found = g_registries[i];
-            break;
-        }
-    }
+    RealtimeRegistry* found = g_registries;
+    while (found && found->context != ctx)
+        found = found->next;
     pthread_mutex_unlock(&g_rtMutex);
     return found;
 }
@@ -858,14 +889,14 @@ struct JsWsSession final : public WebSocketDelegate {
     u32 id { 0 };
     RealtimeRegistry* registry { nullptr };
     NetworkWebSocket client;
-    JSValue callback { JS_UNDEFINED };
+    js::Global callback;
     TimerId closeTimer;
     Vector<char, Pool::Network> closeReason;
     u16 closeCode { 1006 };
     bool closeClean { false };
     bool failed { false };
 
-    JsWsSession(RealtimeRegistry* reg, u32 sid, JSValue cb)
+    JsWsSession(RealtimeRegistry* reg, u32 sid, js::Value cb)
         : id(sid)
         , registry(reg)
         , client(reg->host->realtimeNetwork(), *this)
@@ -877,60 +908,52 @@ struct JsWsSession final : public WebSocketDelegate {
     {
         registry->host->realtimeNetwork().loop.cancel(closeTimer);
         client.abort();
-        if (registry && registry->context && !JS_IsUndefined(callback))
-            JS_FreeValue(registry->context, callback);
     }
 
-    void invoke(int kind, JSValue a, JSValue b, JSValue c)
+    void invoke(int kind, js::Value a, js::Value b, js::Value c)
     {
-        if (!registry || !registry->context || JS_IsUndefined(callback)) {
-            if (registry && registry->context) {
-                JS_FreeValue(registry->context, a);
-                JS_FreeValue(registry->context, b);
-                JS_FreeValue(registry->context, c);
-            }
+        if (!registry || !registry->context || js::isUndefined(callback))
             return;
-        }
-        JSContext* ctx = registry->context;
-        JSValue fn = JS_DupValue(ctx, callback);
-        JSValue args[4] = { JS_NewInt32(ctx, kind), a, b, c };
-        JSValue ret = JS_Call(ctx, fn, JS_UNDEFINED, 4, args);
-        JS_FreeValue(ctx, fn);
-        for (int i = 0; i < 4; ++i)
-            JS_FreeValue(ctx, args[i]);
-        if (JS_IsException(ret))
-            JS_FreeValue(ctx, JS_GetException(ctx));
-        JS_FreeValue(ctx, ret);
+        js::Context* ctx = registry->context;
+        js::Value fn = callback;
+        js::Value args[4] = { js::newInt32(ctx, kind), a, b, c };
+        js::Value ret = js::call(ctx, fn, js::kUndefined, 4, args);
+        if (js::isException(ret))
+            js::takeException(ctx);
         if (registry && registry->host)
             registry->host->realtimeAfterCallback();
     }
 
     void onWebSocketOpen(StringView protocol, StringView extensions) override
     {
-        JSContext* ctx = registry->context;
+        js::Scope scope(registry->context);
+        js::Context* ctx = registry->context;
         invoke(
             1,
-            JS_NewStringLen(ctx, protocol.data(), protocol.length()),
-            JS_NewStringLen(ctx, extensions.data(), extensions.length()),
-            JS_UNDEFINED);
+            js::newStringLen(ctx, protocol.data(), protocol.length()),
+            js::newStringLen(ctx, extensions.data(), extensions.length()),
+            js::kUndefined);
     }
 
     void onWebSocketMessage(const u8* data, usize length, bool isBinary) override
     {
-        JSContext* ctx = registry->context;
-        JSValue payload = isBinary
-            ? JS_NewArrayBufferCopy(ctx, data, length)
-            : JS_NewStringLen(ctx, reinterpret_cast<const char*>(data), length);
-        invoke(2, payload, JS_NewBool(ctx, isBinary), JS_UNDEFINED);
+        js::Scope scope(registry->context);
+        js::Context* ctx = registry->context;
+        js::Value payload = isBinary
+            ? js::newArrayBufferCopy(ctx, data, length)
+            : js::newStringLen(ctx, reinterpret_cast<const char*>(data), length);
+        invoke(2, payload, js::newBool(ctx, isBinary), js::kUndefined);
     }
 
     void onWebSocketError() override
     {
+        js::Scope scope(registry->context);
         failed = true;
     }
 
     void onWebSocketClose(u16 code, StringView reason, bool wasClean) override
     {
+        js::Scope scope(registry->context);
         if (closeTimer.isValid())
             return;
         closeCode = code;
@@ -943,14 +966,15 @@ struct JsWsSession final : public WebSocketDelegate {
     static void deliverClose(void* opaque)
     {
         auto* session = static_cast<JsWsSession*>(opaque);
+        js::Scope scope(session->registry->context);
         auto* reg = session->registry;
         session->closeTimer = {};
         if (session->failed)
-            session->invoke(3, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED);
-        JSContext* context = reg->context;
-        session->invoke(4, JS_NewUint32(context, session->closeCode),
-            JS_NewStringLen(context, session->closeReason.data(), session->closeReason.size()),
-            JS_NewBool(context, session->closeClean));
+            session->invoke(3, js::kUndefined, js::kUndefined, js::kUndefined);
+        js::Context* context = reg->context;
+        session->invoke(4, js::newUint32(context, session->closeCode),
+            js::newStringLen(context, session->closeReason.data(), session->closeReason.size()),
+            js::newBool(context, session->closeClean));
         for (usize index = 0; index < reg->sessions.size(); ++index) {
             if (reg->sessions[index] == session) {
                 reg->sessions.remove(index);
@@ -972,24 +996,32 @@ enum WsNativeOp {
     WsBufferedAmount,
 };
 
-JSValue wsNativeCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int magic)
+js::Value wsNativeCall(js::Context* ctx, js::Value, int argc, js::Value* argv, int magic)
 {
     RealtimeRegistry* reg = findRegistry(ctx);
 
     switch (static_cast<WsNativeOp>(magic)) {
     case WsResolveUrl: {
         if (argc < 1)
-            return JS_ThrowTypeError(ctx, "Missing URL");
+            return js::throwTypeError(ctx, "Missing URL");
         size_t len = 0;
-        const char* raw = JS_ToCStringLen(ctx, &len, argv[0]);
+        const char* raw = js::toCStringLen(ctx, &len, argv[0]);
         if (!raw)
-            return JS_EXCEPTION;
+            return js::kException;
         Url parsed;
         const Url* base = (reg && reg->host) ? &reg->host->realtimeBaseUrl() : nullptr;
+        Url given;
+        if (argc > 1) {
+            size_t baseLength = 0;
+            const char* baseText = js::toCStringLen(ctx, &baseLength, argv[1]);
+            if (baseText && Url::parse(StringView(baseText, baseLength), nullptr, given))
+                base = &given;
+            js::freeCString(ctx, baseText);
+        }
         bool ok = Url::parse(StringView(raw, len), (base && base->isValid()) ? base : nullptr, parsed);
-        JS_FreeCString(ctx, raw);
+        js::freeCString(ctx, raw);
         if (!ok || !parsed.hash().isEmpty())
-            return JS_ThrowDOMException(ctx, "SyntaxError", "Invalid WebSocket URL");
+            return js::throwDOMException(ctx, "SyntaxError", "Invalid WebSocket URL");
 
         StringView sch = parsed.scheme();
         Vector<char> normalized;
@@ -1002,55 +1034,64 @@ JSValue wsNativeCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
         } else if (equalsIgnoreCase(sch, StringView("ws", 2)) || equalsIgnoreCase(sch, StringView("wss", 3))) {
             normalized.append(parsed.href().data(), parsed.href().length());
         } else {
-            return JS_ThrowDOMException(ctx, "SyntaxError", "WebSocket URL scheme must be ws, wss, http, or https");
+            return js::throwDOMException(ctx, "SyntaxError", "WebSocket URL scheme must be ws, wss, http, or https");
         }
-        return JS_NewStringLen(ctx, normalized.data(), normalized.size());
+        return js::newStringLen(ctx, normalized.data(), normalized.size());
     }
 
     case WsOpen: {
         if (!reg || !reg->host || reg->sessions.size() >= 64 || !reg->nextId)
-            return JS_NewUint32(ctx, 0);
-        if (argc < 3 || !JS_IsFunction(ctx, argv[2]))
-            return JS_ThrowTypeError(ctx, "Invalid WsOpen arguments");
+            return js::newUint32(ctx, 0);
+        if (argc < 3 || !js::isFunction(ctx, argv[2]))
+            return js::throwTypeError(ctx, "Invalid WsOpen arguments");
 
         size_t urlLen = 0, protoLen = 0;
-        const char* urlStr = JS_ToCStringLen(ctx, &urlLen, argv[0]);
-        const char* protoStr = JS_ToCStringLen(ctx, &protoLen, argv[1]);
+        const char* urlStr = js::toCStringLen(ctx, &urlLen, argv[0]);
+        const char* protoStr = js::toCStringLen(ctx, &protoLen, argv[1]);
         if (!urlStr || !protoStr) {
-            JS_FreeCString(ctx, urlStr);
-            JS_FreeCString(ctx, protoStr);
-            return JS_EXCEPTION;
+            js::freeCString(ctx, urlStr);
+            js::freeCString(ctx, protoStr);
+            return js::kException;
         }
 
         Url target;
         bool parsedOk = Url::parse(StringView(urlStr, urlLen), nullptr, target);
-        JS_FreeCString(ctx, urlStr);
+        js::freeCString(ctx, urlStr);
         if (!parsedOk) {
-            JS_FreeCString(ctx, protoStr);
-            return JS_ThrowDOMException(ctx, "SyntaxError", "Invalid WebSocket URL");
+            js::freeCString(ctx, protoStr);
+            return js::throwDOMException(ctx, "SyntaxError", "Invalid WebSocket URL");
         }
 
+        if (reg->host->realtimeUpgradesInsecure() && target.scheme() == "ws" && !isPotentiallyTrustworthy(target))
+            target.set(UrlPart::Protocol, "wss");
+
         if (reg->host->realtimeOriginUrl().scheme() == "https" && target.scheme() == "ws" && !isPotentiallyTrustworthy(target)) {
-            JS_FreeCString(ctx, protoStr);
-            return JS_ThrowDOMException(ctx, "SecurityError", "An insecure WebSocket cannot be opened from a secure document");
+            js::freeCString(ctx, protoStr);
+            return js::throwDOMException(ctx, "SecurityError", "An insecure WebSocket cannot be opened from a secure document");
         }
 
         Vector<char, Pool::Network> originSerialized;
-        serializeOrigin(reg->host->realtimeOriginUrl(), originSerialized);
+        if (reg->host->realtimeOpaqueOrigin())
+            originSerialized.append("null", 4);
+        else
+            serializeOrigin(reg->host->realtimeOriginUrl(), originSerialized);
 
         u32 sid = reg->nextId++;
         auto* sess = constructAt<JsWsSession>(
             memory::allocate(Pool::Script, sizeof(JsWsSession)),
             reg,
             sid,
-            JS_DupValue(ctx, argv[2]));
+            argv[2]);
         reg->sessions.push(sess);
 
         bool started = sess->client.connect(
             target,
             StringView(originSerialized.data(), originSerialized.size()),
-            StringView(protoStr, protoLen));
-        JS_FreeCString(ctx, protoStr);
+            StringView(protoStr, protoLen),
+            reg->host->realtimeTopOrigin(),
+            reg->host->realtimeCrossSiteCookies(),
+            reg->host->realtimeLoadGroup());
+        js::freeCString(ctx, protoStr);
         if (!started) {
             for (usize i = 0; i < reg->sessions.size(); ++i) {
                 if (reg->sessions[i] == sess) {
@@ -1060,21 +1101,21 @@ JSValue wsNativeCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
             }
             destroyAt(sess);
             memory::deallocate(Pool::Script, sess, sizeof(JsWsSession));
-            return JS_NewUint32(ctx, 0);
+            return js::newUint32(ctx, 0);
         }
-        return JS_NewUint32(ctx, sid);
+        return js::newUint32(ctx, sid);
     }
 
     case WsSendText: {
         if (!reg || argc < 2)
-            return JS_NewBool(ctx, false);
+            return js::newBool(ctx, false);
         uint32_t sid = 0;
         size_t len = 0;
-        if (JS_ToUint32(ctx, &sid, argv[0]) < 0)
-            return JS_EXCEPTION;
-        const char* str = JS_ToCStringLen(ctx, &len, argv[1]);
+        if (js::toUint32(ctx, &sid, argv[0]) < 0)
+            return js::kException;
+        const char* str = js::toCStringLen(ctx, &len, argv[1]);
         if (!str)
-            return JS_EXCEPTION;
+            return js::kException;
         bool sent = false;
         for (usize i = 0; i < reg->sessions.size(); ++i) {
             if (reg->sessions[i]->id == sid) {
@@ -1082,34 +1123,34 @@ JSValue wsNativeCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
                 break;
             }
         }
-        JS_FreeCString(ctx, str);
-        return JS_NewBool(ctx, sent);
+        js::freeCString(ctx, str);
+        return js::newBool(ctx, sent);
     }
 
     case WsSendBinary: {
         if (!reg || argc < 2)
-            return JS_NewBool(ctx, false);
+            return js::newBool(ctx, false);
         uint32_t sid = 0;
-        if (JS_ToUint32(ctx, &sid, argv[0]) < 0)
-            return JS_EXCEPTION;
+        if (js::toUint32(ctx, &sid, argv[0]) < 0)
+            return js::kException;
         size_t len = 0;
-        uint8_t* ptr = JS_GetArrayBuffer(ctx, &len, argv[1]);
-        JSValue pinnedBuf = JS_UNDEFINED;
+        uint8_t* ptr = js::arrayBufferBytes(ctx, &len, argv[1]);
+        js::Value pinnedBuf = js::kUndefined;
         if (!ptr) {
-            if (JS_HasException(ctx))
-                JS_FreeValue(ctx, JS_GetException(ctx));
+            if (js::hasException(ctx))
+                js::takeException(ctx);
             size_t off = 0, blen = 0, bpe = 0;
-            pinnedBuf = JS_GetTypedArrayBuffer(ctx, argv[1], &off, &blen, &bpe);
-            if (!JS_IsException(pinnedBuf)) {
+            pinnedBuf = js::typedArrayBuffer(ctx, argv[1], &off, &blen, &bpe);
+            if (!js::isException(pinnedBuf)) {
                 size_t total = 0;
-                uint8_t* base = JS_GetArrayBuffer(ctx, &total, pinnedBuf);
+                uint8_t* base = js::arrayBufferBytes(ctx, &total, pinnedBuf);
                 if (base && off <= total && blen <= total - off) {
                     ptr = base + off;
                     len = blen;
                 }
             } else {
-                JS_FreeValue(ctx, JS_GetException(ctx));
-                pinnedBuf = JS_UNDEFINED;
+                js::takeException(ctx);
+                pinnedBuf = js::kUndefined;
             }
         }
         bool sent = false;
@@ -1121,432 +1162,47 @@ JSValue wsNativeCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
                 }
             }
         }
-        JS_FreeValue(ctx, pinnedBuf);
-        return JS_NewBool(ctx, sent);
+        return js::newBool(ctx, sent);
     }
 
     case WsClose: {
         if (!reg || argc < 3)
-            return JS_UNDEFINED;
+            return js::kUndefined;
         uint32_t sid = 0, code = 0;
-        if (JS_ToUint32(ctx, &sid, argv[0]) < 0 || JS_ToUint32(ctx, &code, argv[1]) < 0)
-            return JS_EXCEPTION;
+        if (js::toUint32(ctx, &sid, argv[0]) < 0 || js::toUint32(ctx, &code, argv[1]) < 0)
+            return js::kException;
         size_t rlen = 0;
-        const char* reason = JS_ToCStringLen(ctx, &rlen, argv[2]);
+        const char* reason = js::toCStringLen(ctx, &rlen, argv[2]);
         for (usize i = 0; i < reg->sessions.size(); ++i) {
             if (reg->sessions[i]->id == sid) {
                 reg->sessions[i]->client.close(static_cast<u16>(code), StringView(reason ? reason : "", rlen));
                 break;
             }
         }
-        JS_FreeCString(ctx, reason);
-        return JS_UNDEFINED;
+        js::freeCString(ctx, reason);
+        return js::kUndefined;
     }
 
     case WsBufferedAmount: {
         if (!reg || argc < 1)
-            return JS_NewUint32(ctx, 0);
+            return js::newUint32(ctx, 0);
         uint32_t sid = 0;
-        if (JS_ToUint32(ctx, &sid, argv[0]) < 0)
-            return JS_EXCEPTION;
+        if (js::toUint32(ctx, &sid, argv[0]) < 0)
+            return js::kException;
         for (usize i = 0; i < reg->sessions.size(); ++i) {
             if (reg->sessions[i]->id == sid)
-                return JS_NewUint64(ctx, reg->sessions[i]->client.bufferedAmount());
+                return js::newFloat64(ctx, reg->sessions[i]->client.bufferedAmount());
         }
-        return JS_NewUint32(ctx, 0);
+        return js::newUint32(ctx, 0);
     }
     }
 
-    return JS_UNDEFINED;
+    return js::kUndefined;
 }
 
-const char kRealtimeJs[] = R"JS(
-(function(W, { fetchEventStream, serializeMessage, dispatchTrusted }) {
-    const BaseEventTarget = globalThis.EventTarget;
-    const BaseEvent = globalThis.Event;
-    const BaseMessageEvent = globalThis.MessageEvent;
-
-    function addHandlerProp(proto, name) {
-        const key = Symbol('on' + name);
-        Object.defineProperty(proto, 'on' + name, {
-            configurable: true,
-            enumerable: true,
-            get() { return this[key] || null; },
-            set(fn) {
-                if (this[key])
-                    this.removeEventListener(name, this[key]);
-                if (typeof fn === 'function' || (fn && typeof fn === 'object')) {
-                    this[key] = fn;
-                    this.addEventListener(name, fn);
-                } else {
-                    this[key] = null;
-                }
-            }
-        });
-    }
-
-    class CloseEvent extends BaseEvent {
-        constructor(type, init = {}) {
-            super(type, init);
-            this._wasClean = Boolean(init.wasClean);
-            this._code = init.code !== undefined ? (Number(init.code) & 0xffff) : 0;
-            this._reason = init.reason !== undefined ? String(init.reason) : '';
-        }
-        get wasClean() { return this._wasClean; }
-        get code() { return this._code; }
-        get reason() { return this._reason; }
-    }
-    Object.defineProperty(CloseEvent.prototype, Symbol.toStringTag, { value: 'CloseEvent', configurable: true });
-
-    const webSocketStates = new WeakMap();
-
-    class WebSocket extends BaseEventTarget {
-        constructor(url, protocols = []) {
-            super();
-            if (arguments.length < 1)
-                throw new TypeError("Failed to construct 'WebSocket': 1 argument required");
-
-            const resolvedUrl = W.resolveUrl(String(url));
-            const protoList = typeof protocols === 'string' ? [protocols] : Array.from(protocols);
-            const seen = new Set();
-            for (const p of protoList) {
-                const s = String(p);
-                if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(s) || seen.has(s))
-                    throw new DOMException('Invalid WebSocket subprotocol: ' + s, 'SyntaxError');
-                seen.add(s);
-            }
-
-            const st = {
-                url: resolvedUrl,
-                readyState: 0,
-                protocol: '',
-                extensions: '',
-                binaryType: 'blob',
-                localBuffered: 0,
-                id: 0
-            };
-            webSocketStates.set(this, st);
-
-            const sid = W.open(resolvedUrl, Array.from(seen).join(', '), (kind, a, b, c) => {
-                if (kind === 1) {
-                    st.readyState = 1;
-                    st.protocol = a || '';
-                    st.extensions = b || '';
-                    dispatchTrusted(this, new BaseEvent('open'));
-                } else if (kind === 2) {
-                    if (st.readyState !== 1)
-                        return;
-                    let data = a;
-                    if (b && st.binaryType === 'blob' && typeof Blob === 'function')
-                        data = new Blob([a]);
-                    let origin = '';
-                    try { origin = new URL(st.url).origin; } catch (_) {}
-                    dispatchTrusted(this, new BaseMessageEvent('message', { data, origin }));
-                } else if (kind === 3) {
-                    st.readyState = 3;
-                    dispatchTrusted(this, new BaseEvent('error'));
-                } else if (kind === 4) {
-                    st.readyState = 3;
-                    st.localBuffered += W.bufferedAmount(st.id);
-                    st.id = 0;
-                    dispatchTrusted(this, new CloseEvent('close', { code: a, reason: b, wasClean: c }));
-                }
-            });
-
-            if (!sid) {
-                setTimeout(() => {
-                    if (st.readyState === 3) return;
-                    st.readyState = 3;
-                    dispatchTrusted(this, new BaseEvent('error'));
-                    dispatchTrusted(this, new CloseEvent('close', { code: 1006, reason: '', wasClean: false }));
-                }, 0);
-            } else {
-                st.id = sid;
-            }
-        }
-
-        get url() { return webSocketStates.get(this).url; }
-        get readyState() { return webSocketStates.get(this).readyState; }
-        get bufferedAmount() {
-            const st = webSocketStates.get(this);
-            return st.localBuffered + (st.id ? W.bufferedAmount(st.id) : 0);
-        }
-        get extensions() { return webSocketStates.get(this).extensions; }
-        get protocol() { return webSocketStates.get(this).protocol; }
-        get binaryType() { return webSocketStates.get(this).binaryType; }
-        set binaryType(val) {
-            if (val === 'blob' || val === 'arraybuffer')
-                webSocketStates.get(this).binaryType = val;
-        }
-
-        send(data) {
-            const st = webSocketStates.get(this);
-            if (st.readyState === 0)
-                throw new DOMException('WebSocket is still in CONNECTING state', 'InvalidStateError');
-            const open = st.readyState === 1 && st.id;
-            const message = serializeMessage(data, open);
-            if (!open) {
-                st.localBuffered += message;
-                return;
-            }
-            if (typeof message === 'string')
-                W.sendText(st.id, message);
-            else
-                W.sendBinary(st.id, message);
-        }
-
-        close(code, reason) {
-            const st = webSocketStates.get(this);
-            let closeCode = 0;
-            if (code !== undefined) {
-                const n = Number(code);
-                if (!Number.isInteger(n) || (n !== 1000 && (n < 3000 || n > 4999)))
-                    throw new DOMException('Invalid WebSocket close code: ' + code, 'InvalidAccessError');
-                closeCode = n;
-            }
-            let reasonStr = '';
-            if (reason !== undefined) {
-                reasonStr = String(reason).toWellFormed();
-                if (new TextEncoder().encode(reasonStr).byteLength > 123)
-                    throw new DOMException('WebSocket close reason exceeds 123 UTF-8 bytes', 'SyntaxError');
-            }
-            if (st.readyState === 2 || st.readyState === 3)
-                return;
-            st.readyState = 2;
-            if (st.id)
-                W.close(st.id, closeCode, reasonStr);
-        }
-    }
-
-    for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED', 3]]) {
-        Object.defineProperty(WebSocket, k, { value: v, enumerable: true });
-        Object.defineProperty(WebSocket.prototype, k, { value: v, enumerable: true });
-    }
-    addHandlerProp(WebSocket.prototype, 'open');
-    addHandlerProp(WebSocket.prototype, 'message');
-    addHandlerProp(WebSocket.prototype, 'error');
-    addHandlerProp(WebSocket.prototype, 'close');
-    Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, { value: 'WebSocket', configurable: true });
-
-    const eventSourceStates = new WeakMap();
-    const enqueueEventTask = globalThis.setTimeout;
-    const waitForEventTask = () => new Promise(resolve => enqueueEventTask(resolve, 0));
-
-    class EventSource extends BaseEventTarget {
-        constructor(url, eventSourceInitDict = {}) {
-            super();
-            if (arguments.length < 1)
-                throw new TypeError("Failed to construct 'EventSource': 1 argument required");
-            let parsed;
-            try {
-                parsed = new URL(String(url), globalThis.location ? globalThis.location.href : undefined);
-            } catch (_) {
-                throw new DOMException('Invalid EventSource URL', 'SyntaxError');
-            }
-
-            const st = {
-                url: parsed.href,
-                withCredentials: Boolean(eventSourceInitDict && eventSourceInitDict.withCredentials),
-                readyState: 0,
-                retryMs: 3000,
-                lastEventId: '',
-                abortCtrl: null,
-                reconnectTimer: 0
-            };
-            eventSourceStates.set(this, st);
-            this.#connect();
-        }
-
-        get url() { return eventSourceStates.get(this).url; }
-        get withCredentials() { return eventSourceStates.get(this).withCredentials; }
-        get readyState() { return eventSourceStates.get(this).readyState; }
-
-        close() {
-            const st = eventSourceStates.get(this);
-            st.readyState = 2;
-            if (st.reconnectTimer) {
-                clearTimeout(st.reconnectTimer);
-                st.reconnectTimer = 0;
-            }
-            if (st.abortCtrl) {
-                try { st.abortCtrl.abort(); } catch (_) {}
-                st.abortCtrl = null;
-            }
-        }
-
-        async #connect() {
-            const st = eventSourceStates.get(this);
-            if (st.readyState === 2 || typeof fetchEventStream !== 'function')
-                return;
-
-            const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-            st.abortCtrl = ctrl;
-            try {
-                const resp = await fetchEventStream(st.url, {
-                    method: 'GET',
-                    headers: { Accept: 'text/event-stream' },
-                    cache: 'no-store',
-                    credentials: st.withCredentials ? 'include' : 'same-origin',
-                    signal: ctrl ? ctrl.signal : undefined
-                }, st.lastEventId);
-                await waitForEventTask();
-                if (st.readyState === 2)
-                    return;
-
-                const ct = (resp.headers && resp.headers.get('content-type')) || '';
-                if (resp.status !== 200 || ct.toLowerCase().split(';')[0].trim() !== 'text/event-stream') {
-                    this.close();
-                    dispatchTrusted(this, new BaseEvent('error'));
-                    return;
-                }
-
-                st.readyState = 1;
-                dispatchTrusted(this, new BaseEvent('open'));
-                if (st.readyState === 2)
-                    return;
-                const finalOrigin = new URL(resp.url || st.url).origin;
-                const decoder = new TextDecoder('utf-8');
-                let buffer = '';
-                let eventType = '';
-                let dataLines = [];
-                let dataBlocks = [];
-                let dataLength = 0;
-                const maxEventLength = 8 * 1024 * 1024;
-                let lastEventId = st.lastEventId;
-                let scan = 0;
-                let skipLF = false;
-
-                const processLines = async () => {
-                    let start = 0;
-                    while (scan < buffer.length && st.readyState !== 2) {
-                        const code = buffer.charCodeAt(scan);
-                        if (skipLF) {
-                            skipLF = false;
-                            if (code === 10) {
-                                start = ++scan;
-                                continue;
-                            }
-                        }
-                        if (code !== 13 && code !== 10) {
-                            ++scan;
-                            continue;
-                        }
-                        skipLF = code === 13;
-                        const message = handleLine(buffer.slice(start, scan));
-                        start = ++scan;
-                        if (message) {
-                            await waitForEventTask();
-                            if (st.readyState === 1)
-                                dispatchTrusted(this, message);
-                        }
-                    }
-                    buffer = buffer.slice(start);
-                    scan -= start;
-                    if (buffer.length > maxEventLength)
-                        throw new RangeError('EventSource field exceeds the buffer quota');
-                };
-
-                const handleLine = line => {
-                    if (line === '') {
-                        st.lastEventId = lastEventId;
-                        const type = eventType || 'message';
-                        eventType = '';
-                        if (!dataLength)
-                            return;
-                        if (dataLines.length)
-                            dataBlocks.push(dataLines.join('\n'));
-                        const data = dataBlocks.join('\n');
-                        dataBlocks = [];
-                        dataLines = [];
-                        dataLength = 0;
-                        return new BaseMessageEvent(type, { data, origin: finalOrigin, lastEventId: st.lastEventId });
-                    }
-                    if (line[0] === ':')
-                        return;
-                    const colon = line.indexOf(':');
-                    let field = colon === -1 ? line : line.slice(0, colon);
-                    let value = colon === -1 ? '' : line.slice(colon + 1);
-                    if (value[0] === ' ')
-                        value = value.slice(1);
-
-                    if (field === 'event') {
-                        eventType = value;
-                    } else if (field === 'data') {
-                        dataLength += value.length + 1;
-                        if (dataLength > maxEventLength)
-                            throw new RangeError('EventSource message exceeds the buffer quota');
-                        dataLines.push(value);
-                        if (dataLines.length === 128) {
-                            dataBlocks.push(dataLines.join('\n'));
-                            dataLines = [];
-                        }
-                    } else if (field === 'id') {
-                        if (!value.includes('\0'))
-                            lastEventId = value;
-                    } else if (field === 'retry') {
-                        if (/^\d+$/.test(value))
-                            st.retryMs = Math.min(2147483647, Number(value));
-                    }
-                };
-
-                if (resp.body && typeof resp.body.getReader === 'function') {
-                    const reader = resp.body.getReader();
-                    try {
-                        for (;;) {
-                            const { value, done } = await reader.read();
-                            if (st.readyState === 2)
-                                return;
-                            buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-                            await processLines();
-                            if (done)
-                                break;
-                        }
-                    } finally {
-                        reader.releaseLock();
-                    }
-                } else {
-                    buffer = await resp.text();
-                    await processLines();
-                }
-            } catch (_) {
-                if (ctrl)
-                    ctrl.abort();
-                if (st.readyState === 2)
-                    return;
-            } finally {
-                if (st.abortCtrl === ctrl) st.abortCtrl = null;
-            }
-
-            if (st.readyState === 2)
-                return;
-            await waitForEventTask();
-            if (st.readyState === 2)
-                return;
-            st.readyState = 0;
-            dispatchTrusted(this, new BaseEvent('error'));
-            if (st.readyState === 2)
-                return;
-            st.reconnectTimer = setTimeout(() => {
-                st.reconnectTimer = 0;
-                this.#connect();
-            }, st.retryMs);
-        }
-    }
-
-    for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSED', 2]]) {
-        Object.defineProperty(EventSource, k, { value: v, enumerable: true });
-        Object.defineProperty(EventSource.prototype, k, { value: v, enumerable: true });
-    }
-    addHandlerProp(EventSource.prototype, 'open');
-    addHandlerProp(EventSource.prototype, 'message');
-    addHandlerProp(EventSource.prototype, 'error');
-    Object.defineProperty(EventSource.prototype, Symbol.toStringTag, { value: 'EventSource', configurable: true });
-
-    Object.defineProperty(globalThis, 'CloseEvent', { value: CloseEvent, writable: true, configurable: true });
-    Object.defineProperty(globalThis, 'WebSocket', { value: WebSocket, writable: true, configurable: true });
-    Object.defineProperty(globalThis, 'EventSource', { value: EventSource, writable: true, configurable: true });
-})
-)JS";
+const char kRealtimeJs[] =
+#include "net/realtime_prelude.inc"
+    ;
 
 constexpr const char* kWsOpNames[] = {
     "resolveUrl",
@@ -1559,71 +1215,60 @@ constexpr const char* kWsOpNames[] = {
 
 }
 
-bool installRealtimeApis(JSContext* context, RealtimeHost* host, JSValueConst eventStreamFetch)
+bool installRealtimeApis(js::Context* context, RealtimeHost* host, js::Value eventStreamFetch)
 {
     if (!context)
         return false;
 
     if (host) {
-        pthread_mutex_lock(&g_rtMutex);
-        usize slot = kMaxRealtimeContexts;
-        for (usize i = 0; i < kMaxRealtimeContexts; ++i) {
-            if (g_registries[i] && g_registries[i]->context == context) {
-                g_registries[i]->host = host;
-                slot = i;
-                break;
-            }
-            if (!g_registries[i] && slot == kMaxRealtimeContexts)
-                slot = i;
-        }
-        if (slot < kMaxRealtimeContexts && !g_registries[slot]) {
+        if (RealtimeRegistry* existing = findRegistry(context)) {
+            existing->host = host;
+        } else {
             auto* reg = constructAt<RealtimeRegistry>(memory::allocate(Pool::Script, sizeof(RealtimeRegistry)));
             reg->context = context;
             reg->host = host;
-            g_registries[slot] = reg;
+            pthread_mutex_lock(&g_rtMutex);
+            reg->next = g_registries;
+            g_registries = reg;
+            pthread_mutex_unlock(&g_rtMutex);
         }
-        pthread_mutex_unlock(&g_rtMutex);
     }
 
-    JSValue nativeObj = JS_NewObject(context);
+    js::Value nativeObj = js::newObject(context);
     for (int i = 0; i < static_cast<int>(sizeof(kWsOpNames) / sizeof(kWsOpNames[0])); ++i) {
-        JS_SetPropertyStr(
+        js::setProperty(
             context,
             nativeObj,
             kWsOpNames[i],
-            JS_NewCFunctionMagic(context, &wsNativeCall, kWsOpNames[i], 0, JS_CFUNC_generic_magic, i));
+            js::newFunctionMagic(context, &wsNativeCall, kWsOpNames[i], 0, i));
     }
 
-    JSValue initFn = JS_Eval(context, kRealtimeJs, sizeof(kRealtimeJs) - 1, "<realtime-apis>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_NATIVE_CODE);
-    if (JS_IsException(initFn)) {
-        JS_FreeValue(context, nativeObj);
-        JS_FreeValue(context, JS_GetException(context));
+    js::Value initFn = js::evaluate(context, kRealtimeJs, sizeof(kRealtimeJs) - 1, "<realtime-apis>", true);
+    if (js::isException(initFn)) {
+        js::takeException(context);
         return false;
     }
 
-    JSValueConst arguments[] { nativeObj, eventStreamFetch };
-    JSValue res = JS_Call(context, initFn, JS_UNDEFINED, 2, arguments);
-    JS_FreeValue(context, initFn);
-    JS_FreeValue(context, nativeObj);
-    if (JS_IsException(res)) {
-        JS_FreeValue(context, JS_GetException(context));
+    js::Value arguments[] { nativeObj, eventStreamFetch };
+    js::Value res = js::call(context, initFn, js::kUndefined, 2, arguments);
+    if (js::isException(res)) {
+        js::takeException(context);
         return false;
     }
-    JS_FreeValue(context, res);
     return true;
 }
 
-void cleanupRealtimeApis(JSContext* context)
+void cleanupRealtimeApis(js::Context* context)
 {
     if (!context)
         return;
 
     RealtimeRegistry* victim = nullptr;
     pthread_mutex_lock(&g_rtMutex);
-    for (usize i = 0; i < kMaxRealtimeContexts; ++i) {
-        if (g_registries[i] && g_registries[i]->context == context) {
-            victim = g_registries[i];
-            g_registries[i] = nullptr;
+    for (RealtimeRegistry** link = &g_registries; *link; link = &(*link)->next) {
+        if ((*link)->context == context) {
+            victim = *link;
+            *link = victim->next;
             break;
         }
     }

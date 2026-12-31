@@ -709,6 +709,7 @@ const CGPoint TGLocationPickerPinOffset = { 0.0f, 33.0f };
         _mapViewWrapper.frame = CGRectMake(0, TGLocationMapClipHeight - self.view.frame.size.height + self.controllerInset.top + 20, _mapViewWrapper.frame.size.width, self.view.frame.size.height - self.controllerInset.top - 10.0f);
         _mapView.center = CGPointMake(_mapView.center.x, _mapViewWrapper.frame.size.height / 2);
         _edgeView.frame = CGRectMake(0.0f, _mapViewWrapper.frame.size.height - _edgeView.frame.size.height, _edgeView.frame.size.width, _edgeView.frame.size.height);
+        [self layoutMapAttribution];
         
         if (_safeAreaCurtainView != nil)
         {
@@ -770,6 +771,7 @@ const CGPoint TGLocationPickerPinOffset = { 0.0f, 33.0f };
         _mapViewWrapper.frame = CGRectMake(0, TGLocationMapClipHeight - _tableViewTopInset, self.view.frame.size.width, _tableViewTopInset + 10.0f);
         _mapView.frame = CGRectMake(0, -TGLocationMapInset, self.view.frame.size.width, _tableViewTopInset + 2 * TGLocationMapInset + 10.0f);
         _edgeView.frame = CGRectMake(0.0f, _tableViewTopInset - 10.0f, _mapViewWrapper.frame.size.width, _edgeView.frame.size.height);
+        [self layoutMapAttribution];
         
         _safeAreaCurtainView.frame = CGRectMake(0.0f, _initialCurtainFrame.origin.y, _safeAreaCurtainView.frame.size.width,_safeAreaCurtainView.frame.size.height);
     };

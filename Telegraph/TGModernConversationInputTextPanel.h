@@ -36,6 +36,7 @@
 @property (nonatomic, readonly) int32_t messageId;
 
 + (NSAttributedString *)attributedStringForText:(NSString *)text entities:(NSArray *)entities font:(UIFont *)font;
++ (NSAttributedString *)attributedString:(NSAttributedString *)attributedString byApplyingFormat:(NSString *)format range:(NSRange)range font:(UIFont *)font;
 
 - (instancetype)initWithText:(NSString *)text entities:(NSArray *)entities isCaption:(bool)isCaption hasMedia:(bool)hasMedia cid:(int64_t)cid messageId:(int32_t)messageId;
 

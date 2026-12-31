@@ -29,11 +29,14 @@
 #import "TGImageMessageViewModel.h"
 
 #import "TGPresentation.h"
+#import "TGSecretChatMaps.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGPeerIdAdapter.h"
 #import "../OnegramRuntime/OGRemoteClock.h"
 
 @interface TGLiveLocationMessageViewModel ()
 {
     TGMessage *_message;
+    NSString *_mapUri;
     int32_t _period;
     bool _expired;
     bool _animated;
@@ -96,7 +99,8 @@
         if (![TGViewController hasLargeScreen])
             size.width += 10.0f;
         
-        _imageModel = [[TGMessageImageViewModel alloc] initWithUri:imageUri];
+        _mapUri = imageUri;
+        _imageModel = [[TGMessageImageViewModel alloc] initWithUri:[TGSecretChatMaps thumbnailUri:imageUri forPeerId:message.cid]];
         [_imageModel setPresentation:_context.presentation];
         _imageModel.ignoresInvertColors = false;
         _imageModel.skipDrawInContext = true;
@@ -174,6 +178,7 @@
 - (void)dealloc
 {
     [self invalidateLifetimeReference];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:TGSecretChatMapSourceChangedNotification object:nil];
     [_remainingDisposable dispose];
 }
 
@@ -200,6 +205,13 @@
     _boundDoubleTapRecognizer.delegate = self;
     [[_imageModel boundView] addGestureRecognizer:_boundDoubleTapRecognizer];
     
+    if (TGPeerIdIsSecretChat(_message.cid))
+    {
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateMapUri) name:TGSecretChatMapSourceChangedNotification object:nil];
+        [self updateMapUri];
+        [TGSecretChatMaps askForSourceIfNeededInPeerId:_message.cid];
+    }
+    
     if (_elapsedModel != nil)
     {
         TGMessageViewModelReference *messageLifetimeReference1 = [self lifetimeReference];
@@ -222,6 +234,7 @@
     _boundDoubleTapRecognizer = nil;
     
     [_remainingDisposable setDisposable:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:TGSecretChatMapSourceChangedNotification object:nil];
     
     [super unbindView:viewStorage];
 }
@@ -293,7 +306,13 @@
 
     NSString *imageUri = [[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&noPin=1&flat=1&cornerRadius=15&offset=-18", location.latitude, location.longitude, (int)size.width, (int)size.height];
 
-    [_imageModel setUri:imageUri];
+    _mapUri = imageUri;
+    [self updateMapUri];
+}
+
+- (void)updateMapUri
+{
+    [_imageModel setUri:[TGSecretChatMaps thumbnailUri:_mapUri forPeerId:_message.cid]];
 }
 
 - (void)layoutForContainerSize:(CGSize)containerSize

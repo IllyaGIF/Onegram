@@ -5,6 +5,6 @@
 
 @interface TGPreviewLocationItemView : TGMenuSheetItemView
 
-- (instancetype)initWithLocationAttachment:(TGLocationMediaAttachment *)attachment;
+- (instancetype)initWithLocationAttachment:(TGLocationMediaAttachment *)attachment peerId:(int64_t)peerId;
 
 @end

@@ -5,6 +5,8 @@
 #import "OGPlatformVersion.h"
 #import "OGPlatformDispatch.h"
 #import "OGMemoryCache.h"
+#import "OGPlatformGraphics.h"
+#import "OGResourcePack.h"
 
 #import <UIKit/UIKit.h>
 
@@ -140,9 +142,7 @@ static NSBundle *frameworkBundle() {
     static NSBundle *currentBundle = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        currentBundle = [NSBundle bundleForClass:[LegacyComponentsGlobals class]];
-        NSString *updatedPath = [[currentBundle bundlePath] stringByAppendingPathComponent:@"LegacyComponentsResources.bundle"];
-        currentBundle = [NSBundle bundleWithPath:updatedPath];
+        currentBundle = [NSBundle bundleWithPath:OGPlatformResourceFolder(@"LegacyComponentsResources.bundle")];
     });
     return currentBundle;
 }
@@ -156,6 +156,16 @@ static OGMemoryCache *TGComponentsImageCache(void) {
     return cache;
 }
 
+static UIImage *TGComponentsPackedImageNamed(NSString *name) {
+    for (NSInteger density = (NSInteger)ceil([UIScreen mainScreen].scale); density >= 1; density--) {
+        NSString *file = density == 1 ? name : [name stringByAppendingFormat:@"@%dx", (int)density];
+        NSString *path = [frameworkBundle() pathForResource:file ofType:@"png"];
+        if (path.length != 0)
+            return OGPlatformArtworkFromFile(path, density);
+    }
+    return nil;
+}
+
 static UIImage *TGComponentsLoadImageNamed(NSString *name) {
     UIImage *image = nil;
     if ([name pathExtension].length != 0) {
@@ -165,7 +175,7 @@ static UIImage *TGComponentsLoadImageNamed(NSString *name) {
     }
     
     if (image == nil)
-        image = [UIImage imageNamed:[@"LegacyComponentsResources.bundle/" stringByAppendingString:name]];
+        image = [UIImage imageNamed:[@"LegacyComponentsResources.bundle/" stringByAppendingString:name]] ?: TGComponentsPackedImageNamed(name);
     return image != nil ? image : [UIImage imageNamed:name];
 }
 

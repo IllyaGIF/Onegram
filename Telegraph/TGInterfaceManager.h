@@ -41,6 +41,9 @@
 - (TGModernConversationController *)configuredPreviewFeedControllerWithId:(int32_t)feedId;
 - (TGModernConversationController *)configuredConversationControlerWithId:(int64_t)conversationId performActions:(NSDictionary *)performActions preview:(bool)preview;
 
+- (SSignal *)nextUnreadTopicInPeerId:(int64_t)peerId afterTopicId:(int32_t)topicId;
+- (void)replaceController:(UIViewController *)controller withController:(UIViewController *)nextController;
+- (void)replaceConversationController:(TGModernConversationController *)controller withConversationId:(int64_t)conversationId performActions:(NSDictionary *)performActions;
 - (TGModernConversationController *)currentControllerWithPeerId:(int64_t)peerId;
 - (void)dismissConversation;
 - (void)navigateToProfileOfUser:(int64_t)uid preferNativeContactId:(int)preferNativeContactId;

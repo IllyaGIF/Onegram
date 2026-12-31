@@ -124,7 +124,7 @@
 #endif
 }
 
-- (void)previousTrackCommandEvent:(id)__unused event
+- (void)performPreviousTrack
 {
     NSArray *clients = nil;
     pthread_mutex_lock(&_mutex);
@@ -138,7 +138,7 @@
     }
 }
 
-- (void)nextTrackCommandEvent:(id)__unused event
+- (void)performNextTrack
 {
     NSArray *clients = nil;
     pthread_mutex_lock(&_mutex);
@@ -152,7 +152,7 @@
     }
 }
 
-- (void)playCommandEvent:(id)__unused event
+- (void)performPlay
 {
     NSArray *clients = nil;
     pthread_mutex_lock(&_mutex);
@@ -168,7 +168,7 @@
     }
 }
 
-- (void)pauseCommandEvent:(id)__unused event
+- (void)performPause
 {
     NSArray *clients = nil;
     pthread_mutex_lock(&_mutex);
@@ -182,7 +182,7 @@
     }
 }
 
-- (void)togglePlayPauseCommandEvent:(id)__unused event
+- (void)performTogglePlayPause
 {
     NSArray *clients = nil;
     pthread_mutex_lock(&_mutex);
@@ -207,21 +207,51 @@
         return;
 
     if (button == UIEventSubtypeRemoteControlTogglePlayPause)
-        [self togglePlayPauseCommandEvent:nil];
+        [self performTogglePlayPause];
     else if (button == UIEventSubtypeRemoteControlPlay)
-        [self playCommandEvent:nil];
+        [self performPlay];
     else if (button == UIEventSubtypeRemoteControlPause || button == UIEventSubtypeRemoteControlStop)
-        [self pauseCommandEvent:nil];
+        [self performPause];
     else if (button == UIEventSubtypeRemoteControlNextTrack)
-        [self nextTrackCommandEvent:nil];
+        [self performNextTrack];
     else if (button == UIEventSubtypeRemoteControlPreviousTrack)
-        [self previousTrackCommandEvent:nil];
+        [self performPreviousTrack];
 #else
     (void)event;
 #endif
 }
 
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 70000
+- (MPRemoteCommandHandlerStatus)previousTrackCommandEvent:(MPRemoteCommandEvent *)__unused event
+{
+    [self performPreviousTrack];
+    return MPRemoteCommandHandlerStatusSuccess;
+}
+
+- (MPRemoteCommandHandlerStatus)nextTrackCommandEvent:(MPRemoteCommandEvent *)__unused event
+{
+    [self performNextTrack];
+    return MPRemoteCommandHandlerStatusSuccess;
+}
+
+- (MPRemoteCommandHandlerStatus)playCommandEvent:(MPRemoteCommandEvent *)__unused event
+{
+    [self performPlay];
+    return MPRemoteCommandHandlerStatusSuccess;
+}
+
+- (MPRemoteCommandHandlerStatus)pauseCommandEvent:(MPRemoteCommandEvent *)__unused event
+{
+    [self performPause];
+    return MPRemoteCommandHandlerStatusSuccess;
+}
+
+- (MPRemoteCommandHandlerStatus)togglePlayPauseCommandEvent:(MPRemoteCommandEvent *)__unused event
+{
+    [self performTogglePlayPause];
+    return MPRemoteCommandHandlerStatusSuccess;
+}
+
 - (MPRemoteCommandHandlerStatus)changePlaybackPositionCommandEvent:(MPChangePlaybackPositionCommandEvent *)event
 {
     NSArray *clients = nil;

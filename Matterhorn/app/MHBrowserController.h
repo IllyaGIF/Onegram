@@ -1,27 +1,41 @@
 #import <UIKit/UIKit.h>
 
+#import "MHChoiceView.h"
+#import "MHFilePicker.h"
 #import "MHPageView.h"
 
 #include "engine_host.h"
 
 class MHHostBridge;
 class MHLayerTree;
+@class MHDeviceCenter;
+@class MHNotificationPresenter;
 @class MHMiniAppButton;
+@class MHRefreshLink;
 
-@interface MHBrowserController : UIViewController <UITextFieldDelegate, UITextViewDelegate, UIScrollViewDelegate, UIAlertViewDelegate, MHPageViewDelegate> {
+typedef id (*MHJsonReader)(NSData* data, NSError** error);
+typedef NSData* (*MHJsonWriter)(id object, NSError** error);
+
+@class MHFormArea;
+
+@interface MHBrowserController : UIViewController <UITextFieldDelegate, UITextViewDelegate, UIScrollViewDelegate, UIAlertViewDelegate, MHPageViewDelegate, MHChoiceViewDelegate, MHFilePickerDelegate> {
     UIView* _topBar;
     UITextField* _addressField;
     UIScrollView* _scrollView;
     MHPageView* _pageView;
-    UIToolbar* _toolbar;
-    UIBarButtonItem* _backItem;
-    UIBarButtonItem* _forwardItem;
-    UIBarButtonItem* _reloadItem;
-    UIBarButtonItem* _stopItem;
-    UIBarButtonItem* _spaceItem;
+    UIView* _toolbar;
+    UIView* _toolbarSeparator;
+    UIButton* _backButton;
+    UIButton* _forwardButton;
+    UIButton* _reloadButton;
+    UIButton* _stopButton;
+    UIColor* _toolbarBackgroundColor;
+    UIColor* _toolbarSeparatorColor;
+    UIColor* _toolbarButtonColor;
     NSMutableDictionary* _tiles;
     NSMutableArray* _staleTiles;
     NSMutableDictionary* _fixedTiles;
+    NSMutableDictionary* _chosenScales;
     UIView* _fixedViewport;
     CALayer* _fixedPlane;
     CGRect _fixedBounds;
@@ -32,9 +46,18 @@ class MHLayerTree;
     CFTimeInterval _frameReportTime;
     NSString* _committedAddress;
     UIAlertView* _dialog;
+    BOOL _dialogOpen;
+    MHDeviceCenter* _deviceCenter;
+    MHNotificationPresenter* _notifications;
+    NSMutableArray* _permissionQuestions;
+    BOOL _permissionShown;
+    void (^_waitingDialog)(void);
     mh::script::DialogKind _dialogKind;
     CFTimeInterval _lastScrollReport;
     CGPoint _reportedOffset;
+    CGFloat _reportedScale;
+    CGSize _reportedVisibleSize;
+    uint32_t _reportedDocument;
     CGPoint _lastTileOffset;
     CGPoint _tileDirection;
     CGColorSpaceRef _colorSpace;
@@ -47,6 +70,7 @@ class MHLayerTree;
     uint32_t _generation;
     float _screenScale;
     float _pageScale;
+    float _initialPageScale;
     float _pageZoom;
     float _minimumScale;
     float _maximumScale;
@@ -54,10 +78,12 @@ class MHLayerTree;
     float _contentHeight;
     BOOL _hasContent;
     BOOL _pagePinching;
+    MHRefreshLink* _refreshLink;
     CADisplayLink* _panLink;
     mh::page::TouchVelocity _panSamples;
     CGPoint _panPoint;
     CGPoint _panOffset;
+    CGPoint _heldPosition;
     CGPoint _panVelocity;
     CFTimeInterval _panStartTime;
     CFTimeInterval _panFrameTime;
@@ -81,6 +107,7 @@ class MHLayerTree;
     BOOL _panPressed;
     BOOL _panScrolling;
     BOOL _applyingPageScroll;
+    BOOL _rescalingPage;
     BOOL _tileWindowValid;
     BOOL _tracedTileWhileDragging;
     BOOL _loading;
@@ -115,7 +142,15 @@ class MHLayerTree;
     BOOL _miniAppMinimized;
     BOOL _miniAppPreparing;
     UITextField* _formField;
-    UITextView* _formArea;
+    MHFormArea* _formArea;
+    UIView* _formAreaClip;
+    NSString* _inputFontName;
+    NSArray* _inputFallbackFonts;
+    CGFloat _inputBaseline;
+    CGFloat _inputLineHeight;
+    CGFloat _inputLetterSpacing;
+    NSUInteger _inputAlignment;
+    BOOL _inputWraps;
     uint32_t _documentId;
     uint32_t _tracedDocument;
     uint32_t _traceNavigation;
@@ -127,8 +162,21 @@ class MHLayerTree;
     CGFloat _inputFontSize;
     BOOL _applyingInput;
     BOOL _inputReadOnly;
+    NSString* _inputText;
+    MHChoiceView* _choiceView;
+    uint32_t _choiceFrame;
+    uint32_t _choiceSession;
+    MHFilePicker* _filePicker;
+    NSArray* _offeredFiles;
+    uint32_t _fileDocument;
+    uint32_t _fileFrame;
+    uint32_t _fileSession;
+    BOOL _fileMultiple;
+    BOOL _fullscreen;
 }
 
++ (void)setTracingEnabled:(BOOL)enabled;
++ (void)setFallbackJsonReader:(MHJsonReader)reader writer:(MHJsonWriter)writer;
 - (id)initWithMiniAppURL:(NSURL *)url theme:(NSDictionary *)theme storageKey:(NSString *)storageKey keepAlive:(void (^)(void))keepAlive;
 - (void)setMiniAppMinimizeHandler:(void (^)(void))handler;
 - (void)setMiniAppCloseHandler:(void (^)(void))handler;
@@ -155,8 +203,17 @@ class MHLayerTree;
 + (BOOL)canPrepareMiniAppWithStorageKey:(NSString *)storageKey retentionKey:(NSString *)retentionKey;
 + (void)prepareMiniAppNavigation:(UINavigationController *)navigation;
 + (void)cancelMiniAppPreparation;
+- (void)setToolbarBackgroundColor:(UIColor*)backgroundColor separatorColor:(UIColor*)separatorColor buttonColor:(UIColor*)buttonColor;
+- (BOOL)usesLightControls;
+- (CGFloat)consumeVerticalPan:(CGFloat)distance;
+- (CGFloat)hiddenBarHeight;
+- (CGFloat)revealedHeight;
+- (CGFloat)unsettledHeight;
 - (void)openAddress:(NSString*)address;
+- (void)setFullscreen:(BOOL)fullscreen;
 - (void)purgeMemory;
+- (BOOL)openLocalNotification:(UILocalNotification*)notification;
+- (void)openNotificationTab:(uint32_t)tab address:(NSString*)address;
 - (void)persist;
 - (void)setPageVisible:(BOOL)visible;
 - (void)shutdown;

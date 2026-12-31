@@ -26,6 +26,7 @@ extern "C" {
 #endif
 
 CGFloat TGCollectionItemViewGroupedWidth(CGFloat containerWidth);
+CGFloat TGCollectionItemViewPadSideMargin(CGFloat containerWidth);
 UIEdgeInsets TGCollectionItemViewTelegramContentInset(UIEdgeInsets safeAreaInset);
 
 #ifdef __cplusplus
@@ -63,6 +64,8 @@ UIEdgeInsets TGCollectionItemViewTelegramContentInset(UIEdgeInsets safeAreaInset
 - (UIImage *)classicTelegramBackgroundImageSelected:(bool)selected;
 - (void)updateGroupedBackground;
 - (CGRect)classicIOS6GroupedFrame;
+
+- (void)playFocusHighlight;
 
 + (CGFloat)classicIOS6DefaultHorizontalInset;
 

@@ -1,6 +1,8 @@
 import { build } from "esbuild";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { hideStatics } from "./statics.mjs";
+import { unitBundle } from "./units.mjs";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const locales = ["en", "ru", "uk"];
@@ -92,7 +94,7 @@ const lazyDateData = {
     },
 };
 
-const bundles = [];
+const sources = {};
 for (const [name, modules] of Object.entries(groups)) {
     const result = await build({
         stdin: {
@@ -109,11 +111,21 @@ for (const [name, modules] of Object.entries(groups)) {
     const registryKey = 'Symbol.for("@formatjs/';
     if (result.outputFiles[0].text.includes("__matterhornIntlKey"))
         throw new Error(`Reserved registry identifier in ${name}`);
-    const source = `(function (__matterhornIntlKey) {\n${result.outputFiles[0].text.replaceAll(registryKey, '__matterhornIntlKey("@formatjs/')}})`;
+    let source = `(function (__matterhornIntlKey, globalThis, Intl = globalThis.Intl) {\n${result.outputFiles[0].text.replaceAll(registryKey, '__matterhornIntlKey("@formatjs/')}})`;
     if (source.includes(registryKey) || /Symbol\.for\(\s*["'`]@formatjs/.test(source))
         throw new Error(`Review FormatJS registry keys in ${name}`);
+    if (name === "date") {
+        const constructorFields = /(__matterhornIntlKey\("@formatjs\/intl-datetimeformat\/(?:availableCalendars|hasTimeZone)"\),\{(?:__proto__:null,)?)value\(/g;
+        if (source.match(constructorFields)?.length !== 2)
+            throw new Error("Review FormatJS hidden constructor fields before updating the dependency");
+        source = source.replace(constructorFields, "$1enumerable:!1,value(");
+    }
     if (source.includes(')formatjs"'))
         throw new Error(`Invalid raw string delimiter in ${name}`);
-    bundles.push(`{ "matterhorn:intl-${name}", R"formatjs(\n${source})formatjs" },\n`);
+    sources[name] = source;
 }
+sources.units = unitBundle([sources.core, sources.plural, sources.number]);
+for (const name of Object.keys(groups))
+    sources[name] = hideStatics(name, sources[name]);
+const bundles = Object.entries(sources).map(([name, source]) => `{ "matterhorn:intl-${name}", R"formatjs(\n${source})formatjs" },\n`);
 await writeFile(new URL("./intl.inc", import.meta.url), bundles.join(""));

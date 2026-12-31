@@ -36,6 +36,18 @@
 
 #import "TGPresentation.h"
 
+#import "TGBirthdayPicker.h"
+#import "TGBusinessHoursController.h"
+#import "TGEmojiStatusController.h"
+#import "TGDisclosureActionCollectionItem.h"
+#import "TGBusinessInfo.h"
+#import "TGCachedUserData.h"
+#import "TGPrivacyRuleController.h"
+#import "TGPrivacySignals.h"
+#import "TGProfileSignals.h"
+#import "TGTelegramNetworking.h"
+#import "TGUserExtendedInfo.h"
+
 @interface TGEditProfileController () <ASWatcher>
 {
     int64_t _uid;
@@ -56,6 +68,16 @@
     TGVariantCollectionItem *_phoneNumberItem;
     
     TGMediaAvatarMenuMixin *_avatarMixin;
+    
+    TGCollectionMenuSection *_birthdaySection;
+    TGVariantCollectionItem *_birthdayItem;
+    TGVariantCollectionItem *_businessHoursItem;
+    TGDisclosureActionCollectionItem *_emojiStatusItem;
+    TGUserExtendedInfo *_birthdayInfo;
+    TGBusinessWorkHours *_workHours;
+    SMetaDisposable *_birthdayDisposable;
+    SMetaDisposable *_birthdayRuleDisposable;
+    id<SDisposable> _businessInfoDisposable;
 }
 
 @property (nonatomic, strong) ASHandle *actionHandle;
@@ -136,6 +158,23 @@
         TGCollectionMenuSection *credentialsSection = [[TGCollectionMenuSection alloc] initWithItems:@[_phoneNumberItem, _usernameItem]];
         [self.menuSections addSection:credentialsSection];
         
+        if (user.hasPremium)
+        {
+            _emojiStatusItem = [[TGDisclosureActionCollectionItem alloc] initWithTitle:[self emojiStatusTitleForUser:user] action:@selector(emojiStatusPressed)];
+            [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[_emojiStatusItem]]];
+        }
+        
+        _birthdayDisposable = [[SMetaDisposable alloc] init];
+        _birthdayRuleDisposable = [[SMetaDisposable alloc] init];
+        _birthdayItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.Birthday") variant:@"" action:@selector(birthdayPressed)];
+        _birthdayItem.deselectAutomatically = true;
+        _birthdaySection = [[TGCollectionMenuSection alloc] initWithItems:@[]];
+        [self.menuSections addSection:_birthdaySection];
+        [self rebuildBirthdaySection];
+        
+        _businessHoursItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"BusinessHoursSetup.Title") variant:@"" action:@selector(businessHoursPressed)];
+        [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[_businessHoursItem]]];
+        
         TGButtonCollectionItem *logoutItem = [[TGButtonCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.Logout") action:@selector(logoutPressed)];
         logoutItem.alignment = NSTextAlignmentCenter;
         logoutItem.titleColor = TGPresentation.current.pallete.collectionMenuDestructiveColor;
@@ -155,6 +194,10 @@
 - (void)dealloc {
     [_updateAboutDisposable dispose];
     [_currentAboutDisposable dispose];
+    [_updatedCachedDataDisposable dispose];
+    [_businessInfoDisposable dispose];
+    [_birthdayDisposable dispose];
+    [_birthdayRuleDisposable dispose];
 }
 
 - (void)viewDidLoad
@@ -178,6 +221,137 @@
             [strongSelf.collectionView layoutSubviews];
         }
     }];
+    
+    _businessInfoDisposable = [[[TGDatabaseInstance() userCachedData:TGTelegraphInstance.clientUserId] deliverOn:[SQueue mainQueue]] startWithNext:^(TGCachedUserData *data)
+    {
+        __strong TGEditProfileController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_workHours = data.businessInfo.workHours;
+        strongSelf->_businessHoursItem.variant = TGLocalized(strongSelf->_workHours == nil ? @"Notifications.Off" : @"Notifications.On");
+    }];
+    [self loadBirthday];
+}
+
+- (NSString *)emojiStatusTitleForUser:(TGUser *)user
+{
+    return TGLocalized(user.emojiStatusId != 0 ? @"PeerInfo.ChangeEmojiStatus" : @"PeerInfo.SetEmojiStatus");
+}
+
+- (void)emojiStatusPressed
+{
+    [self.navigationController pushViewController:[[TGEmojiStatusController alloc] init] animated:true];
+}
+
+- (void)loadBirthday
+{
+    __weak TGEditProfileController *weakSelf = self;
+    [_birthdayDisposable setDisposable:[[[TGUserExtendedInfo birthdayForUserId:_uid] deliverOn:[SQueue mainQueue]] startWithNext:^(TGUserExtendedInfo *info)
+    {
+        __strong TGEditProfileController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_birthdayInfo = info;
+        [strongSelf rebuildBirthdaySection];
+        [strongSelf.collectionView reloadData];
+    }]];
+}
+
+- (void)rebuildBirthdaySection
+{
+    NSString *birthday = [_birthdayInfo birthdayString];
+    _birthdayItem.variant = birthday.length != 0 ? birthday : (_birthdayInfo == nil ? @"" : TGLocalized(@"Settings.Birthday.Add"));
+    _birthdayItem.enabled = _birthdayInfo != nil;
+    
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:_birthdayItem, nil];
+    if (birthday.length != 0)
+    {
+        TGButtonCollectionItem *removeItem = [[TGButtonCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.Birthday.Remove") action:@selector(removeBirthdayPressed)];
+        removeItem.titleColor = (self.presentation ?: TGPresentation.current).pallete.collectionMenuDestructiveColor;
+        removeItem.deselectAutomatically = true;
+        [items addObject:removeItem];
+    }
+    
+    TGCommentCollectionItem *helpItem = [[TGCommentCollectionItem alloc] initWithFormattedText:[TGLocalized(@"Settings.Birthday.Help") stringByReplacingOccurrencesOfString:@"()" withString:@""]];
+    helpItem.topInset = 1.0f;
+    __weak TGEditProfileController *weakSelf = self;
+    helpItem.action = ^
+    {
+        __strong TGEditProfileController *strongSelf = weakSelf;
+        [strongSelf openBirthdayPrivacy];
+    };
+    [items addObject:helpItem];
+    [_birthdaySection replaceItems:items];
+}
+
+- (void)openBirthdayPrivacy
+{
+    TGPrivacyRule *cachedRule = [TGPrivacySignals cachedRuleForKey:TGPrivacyRuleKeyBirthday];
+    if (cachedRule != nil)
+    {
+        [self openBirthdayPrivacyWithRule:cachedRule];
+        return;
+    }
+    TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
+    [progressWindow showWithDelay:0.2];
+    __weak TGEditProfileController *weakSelf = self;
+    [_birthdayRuleDisposable setDisposable:[[[[TGPrivacySignals ruleForKey:TGPrivacyRuleKeyBirthday] take:1] deliverOn:[SQueue mainQueue]] startWithNext:^(TGPrivacyRule *rule)
+    {
+        [progressWindow dismiss:true];
+        __strong TGEditProfileController *strongSelf = weakSelf;
+        [strongSelf openBirthdayPrivacyWithRule:rule];
+    } error:^(__unused id error)
+    {
+        [progressWindow dismiss:true];
+        [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"Login.UnknownError") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:nil]];
+}
+
+- (void)openBirthdayPrivacyWithRule:(TGPrivacyRule *)rule
+{
+    [self.navigationController pushViewController:[[TGPrivacyRuleController alloc] initWithKey:TGPrivacyRuleKeyBirthday rule:rule] animated:true];
+}
+
+- (void)birthdayPressed
+{
+    __weak TGEditProfileController *weakSelf = self;
+    [TGBirthdayPicker presentWithDay:_birthdayInfo.birthdayDay month:_birthdayInfo.birthdayMonth year:_birthdayInfo.birthdayYear completion:^(int32_t day, int32_t month, int32_t year)
+    {
+        __strong TGEditProfileController *strongSelf = weakSelf;
+        [strongSelf performBirthdayUpdate:[TGProfileSignals setBirthdayWithDay:day month:month year:year]];
+    }];
+}
+
+- (void)removeBirthdayPressed
+{
+    [self performBirthdayUpdate:[TGProfileSignals removeBirthday]];
+}
+
+- (void)performBirthdayUpdate:(SSignal *)signal
+{
+    TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
+    [progressWindow showWithDelay:0.2];
+    __weak TGEditProfileController *weakSelf = self;
+    [_birthdayDisposable setDisposable:[[signal deliverOn:[SQueue mainQueue]] startWithNext:^(__unused id next)
+    {
+        [progressWindow dismissWithSuccess];
+        TGDispatchOnMainThread(^
+        {
+            __strong TGEditProfileController *strongSelf = weakSelf;
+            [strongSelf loadBirthday];
+        });
+    } error:^(id error)
+    {
+        [progressWindow dismiss:true];
+        NSString *errorType = [[TGTelegramNetworking instance] extractNetworkErrorType:error];
+        bool isFlood = [errorType hasPrefix:@"FLOOD"];
+        [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(isFlood ? @"Birthday.FloodError" : @"Login.UnknownError") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:nil]];
+}
+
+- (void)businessHoursPressed
+{
+    [self.navigationController pushViewController:[[TGBusinessHoursController alloc] initWithWorkHours:_workHours] animated:true];
 }
 
 - (void)viewDidAppear:(BOOL)animated
@@ -539,6 +713,7 @@
                 TGDispatchOnMainThread(^
                 {
                     [_profileDataItem setUser:user animated:true];
+                    _emojiStatusItem.title = [self emojiStatusTitleForUser:user];
                     [_usernameItem setVariant:user.userName.length == 0 ? TGLocalized(@"Settings.UsernameEmpty") : [[NSString alloc] initWithFormat:@"@%@", user.userName]];
                     [_phoneNumberItem setVariant:user.phoneNumber.length == 0 ? @"" : TGOnegramOwnPhoneDisplay([TGPhoneUtils formatPhone:user.phoneNumber forceInternational:true])];
                 });

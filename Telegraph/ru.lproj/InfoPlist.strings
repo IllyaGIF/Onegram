@@ -12,3 +12,4 @@
 "NSLocationWhenInUseUsageDescription" = "Когда вы отправляете друзьям геопозицию, Telegram нужно разрешение, чтобы показать им карту.";
 "NSFaceIDUsageDescription" = "Вы можете разблокировать приложение с помощью Face ID.";
 "NSSpeechRecognitionUsageDescription" = "Onegram использует распознавание речи, чтобы по вашему запросу превращать голосовые и видеосообщения в текст.";
+"NSCalendarsUsageDescription" = "Это необходимо, чтобы вы могли добавлять даты из сообщений в календарь.";

@@ -85,6 +85,11 @@
     return ![TGPresentation brandedIOS6Style] && ![self usesModernLayout];
 }
 
+- (bool)spansContainerWidth
+{
+    return [self usesModernLayout];
+}
+
 - (bool)usesModernLayout
 {
     return !_editing && TGOnegramModernInterfaceEnabled();

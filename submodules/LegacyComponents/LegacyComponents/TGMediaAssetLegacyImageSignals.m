@@ -97,7 +97,8 @@ static SSignal *TGMediaAssetLegacyImageSignal(UIImage *image)
     {
         case TGMediaAssetImageTypeThumbnail:
         {
-            return TGMediaAssetLegacyImageSignal([UIImage imageWithCGImage:asset.backingLegacyAsset.thumbnail]);
+            CGImageRef thumbnail = TGMediaAssetLegacyThumbnail(asset.backingLegacyAsset);
+            return TGMediaAssetLegacyImageSignal(thumbnail == NULL ? nil : [UIImage imageWithCGImage:thumbnail]);
         }
             break;
             

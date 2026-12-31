@@ -375,12 +375,12 @@ extern NSString *authorNameYou;
     }
     
     cell.presentation = self.presentation;
-    [self prepareCell:cell forConversation:_searchResults[indexPath.row] animated:false];
+    [TGHashtagSearchController prepareCell:cell forConversation:_searchResults[indexPath.row] animated:false];
     
     return cell;
 }
 
-- (void)prepareCell:(TGDialogListCell *)cell forConversation:(TGConversation *)conversation animated:(bool)animated
++ (void)prepareCell:(TGDialogListCell *)cell forConversation:(TGConversation *)conversation animated:(bool)animated
 {
     if (cell.reuseTag != (intptr_t)conversation || cell.conversationId != conversation.conversationId)
     {

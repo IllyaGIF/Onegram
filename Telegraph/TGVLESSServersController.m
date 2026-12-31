@@ -9,6 +9,7 @@
 #import "TGEditableCollectionItemView.h"
 #import "TGHeaderCollectionItem.h"
 #import "TGCheckCollectionItem.h"
+#import "TGVariantCollectionItem.h"
 #import "TGButtonCollectionItem.h"
 #import "TGCommentCollectionItem.h"
 #import "TGCustomActionSheet.h"
@@ -17,10 +18,14 @@
 
 #import "../OnegramPlatform/OGPlatformQRCode.h"
 #import "../OnegramPlatform/OGPlatformDispatch.h"
+#import "../OnegramPlatform/OGResourcePack.h"
 #import "../OnegramCore/VLESSConfig.h"
+#import "../OnegramCore/VLESSCountry.h"
 #import "../OnegramCore/VLESSSubscriptions.h"
 #import "../OnegramCore/VLESSLatency.h"
 #import "../OnegramCore/VLESSCertificateTrust.h"
+#import "../OnegramCore/VLESSChain.h"
+#import "../OnegramCore/OGPublicServers.h"
 #import "../OnegramCore/AWGPremium.h"
 #import "../OnegramCore/AWGBundle.h"
 
@@ -50,114 +55,6 @@ static CGFloat TGVLESSTextWidth(NSString *text, UIFont *font)
     return CGCeil([text sizeWithFont:font].width);
 }
 
-static NSString *TGVLESSTitleWithoutFlag(NSString *name, NSString **code)
-{
-    NSUInteger length = name.length;
-    for (NSUInteger i = 0; i + 3 < length; i++)
-    {
-        unichar high = [name characterAtIndex:i], low = [name characterAtIndex:i + 1];
-        unichar nextHigh = [name characterAtIndex:i + 2], nextLow = [name characterAtIndex:i + 3];
-        if (high != 0xD83C || nextHigh != 0xD83C || low < 0xDDE6 || low > 0xDDFF || nextLow < 0xDDE6 || nextLow > 0xDDFF)
-            continue;
-        unichar letters[2] = { (unichar)('A' + low - 0xDDE6), (unichar)('A' + nextLow - 0xDDE6) };
-        if (code != NULL)
-            *code = [NSString stringWithCharacters:letters length:2];
-        NSString *title = [name stringByReplacingCharactersInRange:NSMakeRange(i, 4) withString:@""];
-        title = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        return title.length != 0 ? title : name;
-    }
-    return name;
-}
-
-static NSString *TGVLESSCountryCodeForName(NSString *name)
-{
-    static NSArray *countries = nil;
-    if (countries == nil)
-    {
-        countries = @[
-            @[@"NL", @"netherlands", @"holland", @"amsterdam", @"нидерланд", @"голланд", @"амстердам"],
-            @[@"DE", @"germany", @"frankfurt", @"berlin", @"герман", @"франкфурт", @"берлин"],
-            @[@"FI", @"finland", @"helsinki", @"финлянд", @"хельсинк"],
-            @[@"SE", @"sweden", @"stockholm", @"швеци", @"стокгольм"],
-            @[@"PL", @"poland", @"warsaw", @"польш", @"варшав"],
-            @[@"LV", @"latvia", @"riga", @"латви", @"рига"],
-            @[@"LT", @"lithuania", @"vilnius", @"литв", @"вильнюс"],
-            @[@"EE", @"estonia", @"tallinn", @"эстони", @"таллин"],
-            @[@"RU", @"russia", @"moscow", @"росси", @"москв"],
-            @[@"KZ", @"kazakhstan", @"almaty", @"казах", @"алмат"],
-            @[@"TR", @"turkey", @"turkiye", @"türkiye", @"istanbul", @"турци", @"стамбул"],
-            @[@"AE", @"emirates", @"dubai", @"эмират", @"дубай"],
-            @[@"JP", @"japan", @"tokyo", @"япони", @"токио"],
-            @[@"SG", @"singapore", @"сингапур"],
-            @[@"HK", @"hong kong", @"hongkong", @"гонконг"],
-            @[@"CA", @"canada", @"toronto", @"канад", @"торонто"],
-            @[@"AU", @"australia", @"sydney", @"австрали", @"сидне"],
-            @[@"CH", @"switzerland", @"zurich", @"швейцари", @"цюрих"],
-            @[@"AT", @"austria", @"vienna", @"австри", @"вена"],
-            @[@"IT", @"italy", @"milan", @"итали", @"милан"],
-            @[@"ES", @"spain", @"madrid", @"испани", @"мадрид"],
-            @[@"CZ", @"czech", @"prague", @"чехи", @"прага"],
-            @[@"RO", @"romania", @"bucharest", @"румыни", @"бухарест"],
-            @[@"MD", @"moldova", @"chisinau", @"молдов", @"кишин"],
-            @[@"UA", @"ukraine", @"kyiv", @"kiev", @"украин", @"киев"],
-            @[@"BG", @"bulgaria", @"sofia", @"болгари", @"софия"],
-            @[@"HU", @"hungary", @"budapest", @"венгри", @"будапешт"],
-            @[@"NO", @"norway", @"oslo", @"норвеги", @"осло"],
-            @[@"DK", @"denmark", @"copenhagen", @"дани", @"копенгаген"],
-            @[@"IE", @"ireland", @"dublin", @"ирланди", @"дублин"],
-            @[@"IS", @"iceland", @"reykjavik", @"исланди", @"рейкьявик"],
-            @[@"PT", @"portugal", @"lisbon", @"португали", @"лиссабон"],
-            @[@"GR", @"greece", @"athens", @"греци", @"афин"],
-            @[@"RS", @"serbia", @"belgrade", @"серби", @"белград"],
-            @[@"IL", @"israel", @"tel aviv", @"израил", @"тель-авив"],
-            @[@"ID", @"indonesia", @"jakarta", @"индонези", @"джакарт"],
-            @[@"IN", @"india", @"mumbai", @"инди", @"мумба"],
-            @[@"KR", @"korea", @"seoul", @"коре", @"сеул"],
-            @[@"TW", @"taiwan", @"taipei", @"тайван", @"тайбэй"],
-            @[@"BR", @"brazil", @"sao paulo", @"бразили", @"сан-паулу"],
-            @[@"AR", @"argentina", @"buenos aires", @"аргентин"],
-            @[@"MX", @"mexico", @"мексик"],
-            @[@"GE", @"georgia", @"tbilisi", @"грузи", @"тбилиси"],
-            @[@"AM", @"armenia", @"yerevan", @"армени", @"ереван"],
-            @[@"AZ", @"azerbaijan", @"baku", @"азербайджан", @"баку"],
-            @[@"BY", @"belarus", @"minsk", @"беларус", @"белорус", @"минск"],
-            @[@"UZ", @"uzbekistan", @"tashkent", @"узбекистан", @"ташкент"],
-            @[@"KG", @"kyrgyz", @"bishkek", @"кыргыз", @"киргиз", @"бишкек"],
-            @[@"CY", @"cyprus", @"кипр"],
-            @[@"LU", @"luxembourg", @"люксембург"],
-            @[@"BE", @"belgium", @"brussels", @"бельги", @"брюссел"],
-            @[@"SK", @"slovakia", @"bratislava", @"словаки", @"братислав"],
-            @[@"SI", @"slovenia", @"ljubljana", @"словени", @"любляна"],
-            @[@"HR", @"croatia", @"zagreb", @"хорвати", @"загреб"],
-            @[@"FR", @"france", @"paris", @"франци", @"париж"],
-            @[@"GB", @"united kingdom", @"britain", @"england", @"london", @"великобритани", @"англи", @"лондон"],
-            @[@"US", @"united states", @"america", @"new york", @"los angeles", @"chicago", @"dallas", @"miami", @"сша", @"америк", @"нью-йорк", @"лос-анджелес"]
-        ];
-    }
-
-    NSString *lowercase = [name lowercaseString];
-    for (NSArray *country in countries)
-    {
-        for (NSUInteger i = 1; i < country.count; i++)
-        {
-            if ([lowercase rangeOfString:[country objectAtIndex:i]].location != NSNotFound)
-                return [country objectAtIndex:0];
-        }
-    }
-
-    NSMutableSet *codes = [[NSMutableSet alloc] init];
-    for (NSArray *country in countries)
-        [codes addObject:[country objectAtIndex:0]];
-    for (NSString *token in [name componentsSeparatedByCharactersInSet:[[NSCharacterSet letterCharacterSet] invertedSet]])
-    {
-        if ([token isEqualToString:@"UK"])
-            return @"GB";
-        if ([codes containsObject:token])
-            return token;
-    }
-    return nil;
-}
-
 static UIImage *TGVLESSFlagImage(NSString *code)
 {
     if (code.length != 2)
@@ -169,7 +66,7 @@ static UIImage *TGVLESSFlagImage(NSString *code)
     id image = [cache objectForKey:key];
     if (image == nil)
     {
-        NSString *path = [[NSBundle mainBundle] pathForResource:key ofType:@"png" inDirectory:@"Flags"];
+        NSString *path = OGPlatformResourcePath(key, @"png", @"Flags");
         image = (path != nil ? [UIImage imageWithContentsOfFile:path] : nil) ?: [NSNull null];
         [cache setObject:image forKey:key];
     }
@@ -734,6 +631,88 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
 
 @end
 
+static NSString *TGVLESSServerTitle(NSString *line)
+{
+    VLESSConfig *config = [VLESSConfig configFromURI:line];
+    NSString *title = config.name.length != 0 ? VLESSTitleWithoutFlag(config.name, NULL) : nil;
+    return title.length != 0 ? title : (config.host.length != 0 ? config.host : line);
+}
+
+@interface TGVLESSRelaysController : TGCollectionMenuController
+{
+    NSString *_line;
+    NSArray *_items;
+    NSArray *_relays;
+}
+
+- (instancetype)initWithLine:(NSString *)line;
+
+@end
+
+@implementation TGVLESSRelaysController
+
+- (instancetype)initWithLine:(NSString *)line
+{
+    self = [super init];
+    if (self != nil)
+    {
+        _line = line;
+        [self setTitleText:TGLocalized(@"VLESS.Chain")];
+
+        NSString *current = [VLESSChain relayLineForLine:line];
+        TGCheckCollectionItem *noneItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"VLESS.ChainNone") action:@selector(relayPressed:)];
+        noneItem.deselectAutomatically = true;
+        noneItem.isChecked = current == nil;
+        NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:noneItem, nil];
+        NSMutableArray *relays = [[NSMutableArray alloc] init];
+        NSString *refusal = nil;
+        for (NSString *relay in [[VLESSSubscriptions shared] allLines])
+        {
+            NSString *reason = [VLESSChain reasonLine:line cannotUseRelay:relay];
+            if (reason != nil)
+            {
+                if (refusal == nil)
+                    refusal = reason;
+                continue;
+            }
+            TGCheckCollectionItem *item = [[TGCheckCollectionItem alloc] initWithTitle:TGVLESSServerTitle(relay) action:@selector(relayPressed:)];
+            item.deselectAutomatically = true;
+            item.isChecked = [relay isEqualToString:current];
+            [items addObject:item];
+            [relays addObject:relay];
+        }
+        _items = items;
+        _relays = relays;
+
+        NSString *info = TGLocalized(@"VLESS.ChainInfo");
+        if (relays.count == 0 && refusal != nil)
+            info = [[NSString alloc] initWithFormat:@"%@\n%@", info, refusal];
+        NSMutableArray *sectionItems = [[NSMutableArray alloc] initWithArray:items];
+        [sectionItems addObject:[[TGCommentCollectionItem alloc] initWithText:info]];
+        TGCollectionMenuSection *section = [[TGCollectionMenuSection alloc] initWithItems:sectionItems];
+        UIEdgeInsets insets = section.insets;
+        insets.top = 32.0f;
+        section.insets = insets;
+        [self.menuSections addSection:section];
+    }
+    return self;
+}
+
+- (void)relayPressed:(TGCheckCollectionItem *)item
+{
+    NSUInteger index = [_items indexOfObjectIdenticalTo:item];
+    if (index == NSNotFound)
+        return;
+    if (!item.isChecked)
+    {
+        [VLESSChain setRelayLine:index == 0 ? nil : [_relays objectAtIndex:index - 1] forLine:_line];
+        [[NSNotificationCenter defaultCenter] postNotificationName:VLESSSubscriptionsDidChangeNotification object:nil];
+    }
+    [self.navigationController popViewControllerAnimated:true];
+}
+
+@end
+
 @interface TGVLESSImportController : TGViewController <UITextViewDelegate>
 {
     UIView *_fieldView;
@@ -924,7 +903,9 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
 
 @interface TGVLESSServersController () <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 {
+    TGCheckCollectionItem *_publicItem;
     TGCheckCollectionItem *_automaticItem;
+    TGVariantCollectionItem *_chainItem;
     TGButtonCollectionItem *_addServersItem;
     TGButtonCollectionItem *_pasteItem;
     TGButtonCollectionItem *_scanItem;
@@ -952,6 +933,10 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
         if (modal)
             [self setLeftBarButtonItem:[[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Done") style:UIBarButtonItemStyleDone target:self action:@selector(donePressed)]];
 
+        _publicItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"VLESS.Public") action:@selector(publicPressed)];
+        _publicItem.deselectAutomatically = true;
+        _chainItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"VLESS.Chain") variant:@"" action:@selector(chainPressed)];
+        _chainItem.deselectAutomatically = true;
         _automaticItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramCore.VLESSAutomatic") action:@selector(automaticPressed)];
         _automaticItem.deselectAutomatically = true;
         _addServersItem = [[TGButtonCollectionItem alloc] initWithTitle:TGLocalized(@"VLESS.AddServers") action:@selector(addServersPressed)];
@@ -1080,9 +1065,11 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
 
 + (NSString *)selectedServerTitle
 {
+    if ([OGPublicServers enabled])
+        return TGLocalized(@"VLESS.PublicShort");
     NSString *line = [VLESSSubscriptions shared].selectedLine;
     VLESSConfig *config = line == nil ? nil : [VLESSConfig configFromURI:line];
-    return config.name.length != 0 ? TGVLESSTitleWithoutFlag(config.name, NULL) : TGLocalized(@"OnegramCore.VLESSAutomatic");
+    return config.name.length != 0 ? VLESSTitleWithoutFlag(config.name, NULL) : TGLocalized(@"OnegramCore.VLESSAutomatic");
 }
 
 + (NSString *)formattedBytes:(long long)bytes
@@ -1124,10 +1111,14 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
     VLESSSubscriptions *store = [VLESSSubscriptions shared];
     NSArray *manualLines = [store manualLines];
     NSArray *subscriptions = [store subscriptions];
-    NSString *selectedLine = store.selectedLine;
+    bool usesPublicServers = [OGPublicServers enabled];
+    NSString *selectedLine = usesPublicServers ? nil : store.selectedLine;
     NSMutableArray *serverItems = [[NSMutableArray alloc] init];
 
-    _automaticItem.isChecked = selectedLine == nil;
+    _publicItem.isChecked = usesPublicServers;
+    [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[_publicItem, [[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"VLESS.PublicInfo")]]]];
+
+    _automaticItem.isChecked = !usesPublicServers && selectedLine == nil;
     bool automaticAdded = false;
 
     if (manualLines.count != 0)
@@ -1197,6 +1188,13 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
             [serverItems addObject:item];
         }
         [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:items]];
+    }
+
+    if (selectedLine != nil)
+    {
+        NSString *relay = [VLESSChain relayLineForLine:selectedLine];
+        _chainItem.variant = relay == nil ? TGLocalized(@"VLESS.ChainOff") : TGVLESSServerTitle(relay);
+        [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[_chainItem, [[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"VLESS.ChainInfo")]]]];
     }
 
     NSMutableArray *addItems = [[NSMutableArray alloc] init];
@@ -1374,9 +1372,9 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
     item.line = line;
     item.testable = unsupportedReason == nil;
     NSString *countryCode = nil;
-    NSString *title = config.name.length != 0 ? TGVLESSTitleWithoutFlag(config.name, &countryCode) : nil;
+    NSString *title = config.name.length != 0 ? VLESSTitleWithoutFlag(config.name, &countryCode) : nil;
     item.title = title.length != 0 ? title : (config.host.length != 0 ? config.host : line);
-    item.flag = TGVLESSFlagImage(countryCode ?: (title.length != 0 ? TGVLESSCountryCodeForName(title) : nil));
+    item.flag = TGVLESSFlagImage(countryCode ?: (title.length != 0 ? VLESSCountryCodeForName(title) : nil));
     item.tags = [config tags];
     item.subtitle = unsupportedReason ?: item.tags;
     item.subtitleIsError = unsupportedReason != nil;
@@ -1432,11 +1430,35 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
     [[[UIAlertView alloc] initWithTitle:nil message:message delegate:nil cancelButtonTitle:TGLocalized(@"Common.OK") otherButtonTitles:nil] show];
 }
 
+- (void)publicPressed
+{
+    [OGPublicServers setEnabled:true];
+    [self updateItems];
+    [self enableVLESSIfNeeded];
+}
+
+- (void)enableVLESSIfNeeded
+{
+    if (!_enablesVLESSAfterAddingServers)
+        return;
+    _enablesVLESSAfterAddingServers = false;
+    [[TGTelegramNetworking instance] setOnegramCoreMode:OGOnegramCoreModeVLESS];
+}
+
+- (void)chainPressed
+{
+    NSString *line = [VLESSSubscriptions shared].selectedLine;
+    if (line != nil)
+        [self.navigationController pushViewController:[[TGVLESSRelaysController alloc] initWithLine:line] animated:true];
+}
+
 - (void)automaticPressed
 {
     NSString *error = nil;
     if (![[VLESSSubscriptions shared] selectLine:nil error:&error])
         [self showMessage:error];
+    else
+        [OGPublicServers setEnabled:false];
     [self updateItems];
 }
 
@@ -1458,6 +1480,8 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
     NSString *error = nil;
     if (![[VLESSSubscriptions shared] selectLine:line error:&error])
         [self showMessage:error];
+    else
+        [OGPublicServers setEnabled:false];
     [self updateItems];
 }
 
@@ -1551,12 +1575,12 @@ static bool TGVLESSImportText(NSString *text, bool subscription, NSString **noti
 
 - (void)importFinished
 {
+    bool hasServers = [[VLESSSubscriptions shared] allLines].count != 0;
+    if (hasServers)
+        [OGPublicServers setEnabled:false];
     [self updateItems];
-    if (_enablesVLESSAfterAddingServers && [[VLESSSubscriptions shared] allLines].count != 0)
-    {
-        _enablesVLESSAfterAddingServers = false;
-        [[TGTelegramNetworking instance] setOnegramCoreMode:OGOnegramCoreModeVLESS];
-    }
+    if (hasServers)
+        [self enableVLESSIfNeeded];
 }
 
 - (void)importPayload:(NSString *)payload

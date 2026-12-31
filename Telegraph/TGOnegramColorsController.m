@@ -15,6 +15,7 @@
 #import "TGPresentationPallete.h"
 #import "TGPresentationCustomColors.h"
 #import "TGOnegramColorPreview.h"
+#import "TGOnegramColorItems.h"
 #import "TGCollectionItemDescription.h"
 
 static const CGFloat TGOnegramColorRowHeight = 54.0f;
@@ -365,13 +366,6 @@ static NSUInteger TGOnegramColorPresetIndex(uint32_t color)
 
 @end
 
-@interface TGOnegramColorSwatchesItem : TGCollectionItem
-
-@property (nonatomic) uint32_t selectedColor;
-@property (nonatomic, copy) void (^colorSelected)(uint32_t color);
-
-@end
-
 @implementation TGOnegramColorSwatchesItem
 
 - (instancetype)init
@@ -537,16 +531,6 @@ static NSUInteger TGOnegramColorPresetIndex(uint32_t color)
     if (fabs(trackRect.size.width - _trackWidth) > 0.5f)
         [self updateTrack];
 }
-
-@end
-
-@interface TGOnegramColorSliderItem : TGCollectionItem
-
-@property (nonatomic) TGOnegramColorSliderKind kind;
-@property (nonatomic, strong) NSString *title;
-@property (nonatomic, copy) void (^valueChanged)(CGFloat value, bool finished);
-
-- (void)setHue:(CGFloat)hue saturation:(CGFloat)saturation brightness:(CGFloat)brightness;
 
 @end
 

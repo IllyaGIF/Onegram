@@ -8,9 +8,16 @@
 
 #import "TGMusicPlayerController.h"
 #import "TGMusicPlayer.h"
+#import "TGMusicPlayerItemSignals.h"
 #import "TGMusicPlayerPlaylist.h"
+#import "TGBrandedPlayerStyle.h"
+#import "TGBrandedPlayerStyleEditorView.h"
+#import "TGOnegramSettings.h"
+#import "TGPlayerStyleEditorPresenter.h"
+#import "TGPresentation.h"
 #import "TGTelegraph.h"
 
+#import "../OnegramMaterial/Public/OGMaterial.h"
 #import "../OnegramUI/Core/OGTheme.h"
 #import "../OnegramUI/Player/OGMusicPlayerScreenView.h"
 
@@ -18,6 +25,13 @@ static NSString *TGBrandedMusicPlayerDurationText(int32_t seconds)
 {
     seconds = MAX(0, seconds);
     return [[NSString alloc] initWithFormat:@"%d:%02d", seconds / 60, seconds % 60];
+}
+
+static CGFloat TGBrandedMusicPlayerControlsScale(NSInteger size)
+{
+    if (size == 0)
+        return 0.85f;
+    return size == 1 ? 1.0f : 1.12f;
 }
 
 static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
@@ -42,6 +56,11 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
     bool _reversedOrder;
     STimer *_progressTimer;
     bool _scrolledToCurrentItem;
+    TGBrandedPlayerStyle *_style;
+    TGPlayerStyleEditorPresenter *_editorPresenter;
+    SMetaDisposable *_coverDisposable;
+    id<NSObject, NSCopying> _coverKey;
+    bool _styleUpdateScheduled;
 }
 @end
 
@@ -54,6 +73,7 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
     {
         self.navigationBarShouldBeHidden = true;
         _actionsDisposable = [[SMetaDisposable alloc] init];
+        _coverDisposable = [[SMetaDisposable alloc] init];
     }
     return self;
 }
@@ -65,6 +85,7 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
     [_playlistDisposable dispose];
     [_queueDisposable dispose];
     [_actionsDisposable dispose];
+    [_coverDisposable dispose];
     [_progressTimer invalidate];
 }
 
@@ -95,6 +116,8 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
     _screenView.title = TGLocalized(@"MusicPlayer.WindowTitle");
     _screenView.backTitle = TGLocalized(@"Common.Back");
     [self.view addSubview:_screenView];
+    [self applyStyle];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(settingsChanged:) name:TGOnegramSettingsDidChangeNotification object:nil];
 
     _bitrateView = [[OGMediaBitrateIndicatorView alloc] init];
     _bitrateView.font = [UIFont boldSystemFontOfSize:OGInterfaceFontSize(12.0f)];
@@ -203,6 +226,117 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
         [self controllerInsetUpdated:UIEdgeInsetsZero];
 }
 
+- (void)settingsChanged:(NSNotification *)notification
+{
+    if (_styleUpdateScheduled || ![TGBrandedPlayerStyle affectedByNotification:notification])
+        return;
+    _styleUpdateScheduled = true;
+    __weak TGBrandedMusicPlayerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        [weakSelf applyStyle];
+    });
+}
+
+- (void)applyStyle
+{
+    _styleUpdateScheduled = false;
+    _style = [TGBrandedPlayerStyle currentStyle];
+
+    OGMusicPlayerScreenStyle *screenStyle = [[OGMusicPlayerScreenStyle alloc] init];
+    screenStyle.displayColor = _style.display;
+    screenStyle.coverInDisplay = _style.displayCover;
+    screenStyle.coverInCenter = _style.center == TGBrandedPlayerCenterCover;
+    screenStyle.titleLeading = _style.titleAlign != 0;
+    screenStyle.knobHidden = !_style.knob;
+    screenStyle.modesHidden = !_style.showModes;
+    screenStyle.volumeHidden = !_style.showVolume;
+    screenStyle.rowIconHidden = !_style.showRowIcon;
+    screenStyle.rowDurationHidden = !_style.showRowDuration;
+    screenStyle.controlsScale = TGBrandedMusicPlayerControlsScale(_style.controlsSize);
+    _screenView.style = screenStyle;
+    [self updateCover];
+    [self updateProgress];
+}
+
+- (void)updateCover
+{
+    bool coverShown = _style.displayCover || _style.center == TGBrandedPlayerCenterCover;
+    TGMusicPlayerItem *item = coverShown ? _status.item : nil;
+    if (TGObjectCompare(item.key, _coverKey))
+        return;
+    _coverKey = item.key;
+    if (item == nil)
+    {
+        [_coverDisposable setDisposable:nil];
+        _screenView.coverImage = nil;
+        return;
+    }
+    __weak TGBrandedMusicPlayerController *weakSelf = self;
+    SSignal *artwork = [[TGMusicPlayerItemSignals albumArtForItem:item thumbnail:false] catch:^SSignal *(__unused id error)
+    {
+        return [SSignal single:TGImageNamed(@"MusicPlayerAlbumArtPlaceholder")];
+    }];
+    [_coverDisposable setDisposable:[[artwork deliverOn:[SQueue mainQueue]] startWithNext:^(UIImage *image)
+    {
+        __strong TGBrandedMusicPlayerController *strongSelf = weakSelf;
+        if (strongSelf != nil && [image isKindOfClass:[UIImage class]])
+            strongSelf->_screenView.coverImage = image;
+    }]];
+}
+
+- (UIEdgeInsets)editorSafeAreaInset
+{
+    UIEdgeInsets safeAreaInset = self.controllerSafeAreaInset;
+    return UIEdgeInsetsMake(self.controllerInset.top, safeAreaInset.left, safeAreaInset.bottom, safeAreaInset.right);
+}
+
+- (void)presentStyleEditor
+{
+    if (_editorPresenter != nil || !self.isViewLoaded)
+        return;
+    TGBrandedPlayerStyleEditorView *editorView = [[TGBrandedPlayerStyleEditorView alloc] initWithPresentation:[TGPresentation current]];
+    UIViewAutoresizing autoresizingMask = _screenView.autoresizingMask;
+    _screenView.autoresizingMask = UIViewAutoresizingNone;
+    _editorPresenter = [[TGPlayerStyleEditorPresenter alloc] initWithContainerView:self.view previewView:_screenView overlayView:nil editorView:editorView];
+    _editorPresenter.safeAreaInset = [self editorSafeAreaInset];
+    [_editorPresenter setBackdropColor:editorView.palette[OGMaterialPaletteSurfaceLow] borderColor:editorView.palette[OGMaterialPaletteOutlineVariant]];
+    __weak TGBrandedMusicPlayerController *weakSelf = self;
+    _editorPresenter.elementAtPoint = ^NSString *(CGPoint point)
+    {
+        __strong TGBrandedMusicPlayerController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return nil;
+        switch ([strongSelf->_screenView elementAtPoint:point])
+        {
+            case OGMusicPlayerScreenElementDisplay:
+                return TGBrandedPlayerElementDisplay;
+            case OGMusicPlayerScreenElementCenter:
+                return TGBrandedPlayerElementCenter;
+            case OGMusicPlayerScreenElementControls:
+                return TGBrandedPlayerElementControls;
+            case OGMusicPlayerScreenElementNone:
+                return nil;
+        }
+        return nil;
+    };
+    _editorPresenter.didDismiss = ^
+    {
+        __strong TGBrandedMusicPlayerController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_editorPresenter = nil;
+        strongSelf->_screenView.autoresizingMask = autoresizingMask;
+    };
+    [_editorPresenter present];
+}
+
+- (void)layoutControllerForSize:(CGSize)size duration:(NSTimeInterval)duration
+{
+    [super layoutControllerForSize:size duration:duration];
+    [_editorPresenter layout];
+}
+
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
@@ -220,6 +354,7 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
 {
     [super controllerInsetUpdated:previousInset];
     _screenView.contentInsets = UIEdgeInsetsMake(self.controllerInset.top, 0.0f, self.controllerSafeAreaInset.bottom, 0.0f);
+    _editorPresenter.safeAreaInset = [self editorSafeAreaInset];
 }
 
 - (void)dismissWindow
@@ -261,6 +396,11 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
         return;
     }
 
+    bool downloaded = status.downloadedStatus.downloaded && !previousStatus.downloadedStatus.downloaded;
+    if (downloaded)
+        _coverKey = nil;
+    [self updateCover];
+
     if (![status.item.key isEqual:previousStatus.item.key])
     {
         [self updateDownload];
@@ -299,6 +439,7 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
             _screenView.repeat = OGMusicPlayerScreenRepeatAll;
             break;
         case TGMusicPlayerRepeatTypeOne:
+        case TGMusicPlayerRepeatTypeOnce:
             _screenView.repeat = OGMusicPlayerScreenRepeatOne;
             break;
     }
@@ -361,7 +502,23 @@ static NSString *TGBrandedMusicPlayerItemTitle(TGMusicPlayerItem *item)
 
     bool playable = status.downloadedStatus.playable;
     [_screenView setProgress:playable ? offset : status.downloadedStatus.progress knobVisible:playable];
-    _screenView.trackSubtitle = [[NSString alloc] initWithFormat:TGLocalized(@"MusicPlayer.ElapsedTime"), TGBrandedMusicPlayerDurationText((int32_t)(offset * status.duration))];
+    _screenView.trackSubtitle = [self timeTextForOffset:offset];
+}
+
+- (NSString *)timeTextForOffset:(CGFloat)offset
+{
+    int32_t duration = (int32_t)_status.duration;
+    int32_t elapsed = (int32_t)(offset * _status.duration);
+    switch (_style.time)
+    {
+        case TGBrandedPlayerTimeRemaining:
+            return [[NSString alloc] initWithFormat:TGLocalized(@"OnegramPlayerStyle.RemainingTimeFormat"), TGBrandedMusicPlayerDurationText(duration - elapsed)];
+        case TGBrandedPlayerTimeBoth:
+            return [[NSString alloc] initWithFormat:@"%@ / %@", TGBrandedMusicPlayerDurationText(elapsed), TGBrandedMusicPlayerDurationText(duration)];
+        case TGBrandedPlayerTimeElapsed:
+            break;
+    }
+    return [[NSString alloc] initWithFormat:TGLocalized(@"MusicPlayer.ElapsedTime"), TGBrandedMusicPlayerDurationText(elapsed)];
 }
 
 - (void)updateProgressTimer

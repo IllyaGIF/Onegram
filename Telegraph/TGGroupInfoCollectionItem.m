@@ -51,6 +51,11 @@
     return ![self usesModernLayout];
 }
 
+- (bool)spansContainerWidth
+{
+    return [self usesModernLayout];
+}
+
 - (bool)usesModernLayout
 {
     return !_editing && TGOnegramModernInterfaceEnabled();

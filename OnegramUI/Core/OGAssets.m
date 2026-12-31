@@ -1,6 +1,7 @@
 #import "OGAssets.h"
 #import "../../OnegramPlatform/OGPlatformGraphics.h"
 #import "../../OnegramPlatform/OGMemoryCache.h"
+#import "../../OnegramPlatform/OGResourcePack.h"
 
 static NSInteger OGAssetsPreferredScale(void)
 {
@@ -68,7 +69,7 @@ static NSInteger OGAssetsPreferredScale(void)
         for (NSInteger candidateScale = preferredScale; candidateScale >= 1; candidateScale--)
         {
             NSString *resourceName = candidateScale == 1 ? baseName : [baseName stringByAppendingFormat:@"@%dx", (int)candidateScale];
-            NSString *path = [[NSBundle mainBundle] pathForResource:resourceName ofType:candidateExtension inDirectory:directory];
+            NSString *path = OGPlatformResourcePath(resourceName, candidateExtension, directory);
             if ([path length] != 0)
             {
                 if (scale != NULL)

@@ -4,13 +4,22 @@
 #import "TGInterfaceManager.h"
 #import "TGModernConversationController.h"
 #import "TGHashtagSearchController.h"
+#import "TGPostSearchController.h"
 
 #import "TGPresentation.h"
+
+typedef NS_ENUM(NSInteger, TGHashtagOverviewSegment)
+{
+    TGHashtagOverviewSegmentCurrentChat = 0,
+    TGHashtagOverviewSegmentAllChats = 1,
+    TGHashtagOverviewSegmentPublicPosts = 2
+};
 
 @interface TGHashtagOverviewController () <UINavigationControllerDelegate>
 {
     TGModernConversationController *_conversationController;
     TGHashtagSearchController *_searchController;
+    TGPostSearchController *_postSearchController;
         
     UIView *_navbarExtensionClipView;
     UIView *_navbarExtensionView;
@@ -19,6 +28,8 @@
     UILabel *_titleLabel;
     
     NSArray *_chatControllers;
+    NSArray *_postControllers;
+    NSInteger _displayedSegment;
 }
 @end
 
@@ -69,9 +80,15 @@
         }
     };
     
+    _postSearchController = [[TGPostSearchController alloc] initWithHashtag:query];
+    _postSearchController.presentation = _conversationController.presentation;
+    
     _chatControllers = nil;
+    _postControllers = nil;
+    _displayedSegment = TGHashtagOverviewSegmentCurrentChat;
     
     _segmentedControl.selectedSegmentIndex = 0;
+    [_segmentedControl setTitle:TGLocalized(@"HashtagSearch.PublicPosts") forSegmentAtIndex:TGHashtagOverviewSegmentPublicPosts];
     
     [self updateNavigationItem];
     [self updateSegmentItems];
@@ -126,6 +143,7 @@
 {
     _conversationController.presentation = presentation;
     _searchController.presentation = presentation;
+    _postSearchController.presentation = presentation;
     
     [self setNavigationBarExtensionPresentation:presentation];
 }
@@ -213,7 +231,7 @@
     [_navbarExtensionClipView addSubview:_titleLabel];
     
     NSString *title = [_conversationController.companion title] ?: @"";
-    NSArray *items = @[title, TGLocalized(@"HashtagSearch.AllChats")];
+    NSArray *items = @[title, TGLocalized(@"HashtagSearch.AllChats"), TGLocalized(@"HashtagSearch.PublicPosts")];
     _segmentedControl = [[UISegmentedControl alloc] initWithItems:items];
     
     _segmentedControl.frame = CGRectMake(12.0f, 0.0f, _navbarExtensionView.frame.size.width - 24.0f, 29.0f);
@@ -239,11 +257,22 @@
 
 - (void)segmentedControlChanged
 {
-    NSArray *chatControllers = _chatControllers ?: @[_searchController];
-    if (_segmentedControl.selectedSegmentIndex == 0)
-        _chatControllers = self.viewControllers;
+    NSInteger selectedSegment = _segmentedControl.selectedSegmentIndex;
+    if (selectedSegment == _displayedSegment)
+        return;
     
-    [self setViewControllers:_segmentedControl.selectedSegmentIndex == 0 ? @[ _conversationController ] : chatControllers];
+    if (_displayedSegment == TGHashtagOverviewSegmentAllChats)
+        _chatControllers = self.viewControllers;
+    else if (_displayedSegment == TGHashtagOverviewSegmentPublicPosts)
+        _postControllers = self.viewControllers;
+    _displayedSegment = selectedSegment;
+    
+    NSArray *controllers = @[_conversationController];
+    if (selectedSegment == TGHashtagOverviewSegmentAllChats)
+        controllers = _chatControllers ?: @[_searchController];
+    else if (selectedSegment == TGHashtagOverviewSegmentPublicPosts)
+        controllers = _postControllers ?: @[_postSearchController];
+    [self setViewControllers:controllers];
     [self updateNavigationItem];
 }
 
@@ -280,7 +309,7 @@
 - (void)updateNavigationBarExtension
 {
     TGNavigationBar *navigationBar = (TGNavigationBar *)self.navigationBar;
-    if ((_segmentedControl.selectedSegmentIndex == 0 && self.viewControllers.count > 1) || (_segmentedControl.selectedSegmentIndex == 1 && self.viewControllers.count > 2))
+    if ((_segmentedControl.selectedSegmentIndex == 0 && self.viewControllers.count > 1) || (_segmentedControl.selectedSegmentIndex > 0 && self.viewControllers.count > 2))
     {
         navigationBar.additionalView = nil;
         [UIView animateWithDuration:0.3 delay:0.0 options:7 << 16 animations:^{
@@ -324,7 +353,7 @@
     [super pushViewController:viewController animated:animated];
     [self updateNavigationItem];
     
-    if (_segmentedControl.selectedSegmentIndex == 1 && [viewController isKindOfClass:[TGModernConversationController class]])
+    if (_segmentedControl.selectedSegmentIndex > 0 && [viewController isKindOfClass:[TGModernConversationController class]])
     {
         [self updateSegmentItems];
     }
@@ -334,7 +363,7 @@
 {
     UIViewController *result = [super popViewControllerAnimated:animated];
     
-    if (_segmentedControl.selectedSegmentIndex == 1)
+    if (_segmentedControl.selectedSegmentIndex > 0)
         [self updateSegmentItems];
     
     [self updateNavigationBarExtension];
@@ -345,12 +374,15 @@
 - (void)updateSegmentItems
 {
     NSString *leftTitle = [_conversationController.companion title];
-    NSString *rightTitle = self.viewControllers.count == 2 ? [((TGModernConversationController *)self.topViewController).companion title] : TGLocalized(@"HashtagSearch.AllChats");
+    NSString *openedTitle = self.viewControllers.count == 2 && [self.topViewController isKindOfClass:[TGModernConversationController class]] ? [((TGModernConversationController *)self.topViewController).companion title] : nil;
+    bool changesPostsTitle = _displayedSegment == TGHashtagOverviewSegmentPublicPosts;
+    NSString *title = openedTitle ?: TGLocalized(changesPostsTitle ? @"HashtagSearch.PublicPosts" : @"HashtagSearch.AllChats");
+    NSInteger titleSegment = changesPostsTitle ? TGHashtagOverviewSegmentPublicPosts : TGHashtagOverviewSegmentAllChats;
     
     dispatch_async(dispatch_get_main_queue(), ^
     {
         [_segmentedControl setTitle:leftTitle forSegmentAtIndex:0];
-        [_segmentedControl setTitle:rightTitle forSegmentAtIndex:1];
+        [_segmentedControl setTitle:title forSegmentAtIndex:titleSegment];
     });
 }
 

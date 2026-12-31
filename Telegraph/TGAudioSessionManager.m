@@ -94,10 +94,14 @@ static void TGLegacyAudioSessionRouteListener(void *clientData, AudioSessionProp
     NSMutableArray *_currentInterruptedArray;
     
     bool _isInterrupting;
+    TGAudioSessionInterruptionToken *_mixedRecordingToken;
+    int32_t _mixedRecordingClientId;
     NSUInteger _notificationSoundSuppressionCount;
 }
 
 - (OSStatus)initializeLegacyAudioSession;
+- (void)deactivateSession;
+- (void)endMixedRecordingForClientId:(int32_t)clientId;
 
 @end
 
@@ -255,12 +259,18 @@ static void TGLegacyAudioSessionRouteListener(void *clientData, AudioSessionProp
                 
                 int32_t clientId = _clientId++;
                 
-                if (!_currentActive || _currentType != type)
+                if (_mixedRecordingToken != nil && type == TGAudioSessionTypePlayMusic)
+                {
+                    _currentActive = true;
+                    _currentType = type;
+                }
+                else if (!_currentActive || _currentType != type)
                 {
                     _currentActive = true;
                     _currentType = type;
                     
-                    interruptedToInvoke = [[NSArray alloc] initWithArray:_currentInterruptedArray];
+                    interruptedToInvoke = _mixedRecordingToken == nil ? [[NSArray alloc] initWithArray:_currentInterruptedArray] : [_currentInterruptedArray arrayByAddingObject:_mixedRecordingToken];
+                    _mixedRecordingToken = nil;
                     [_currentInterruptedArray removeAllObjects];
                     [_currentClientIds removeAllObjects];
                     
@@ -397,6 +407,180 @@ static void TGLegacyAudioSessionRouteListener(void *clientData, AudioSessionProp
     return result;
 }
 
+- (id<SDisposable>)requestRecordingSessionMixedWithMusic:(TGAudioSessionType)type interrupted:(void (^)())interrupted
+{
+    NSMutableArray *interruptedToInvoke = [[NSMutableArray alloc] init];
+    id<SDisposable> result = nil;
+    TGAudioSessionInterruptionToken *interruptionToken = [[TGAudioSessionInterruptionToken alloc] initWithBlock:interrupted];
+    
+    pthread_mutex_lock(&_mutex);
+    if (_currentType != TGAudioSessionTypeCall)
+    {
+        if (_isInterrupting)
+            [interruptedToInvoke addObject:interruptionToken];
+        else
+        {
+            if (_mixedRecordingToken != nil)
+                [interruptedToInvoke addObject:_mixedRecordingToken];
+            if (_currentActive && _currentType != TGAudioSessionTypePlayMusic)
+            {
+                [interruptedToInvoke addObjectsFromArray:_currentInterruptedArray];
+                [_currentInterruptedArray removeAllObjects];
+                [_currentClientIds removeAllObjects];
+                _currentActive = false;
+                _currentType = TGAudioSessionTypePlayMusic;
+            }
+            
+            int32_t clientId = _clientId++;
+            _mixedRecordingToken = interruptionToken;
+            _mixedRecordingClientId = clientId;
+            [self applyMixedRecordingCategoryWithSpeaker:type == TGAudioSessionTypePlayAndRecord];
+            
+            TGAudioSessionManager *manager = self;
+            result = [[SBlockDisposable alloc] initWithBlock:^
+            {
+                [interruptionToken invalidate];
+                [manager endMixedRecordingForClientId:clientId];
+            }];
+        }
+    }
+    pthread_mutex_unlock(&_mutex);
+    
+    for (TGAudioSessionInterruptionToken *token in interruptedToInvoke)
+    {
+        [token invoke];
+        [token invalidate];
+    }
+    
+    return result;
+}
+
+- (void)applyMixedRecordingCategoryWithSpeaker:(bool)speaker
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
+    if (iosMajorVersion() >= 6)
+    {
+        NSUInteger options = AVAudioSessionCategoryOptionAllowBluetooth | AVAudioSessionCategoryOptionMixWithOthers;
+        if (speaker)
+            options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        NSError *error = nil;
+        [session overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:NULL];
+        [session setCategory:AVAudioSessionCategoryPlayAndRecord withOptions:options error:&error];
+        if (error != nil)
+            TGLog(@"(TGAudioSessionManager setting mixed category error %@)", error);
+        
+        [session setMode:AVAudioSessionModeDefault error:NULL];
+        error = nil;
+        [session setActive:true error:&error];
+        if (error != nil)
+            TGLog(@"(TGAudioSessionManager setting active error %@)", error);
+        return;
+    }
+#endif
+    [self initializeLegacyAudioSession];
+    UInt32 category = kAudioSessionCategory_PlayAndRecord;
+    OSStatus status = AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(category), &category);
+    if (status != noErr)
+        TGLog(@"(TGAudioSessionManager legacy mixed category error %d)", (int)status);
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+    TGLegacyAudioSessionSetMode(TGAudioSessionTypePlayAndRecord);
+#endif
+    UInt32 enabled = 1;
+    AudioSessionSetProperty(kAudioSessionProperty_OverrideCategoryMixWithOthers, sizeof(enabled), &enabled);
+    if (speaker)
+        AudioSessionSetProperty(kAudioSessionProperty_OverrideCategoryDefaultToSpeaker, sizeof(enabled), &enabled);
+    status = AudioSessionSetActive(true);
+    if (status != noErr)
+        TGLog(@"(TGAudioSessionManager legacy active error %d)", (int)status);
+}
+
+- (void)restoreMusicCategory
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
+    if (iosMajorVersion() >= 6)
+    {
+        NSError *error = nil;
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        [session setCategory:AVAudioSessionCategoryPlayback withOptions:0 error:&error];
+        if (error != nil)
+            TGLog(@"(TGAudioSessionManager restoring category error %@)", error);
+        [session setActive:true error:NULL];
+        return;
+    }
+#endif
+    UInt32 disabled = 0;
+    AudioSessionSetProperty(kAudioSessionProperty_OverrideCategoryMixWithOthers, sizeof(disabled), &disabled);
+    UInt32 category = kAudioSessionCategory_MediaPlayback;
+    OSStatus status = AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(category), &category);
+    if (status != noErr)
+        TGLog(@"(TGAudioSessionManager legacy restoring category error %d)", (int)status);
+    AudioSessionSetActive(true);
+}
+
+- (void)endMixedRecordingForClientId:(int32_t)clientId
+{
+    pthread_mutex_lock(&_mutex);
+    if (_mixedRecordingToken != nil && _mixedRecordingClientId == clientId)
+    {
+        _mixedRecordingToken = nil;
+        if (_currentActive)
+            [self restoreMusicCategory];
+        else
+            [self deactivateSession];
+    }
+    pthread_mutex_unlock(&_mutex);
+}
+
+- (void)deactivateSession
+{
+    TGAudioSessionType previousType = _currentType;
+    _currentActive = false;
+    _currentType = TGAudioSessionTypePlayMusic;
+    
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
+    if (iosMajorVersion() >= 6)
+    {
+        NSError *error = nil;
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        [session overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:&error];
+        if (error != nil)
+            TGLog(@"(TGAudioSessionManager override port error %@)", error);
+
+        error = nil;
+        [session setCategory:[self nativeCategoryForType:_currentType] error:&error];
+        if (error != nil)
+            TGLog(@"(TGAudioSessionManager setting category error %@)", error);
+
+        error = nil;
+        [session setMode:AVAudioSessionModeDefault error:&error];
+        if (error != nil)
+            TGLog(@"(TGAudioSessionManager setting mode error %@)", error);
+
+        error = nil;
+        [session setActive:false withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&error];
+        if (error != nil && !([error.domain isEqualToString:@"NSOSStatusErrorDomain"] && error.code == (NSInteger)0x21616374))
+            TGLog(@"(TGAudioSessionManager setting inactive error %@)", error);
+    }
+    else
+#endif
+    {
+        if (previousType == TGAudioSessionTypePlayAndRecord || previousType == TGAudioSessionTypePlayAndRecordHeadphones || previousType == TGAudioSessionTypeCall)
+        {
+            UInt32 route = kAudioSessionOverrideAudioRoute_None;
+            AudioSessionSetProperty(kAudioSessionProperty_OverrideAudioRoute, sizeof(route), &route);
+        }
+        UInt32 category = kAudioSessionCategory_MediaPlayback;
+        AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(category), &category);
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+        TGLegacyAudioSessionSetMode(TGAudioSessionTypePlayMusic);
+#endif
+        OSStatus status = AudioSessionSetActive(false);
+        if (status != noErr)
+            TGLog(@"(TGAudioSessionManager legacy inactive error %d)", (int)status);
+    }
+}
+
 - (void)cancelCurrentSession
 {
     [self cancelCurrentSession:false];
@@ -427,7 +611,11 @@ static void TGLegacyAudioSessionRouteListener(void *clientData, AudioSessionProp
     pthread_mutex_lock(&_mutex);
     {
         _isInterrupting = true;
-        interruptedToInvoke = [[NSArray alloc] initWithArray:_currentInterruptedArray];
+        NSMutableArray *tokens = [[NSMutableArray alloc] initWithArray:_currentInterruptedArray];
+        if (_mixedRecordingToken != nil)
+            [tokens addObject:_mixedRecordingToken];
+        _mixedRecordingToken = nil;
+        interruptedToInvoke = tokens;
     }
     pthread_mutex_unlock(&_mutex);
     
@@ -444,52 +632,7 @@ static void TGLegacyAudioSessionRouteListener(void *clientData, AudioSessionProp
         [_currentClientIds removeAllObjects];
         [_currentInterruptedArray removeAllObjects];
         
-        TGAudioSessionType previousType = _currentType;
-        _currentActive = false;
-        _currentType = TGAudioSessionTypePlayMusic;
-        
-        
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
-        if (iosMajorVersion() >= 6)
-        {
-            NSError *error = nil;
-            AVAudioSession *session = [AVAudioSession sharedInstance];
-            [session overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:&error];
-            if (error != nil)
-                TGLog(@"(TGAudioSessionManager override port error %@)", error);
-
-            error = nil;
-            [session setCategory:[self nativeCategoryForType:_currentType] error:&error];
-            if (error != nil)
-                TGLog(@"(TGAudioSessionManager setting category error %@)", error);
-
-            error = nil;
-            [session setMode:AVAudioSessionModeDefault error:&error];
-            if (error != nil)
-                TGLog(@"(TGAudioSessionManager setting mode error %@)", error);
-
-            error = nil;
-            [session setActive:false withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&error];
-            if (error != nil && !([error.domain isEqualToString:@"NSOSStatusErrorDomain"] && error.code == (NSInteger)0x21616374))
-                TGLog(@"(TGAudioSessionManager setting inactive error %@)", error);
-        }
-        else
-#endif
-        {
-            if (previousType == TGAudioSessionTypePlayAndRecord || previousType == TGAudioSessionTypePlayAndRecordHeadphones || previousType == TGAudioSessionTypeCall)
-            {
-                UInt32 route = kAudioSessionOverrideAudioRoute_None;
-                AudioSessionSetProperty(kAudioSessionProperty_OverrideAudioRoute, sizeof(route), &route);
-            }
-            UInt32 category = kAudioSessionCategory_MediaPlayback;
-            AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(category), &category);
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
-            TGLegacyAudioSessionSetMode(TGAudioSessionTypePlayMusic);
-#endif
-            OSStatus status = AudioSessionSetActive(false);
-            if (status != noErr)
-                TGLog(@"(TGAudioSessionManager legacy inactive error %d)", (int)status);
-        }
+        [self deactivateSession];
     }
     pthread_mutex_unlock(&_mutex);
 }
@@ -511,52 +654,10 @@ static void TGLegacyAudioSessionRouteListener(void *clientData, AudioSessionProp
         
         if (_currentActive && _currentClientIds.count == 0)
         {
-            TGAudioSessionType previousType = _currentType;
-            _currentActive = false;
-            _currentType = TGAudioSessionTypePlayMusic;
-            
-            
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
-            if (iosMajorVersion() >= 6)
-            {
-                NSError *error = nil;
-                AVAudioSession *session = [AVAudioSession sharedInstance];
-                [session overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:&error];
-                if (error != nil)
-                    TGLog(@"(TGAudioSessionManager override port error %@)", error);
-
-                error = nil;
-                [session setCategory:[self nativeCategoryForType:_currentType] error:&error];
-                if (error != nil)
-                    TGLog(@"(TGAudioSessionManager setting category error %@)", error);
-
-                error = nil;
-                [session setMode:AVAudioSessionModeDefault error:&error];
-                if (error != nil)
-                    TGLog(@"(TGAudioSessionManager setting mode error %@)", error);
-
-                error = nil;
-                [session setActive:false withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&error];
-                if (error != nil && !([error.domain isEqualToString:@"NSOSStatusErrorDomain"] && error.code == (NSInteger)0x21616374))
-                TGLog(@"(TGAudioSessionManager setting inactive error %@)", error);
-            }
+            if (_mixedRecordingToken != nil)
+                _currentActive = false;
             else
-#endif
-            {
-                if (previousType == TGAudioSessionTypePlayAndRecord || previousType == TGAudioSessionTypePlayAndRecordHeadphones || previousType == TGAudioSessionTypeCall)
-                {
-                    UInt32 route = kAudioSessionOverrideAudioRoute_None;
-                    AudioSessionSetProperty(kAudioSessionProperty_OverrideAudioRoute, sizeof(route), &route);
-                }
-                UInt32 category = kAudioSessionCategory_MediaPlayback;
-                AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(category), &category);
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
-                TGLegacyAudioSessionSetMode(TGAudioSessionTypePlayMusic);
-#endif
-                OSStatus status = AudioSessionSetActive(false);
-                if (status != noErr)
-                    TGLog(@"(TGAudioSessionManager legacy inactive error %d)", (int)status);
-            }
+                [self deactivateSession];
         }
     }
     pthread_mutex_unlock(&_mutex);

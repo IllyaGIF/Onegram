@@ -240,14 +240,20 @@ static NSData *OGLogCatalogReadTail(NSString *path, NSUInteger maximumLength, bo
 
 + (NSArray *)installedApplicationDocumentsPaths
 {
-    NSFileManager *fileManager = [NSFileManager defaultManager];
-    NSString *bundleIdentifier = @OGHelperApplicationBundleIdentifier;
     NSMutableArray *paths = [[NSMutableArray alloc] init];
     BOOL isDirectory = false;
 
     NSString *systemDocuments = [self systemApplicationDocumentsPath];
-    if ([fileManager fileExistsAtPath:systemDocuments isDirectory:&isDirectory] && isDirectory)
+    if ([[NSFileManager defaultManager] fileExistsAtPath:systemDocuments isDirectory:&isDirectory] && isDirectory)
         [paths addObject:systemDocuments];
+    [paths addObjectsFromArray:[self containerDocumentsPathsForBundleIdentifier:@OGHelperApplicationBundleIdentifier]];
+    return paths;
+}
+
++ (NSArray *)containerDocumentsPathsForBundleIdentifier:(NSString *)bundleIdentifier
+{
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSMutableArray *paths = [[NSMutableArray alloc] init];
 
     NSString *containers = @"/var/mobile/Containers/Data/Application";
     for (NSString *entry in [fileManager contentsOfDirectoryAtPath:containers error:NULL])

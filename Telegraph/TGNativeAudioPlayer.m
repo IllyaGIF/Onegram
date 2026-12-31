@@ -734,7 +734,8 @@ static void OGCompatApplyLegacyRate(AVAudioPlayer *player, CGFloat rate)
     {
         _rate = rate;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
-        if (_streamURL == nil || (_streamPlaying && !_pendingStart))
+        bool playing = _streamURL != nil ? _streamPlaying && !_pendingStart : _player.rate > FLT_EPSILON;
+        if (playing)
             [_player setRate:(float)rate];
 #else
         OGCompatApplyLegacyRate(_player, rate);

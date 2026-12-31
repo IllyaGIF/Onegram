@@ -10,6 +10,7 @@
 #import "TGWebAppController.h"
 #import "TGHashtagOverviewController.h"
 #import "TGRootController.h"
+#import "TGCrashReportCenter.h"
 #import "TGPluginHost.h"
 #import "TGOnegramBrowser.h"
 #import <dlfcn.h>
@@ -169,14 +170,6 @@ static void TGApplicationRecordInput(double arrival, double offset, double handl
     statistics->hasMinimumOffset = true;
     statistics->minimumOffset = minimumOffset;
 }
-
-#if __IPHONE_OS_VERSION_MAX_ALLOWED < 70000
-@implementation UIPercentDrivenInteractiveTransition
-- (void)updateInteractiveTransition:(CGFloat)percentComplete {}
-- (void)cancelInteractiveTransition {}
-- (void)finishInteractiveTransition {}
-@end
-#endif
 
 void TGAssert(bool value)
 {
@@ -483,6 +476,8 @@ NSURL *TGYouTubeApplicationURL(NSString *videoId)
         if (touch != nil)
             touchTracker(touch);
     }
+    if (event.type == UIEventTypeTouches)
+        [TGCrashReportCenter recordTouchesInEvent:event];
     if (!OGDiagnosticsEnabled() || event.type != UIEventTypeTouches)
     {
         [super sendEvent:event];
@@ -502,6 +497,13 @@ NSURL *TGYouTubeApplicationURL(NSString *videoId)
     }
     [super sendEvent:event];
     TGApplicationRecordInput(arrival, offset, CACurrentMediaTime() - arrival, moved && !transition);
+}
+
+- (BOOL)sendAction:(SEL)action to:(id)target from:(id)sender forEvent:(UIEvent *)event
+{
+    if (event != nil)
+        [TGCrashReportCenter recordAction:action target:target sender:sender];
+    return [super sendAction:action to:target from:sender forEvent:event];
 }
 
 - (NSMutableDictionary *)gameShareDict {
@@ -584,11 +586,22 @@ static NSSet *TGApplicationReservedLinkKinds(void)
     return internalURL;
 }
 
+- (NSString *)settingsURLForTelegramLink:(NSURL *)url components:(NSArray *)components
+{
+    NSString *kind = [components[0] lowercaseString];
+    if (components.count != 1 || (![kind isEqualToString:@"onegramsettings"] && ![kind isEqualToString:@"exterasettings"]))
+        return nil;
+    return url.query.length == 0 ? @"tg://settings/onegram" : [@"tg://settings/onegram?" stringByAppendingString:url.query];
+}
+
 - (NSString *)internalURLForTelegramLink:(NSURL *)url
 {
     NSArray *components = [self telegramLinkPathComponentsFromURL:url];
     if (components.count == 0)
         return nil;
+    NSString *settingsURL = [self settingsURLForTelegramLink:url components:components];
+    if (settingsURL != nil)
+        return settingsURL;
     NSString *miniAppURL = [self miniAppURLForTelegramLink:url components:components];
     if (miniAppURL != nil)
         return miniAppURL;

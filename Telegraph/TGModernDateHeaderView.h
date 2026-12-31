@@ -12,6 +12,8 @@
 
 @interface TGModernDateHeaderView : UIView <TGModernView>
 
+@property (nonatomic, copy) void (^pressed)(int date);
+
 - (instancetype)initWithFrame:(CGRect)frame presentation:(TGPresentation *)presentation;
 - (void)setPresentation:(TGPresentation *)presentation;
 

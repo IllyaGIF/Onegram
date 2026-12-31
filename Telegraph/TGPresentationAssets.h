@@ -71,6 +71,8 @@
 + (UIImage *)chatPlaceholderEncryptedIcon;
 
 + (UIImage *)chatBubbleImage:(UIColor *)color borderColor:(UIColor *)borderColor outgoing:(bool)outgoing hasTail:(bool)hasTail radius:(NSInteger)radius;
++ (UIImage *)cardImageWithColor:(UIColor *)color pageColor:(UIColor *)pageColor sideInset:(CGFloat)sideInset gap:(CGFloat)gap topRadius:(CGFloat)topRadius bottomRadius:(CGFloat)bottomRadius;
++ (UIImage *)materialBubbleImageWithColor:(UIColor *)color outgoing:(bool)outgoing mergedTop:(bool)mergedTop radius:(CGFloat)radius;
 + (UIImage *)chatBubbleImage:(UIColor *)color borderColor:(UIColor *)borderColor outgoing:(bool)outgoing hasTail:(bool)hasTail mergedTop:(bool)mergedTop mainRadius:(CGFloat)mainRadius auxiliaryRadius:(CGFloat)auxiliaryRadius;
 + (UIImage *)messagesBubbleImageWithColor:(UIColor *)color outgoing:(bool)outgoing hasTail:(bool)hasTail narrow:(bool)narrow;
 + (UIImage *)messagesBubbleOutlineImageWithColor:(UIColor *)color outgoing:(bool)outgoing hasTail:(bool)hasTail;
@@ -117,6 +119,8 @@
 + (UIImage *)chatInstantViewIcon:(UIColor *)color;
 
 + (UIImage *)chatMentionsButton:(UIColor *)color backgroundColor:(UIColor *)backgroundColor borderColor:(UIColor *)borderColor;
++ (UIImage *)chatReactionsButton:(UIColor *)color backgroundColor:(UIColor *)backgroundColor borderColor:(UIColor *)borderColor;
++ (void)drawReactionsGlyphInContext:(CGContextRef)context size:(CGSize)size color:(UIColor *)color;
 + (UIImage *)chatDownButton:(UIColor *)color backgroundColor:(UIColor *)backgroundColor borderColor:(UIColor *)borderColor;
 + (UIImage *)chatScrollButtonWithFillColor:(UIColor *)fillColor glyphColor:(UIColor *)glyphColor lineWidth:(CGFloat)lineWidth mentions:(bool)mentions;
 

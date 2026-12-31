@@ -1,4 +1,5 @@
 #import "OGTorrentAlbum.h"
+#import "TGMusicPlayerItem.h"
 #import <QuartzCore/QuartzCore.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import "../OnegramCore/OGCoreHTTPSFetch.h"
@@ -1483,36 +1484,72 @@ static void OGMusicChatEntriesChanged(void)
     dispatch_sync(OGTorrentManifestQueue(), ^{ entries = [OGMusicChatEntries() copy]; });
     NSMutableArray *tracks = [NSMutableArray array];
     for (NSDictionary *entry in entries) {
-        id document = [NSKeyedUnarchiver unarchiveObjectWithData:entry[@"document"]];
-        if (![document isKindOfClass:[TGDocumentMediaAttachment class]]) continue;
-        OGMusicChatTrack *track = [[OGMusicChatTrack alloc] init];
-        track.document = document;
-        track.peerId = [entry[@"peer"] longLongValue];
-        track.messageId = [entry[@"message"] intValue];
-        track.title = [entry[@"title"] isKindOfClass:[NSString class]] ? entry[@"title"] : nil;
-        track.performer = [entry[@"performer"] isKindOfClass:[NSString class]] ? entry[@"performer"] : nil;
-        track.duration = [entry[@"duration"] intValue];
-        track.added = [entry[@"added"] isKindOfClass:[NSDate class]] ? entry[@"added"] : [NSDate distantPast];
-        [tracks addObject:track];
+        OGMusicChatTrack *track = [self trackWithDocument:entry];
+        if (track) [tracks addObject:track];
     }
     return tracks;
 }
 
-+ (void)recordDocument:(TGDocumentMediaAttachment *)document peerId:(int64_t)peerId messageId:(int32_t)messageId title:(NSString *)title performer:(NSString *)performer duration:(int32_t)duration
++ (instancetype)trackWithDocument:(NSDictionary *)stored
 {
-    if (document.documentId == 0) return;
-    NSNumber *identifier = @(document.documentId);
+    if (![stored[@"document"] isKindOfClass:[NSData class]]) return nil;
+    TGDocumentMediaAttachment *document = [NSKeyedUnarchiver unarchiveObjectWithData:stored[@"document"]];
+    if (![document isKindOfClass:[TGDocumentMediaAttachment class]]) return nil;
+    OGMusicChatTrack *track = [[OGMusicChatTrack alloc] init];
+    track.document = document;
+    track.peerId = [stored[@"peer"] longLongValue];
+    track.messageId = [stored[@"message"] intValue];
+    track.title = [stored[@"title"] isKindOfClass:[NSString class]] ? stored[@"title"] : document.fileName;
+    track.performer = [stored[@"performer"] isKindOfClass:[NSString class]] ? stored[@"performer"] : nil;
+    track.duration = [stored[@"duration"] intValue];
+    track.added = [stored[@"added"] isKindOfClass:[NSDate class]] ? stored[@"added"] : [NSDate distantPast];
+    return track;
+}
+
++ (bool)keepsItem:(TGMusicPlayerItem *)item
+{
+    return [item.media isKindOfClass:[TGDocumentMediaAttachment class]] && ((TGDocumentMediaAttachment *)item.media).documentId != 0
+        && [item.key isKindOfClass:[NSNumber class]] && item.conversationId != 0 && !item.isVoice && !item.isVideo;
+}
+
++ (NSDictionary *)documentOfItem:(TGMusicPlayerItem *)item
+{
+    TGDocumentMediaAttachment *document = item.media;
+    NSMutableDictionary *stored = [@{@"id": @(document.documentId), @"document": [NSKeyedArchiver archivedDataWithRootObject:document], @"peer": @(item.conversationId),
+        @"message": @([(NSNumber *)item.key intValue]), @"duration": @(item.duration), @"added": [NSDate date]} mutableCopy];
+    if (item.title.length) stored[@"title"] = item.title;
+    if (item.performer.length) stored[@"performer"] = item.performer;
+    return stored;
+}
+
++ (void)recordItem:(TGMusicPlayerItem *)item
+{
+    if (item) [self recordItems:@[item]];
+}
+
++ (void)recordItems:(NSArray *)items
+{
+    NSMutableArray *kept = [NSMutableArray array];
+    for (TGMusicPlayerItem *item in items)
+        if ([self keepsItem:item]) [kept addObject:item];
+    if (!kept.count) return;
     dispatch_async(OGTorrentManifestQueue(), ^{
         NSMutableArray *entries = OGMusicChatEntries();
-        for (NSDictionary *entry in entries)
-            if ([entry[@"id"] isEqual:identifier]) return;
-        NSMutableDictionary *entry = [@{@"id": identifier, @"document": [NSKeyedArchiver archivedDataWithRootObject:document], @"peer": @(peerId),
-            @"message": @(messageId), @"duration": @(duration), @"added": [NSDate date]} mutableCopy];
-        if (title.length) entry[@"title"] = title;
-        if (performer.length) entry[@"performer"] = performer;
-        [entries addObject:entry];
-        OGMusicChatEntriesChanged();
+        NSMutableSet *identifiers = [NSMutableSet setWithArray:[entries valueForKey:@"id"]];
+        NSUInteger count = entries.count;
+        for (TGMusicPlayerItem *item in kept) {
+            NSNumber *identifier = @(((TGDocumentMediaAttachment *)item.media).documentId);
+            if ([identifiers containsObject:identifier]) continue;
+            [identifiers addObject:identifier];
+            [entries addObject:[self documentOfItem:item]];
+        }
+        if (entries.count != count) OGMusicChatEntriesChanged();
     });
+}
+
+- (TGMusicPlayerItem *)itemWithKey:(NSNumber *)key
+{
+    return [[TGMusicPlayerItem alloc] initWithKey:key media:_document peerId:_peerId author:nil date:0 performer:_performer title:_title duration:_duration];
 }
 
 + (void)forget:(OGMusicChatTrack *)track

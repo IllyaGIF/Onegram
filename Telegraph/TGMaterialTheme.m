@@ -5,34 +5,6 @@
 
 #import "TGPresentationPallete.h"
 
-static const CGFloat TGMaterialThemeDistinctBarContrast = 1.3f;
-
-static CGFloat TGMaterialThemeLinearComponent(CGFloat component)
-{
-    return component <= 0.04045f ? component / 12.92f : (CGFloat)pow((component + 0.055f) / 1.055f, 2.4f);
-}
-
-static CGFloat TGMaterialThemeLuminance(UIColor *color)
-{
-    CGColorRef cgColor = color.CGColor;
-    size_t count = CGColorGetNumberOfComponents(cgColor);
-    const CGFloat *components = CGColorGetComponents(cgColor);
-    if (components == NULL || count == 0)
-        return 0.0f;
-    if (count < 3)
-        return TGMaterialThemeLinearComponent(components[0]);
-    return 0.2126f * TGMaterialThemeLinearComponent(components[0]) + 0.7152f * TGMaterialThemeLinearComponent(components[1]) + 0.0722f * TGMaterialThemeLinearComponent(components[2]);
-}
-
-static bool TGMaterialThemeHasDistinctBar(TGPresentationPallete *pallete)
-{
-    if (pallete.barBackgroundColor == nil || pallete.backgroundColor == nil)
-        return false;
-    CGFloat bar = TGMaterialThemeLuminance(pallete.barBackgroundColor) + 0.05f;
-    CGFloat background = TGMaterialThemeLuminance(pallete.backgroundColor) + 0.05f;
-    return MAX(bar, background) / MIN(bar, background) >= TGMaterialThemeDistinctBarContrast;
-}
-
 @implementation TGMaterialTheme
 
 + (NSDictionary *)themeForPallete:(TGPresentationPallete *)pallete
@@ -41,7 +13,6 @@ static bool TGMaterialThemeHasDistinctBar(TGPresentationPallete *pallete)
     if (pallete == nil)
         return theme;
 
-    bool distinctBar = TGMaterialThemeHasDistinctBar(pallete);
     [theme setObject:[NSNumber numberWithBool:pallete.isDark] forKey:OGMaterialThemeDark];
     [self setColor:pallete.accentColor forKey:OGMaterialThemeAccent inTheme:theme];
     [self setColor:pallete.accentContrastColor forKey:OGMaterialThemeOnAccent inTheme:theme];
@@ -51,8 +22,14 @@ static bool TGMaterialThemeHasDistinctBar(TGPresentationPallete *pallete)
     [self setColor:pallete.secondaryTextColor forKey:OGMaterialThemeSecondaryText inTheme:theme];
     [self setColor:pallete.destructiveColor forKey:OGMaterialThemeDestructive inTheme:theme];
     [self setColor:pallete.dialogEncryptedColor forKey:OGMaterialThemeEncrypted inTheme:theme];
-    [self setColor:distinctBar ? pallete.barBackgroundColor : pallete.backgroundColor forKey:OGMaterialThemeAppBar inTheme:theme];
-    [self setColor:distinctBar ? pallete.navigationTitleColor : pallete.textColor forKey:OGMaterialThemeAppBarText inTheme:theme];
+    [self setColor:pallete.collectionMenuBackgroundColor forKey:OGMaterialThemeAppBar inTheme:theme];
+    [self setColor:pallete.collectionMenuBackgroundColor forKey:OGMaterialThemePage inTheme:theme];
+    [self setColor:pallete.collectionMenuCellBackgroundColor forKey:OGMaterialThemeCard inTheme:theme];
+    [self setColor:pallete.raisedSurfaceColor forKey:OGMaterialThemeRaised inTheme:theme];
+    [self setColor:pallete.accentContainerColor forKey:OGMaterialThemeContainer inTheme:theme];
+    [self setColor:pallete.accentContainerTextColor forKey:OGMaterialThemeOnContainer inTheme:theme];
+    [self setColor:pallete.secondaryContainerColor forKey:OGMaterialThemeSecondaryContainer inTheme:theme];
+    [self setColor:pallete.textColor forKey:OGMaterialThemeAppBarText inTheme:theme];
     return theme;
 }
 
@@ -64,11 +41,7 @@ static bool TGMaterialThemeHasDistinctBar(TGPresentationPallete *pallete)
 
 + (TGNavigationBarPallete *)navigationBarPalleteForPallete:(TGPresentationPallete *)pallete
 {
-    bool distinctBar = TGMaterialThemeHasDistinctBar(pallete);
-    UIColor *backgroundColor = distinctBar ? pallete.barBackgroundColor : pallete.backgroundColor;
-    UIColor *titleColor = distinctBar ? pallete.navigationTitleColor : pallete.textColor;
-    UIColor *tintColor = distinctBar ? pallete.navigationButtonColor : pallete.accentColor;
-    return [TGNavigationBarPallete palleteWithBackgroundColor:backgroundColor separatorColor:pallete.barSeparatorColor titleColor:titleColor tintColor:tintColor];
+    return [TGNavigationBarPallete palleteWithBackgroundColor:pallete.collectionMenuBackgroundColor separatorColor:pallete.barSeparatorColor titleColor:pallete.textColor tintColor:pallete.accentColor];
 }
 
 @end

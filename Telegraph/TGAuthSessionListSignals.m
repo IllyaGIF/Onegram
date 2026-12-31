@@ -9,6 +9,7 @@
 #import "TGUser+Telegraph.h"
 
 #import "TGAuthSession.h"
+#import "TGTLDynamic.h"
 
 @interface TGAcceptLoginTokenRequest : TLMetaRpc
 @property (nonatomic, strong) NSData *token;
@@ -132,6 +133,51 @@
             return [SSignal fail:@"SESSION_RESET_FAILED"];
         return [self authSessionList];
     }];
+}
+
++ (SSignal *)confirmedRequestWithMethod:(NSString *)method parameters:(NSDictionary *)parameters
+{
+    return [[TGTLDynamicRpc requestSignalWithMethod:method parameters:parameters dynamicTypes:nil failOnFloodErrors:true] mapToSignal:^SSignal *(id result)
+    {
+        if (![result respondsToSelector:@selector(boolValue)] || ![result boolValue])
+            return [SSignal fail:@"SESSION_UPDATE_FAILED"];
+        return [SSignal single:@true];
+    }];
+}
+
++ (SSignal *)terminateSessionWithHash:(int64_t)sessionHash
+{
+    return [self confirmedRequestWithMethod:@"account.resetAuthorization" parameters:@{@"hash": @(sessionHash)}];
+}
+
++ (SSignal *)confirmSessionWithHash:(int64_t)sessionHash
+{
+    return [self confirmedRequestWithMethod:@"account.changeAuthorizationSettings" parameters:@{@"hash": @(sessionHash), @"confirmed": @true}];
+}
+
++ (SSignal *)setAcceptsSecretChats:(bool)accepts sessionHash:(int64_t)sessionHash
+{
+    return [self confirmedRequestWithMethod:@"account.changeAuthorizationSettings" parameters:@{@"hash": @(sessionHash), @"encrypted_requests_disabled": accepts ? @false : @true}];
+}
+
++ (SSignal *)setAcceptsCalls:(bool)accepts sessionHash:(int64_t)sessionHash
+{
+    return [self confirmedRequestWithMethod:@"account.changeAuthorizationSettings" parameters:@{@"hash": @(sessionHash), @"call_requests_disabled": accepts ? @false : @true}];
+}
+
++ (SSignal *)inactiveSessionLifetimeDays
+{
+    return [[TGTLDynamicRpc requestSignalWithMethod:@"account.getAuthorizations" parameters:@{}] mapToSignal:^SSignal *(TGTLDynamicObject *result)
+    {
+        if (![result isKindOfClass:[TGTLDynamicObject class]] || ![result isConstructor:@"account.authorizations"])
+            return [SSignal fail:nil];
+        return [SSignal single:@([result int32Field:@"authorization_ttl_days"])];
+    }];
+}
+
++ (SSignal *)setInactiveSessionLifetimeDays:(int32_t)days
+{
+    return [self confirmedRequestWithMethod:@"account.setAuthorizationTTL" parameters:@{@"authorization_ttl_days": @(days)}];
 }
 
 + (SSignal *)loggedAppsSessionList

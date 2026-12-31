@@ -32,5 +32,6 @@ typedef struct {
 @property (nonatomic, assign) id<MHPageViewDelegate> delegate;
 
 - (void)offerCopyingText:(NSString*)text;
+- (UIView*)screenView;
 
 @end

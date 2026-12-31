@@ -10,6 +10,7 @@
 {
     CALayer *_separatorLayer;
     NSString *_phoneNumber;
+    NSString *_postSearchTitle;
     UIImageView *_disclosureView;
     bool _telegramStyle;
     bool _telegramArtworkStyle;
@@ -164,6 +165,8 @@
         _titleLabel.text = [NSString stringWithFormat:TGLocalized(@"Contacts.AddPhoneNumber"), _phoneNumber];
     else if (mode == TGFlatActionCellModeShareApp)
         _titleLabel.text = TGLocalized(@"Contacts.ShareTelegram");
+    else if (mode == TGFlatActionCellModePostSearch)
+        _titleLabel.text = _postSearchTitle;
 
     CGFloat verticalOffset = TGIsPad() ? 4.0f : 0.0f;
     CGFloat horizontalOffset = TGIsPad() ? 8.0f : 0.0f;
@@ -222,6 +225,15 @@
         iconFrame.origin = CGPointMake(14.0f + horizontalOffset, 5.0f + verticalOffset);
         _iconView.frame = iconFrame;
     }
+    else if (mode == TGFlatActionCellModePostSearch)
+    {
+        _iconView.image = TGTintedImage(self.presentation.images.chatTitleSearchIcon, self.presentation.pallete.accentColor);
+        [_iconView sizeToFit];
+        
+        CGRect iconFrame = _iconView.frame;
+        iconFrame.origin = CGPointMake(CGFloor((66.0f + horizontalOffset - iconFrame.size.width) / 2.0f), CGFloor((48.0f - iconFrame.size.height) / 2.0f));
+        _iconView.frame = iconFrame;
+    }
     
     _iconView.highlightedImage = nil;
     if (_telegramStyle)
@@ -232,6 +244,12 @@
 {
     _phoneNumber = [TGPhoneUtils formatPhone:phoneNumber forceInternational:true];
     [self setMode:TGFlatActionCellModeAddPhoneNumber];
+}
+
+- (void)setPostSearchTitle:(NSString *)title
+{
+    _postSearchTitle = title;
+    [self setMode:TGFlatActionCellModePostSearch];
 }
 
 - (void)setSelected:(BOOL)selected animated:(BOOL)animated

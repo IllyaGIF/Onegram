@@ -444,18 +444,30 @@ static UIImage *OGCompatClassicRecoloredImage(UIImage *image, UIColor *tintColor
 
 static char OGCompatClassicRecoloredVariantsKey;
 
-static NSCache *OGCompatClassicRecoloredVariants(UIImage *image)
+static const NSUInteger OGCompatClassicRecoloredVariantsLimit = 8;
+
+static UIImage *OGCompatClassicRecoloredVariant(UIImage *image, NSNumber *variantKey)
 {
     @synchronized(image)
     {
-        NSCache *variants = objc_getAssociatedObject(image, &OGCompatClassicRecoloredVariantsKey);
+        NSDictionary *variants = objc_getAssociatedObject(image, &OGCompatClassicRecoloredVariantsKey);
+        return [variants objectForKey:variantKey];
+    }
+}
+
+static void OGCompatClassicStoreRecoloredVariant(UIImage *image, NSNumber *variantKey, UIImage *variant)
+{
+    @synchronized(image)
+    {
+        NSMutableDictionary *variants = objc_getAssociatedObject(image, &OGCompatClassicRecoloredVariantsKey);
         if (variants == nil)
         {
-            variants = [[NSCache alloc] init];
-            variants.countLimit = 8;
+            variants = [[NSMutableDictionary alloc] init];
             objc_setAssociatedObject(image, &OGCompatClassicRecoloredVariantsKey, variants, OBJC_ASSOCIATION_RETAIN);
         }
-        return variants;
+        if (variants.count >= OGCompatClassicRecoloredVariantsLimit && [variants objectForKey:variantKey] == nil)
+            [variants removeObjectForKey:[[variants keyEnumerator] nextObject]];
+        [variants setObject:variant forKey:variantKey];
     }
 }
 
@@ -466,13 +478,12 @@ static UIImage *OGCompatClassicCachedRecoloredImage(UIImage *image, UIColor *tin
         return OGCompatClassicRecoloredImage(image, tintColor, intensity);
 
     NSNumber *variantKey = [NSNumber numberWithUnsignedLongLong:((unsigned long long)tintCode << 32) | (uint32_t)lroundf((float)intensity * 10000.0f)];
-    NSCache *variants = OGCompatClassicRecoloredVariants(image);
-    UIImage *variant = [variants objectForKey:variantKey];
+    UIImage *variant = OGCompatClassicRecoloredVariant(image, variantKey);
     if (variant == nil)
     {
         variant = OGCompatClassicRecoloredImage(image, tintColor, intensity);
         if (variant != image)
-            [variants setObject:variant forKey:variantKey];
+            OGCompatClassicStoreRecoloredVariant(image, variantKey, variant);
     }
     return variant;
 }
@@ -1382,6 +1393,14 @@ static UIImage *OGCompatBrandedPinnedBubbleImage(OGTheme *theme, CGFloat width, 
     if (frame != NULL)
         *frame = bandFrame;
     return image;
+}
+
++ (UIImage *)brandedIOS6ReactionsButtonImage
+{
+    OGConversationAppearance *appearance = [OGTheme brandedTheme].conversationAppearance;
+    if (appearance.scrollButtonFillColor == nil || appearance.scrollButtonGlyphColor == nil)
+        return nil;
+    return [TGPresentationAssets chatReactionsButton:appearance.scrollButtonGlyphColor backgroundColor:appearance.scrollButtonFillColor borderColor:[UIColor clearColor]];
 }
 
 + (UIImage *)brandedIOS6ScrollButtonImageMentions:(bool)mentions
@@ -2300,6 +2319,12 @@ static volatile int32_t TGPresentationCachedInterfaceStyle = -1;
     return [self interfaceStyle] == TGInterfaceStyleCurrent;
 }
 
++ (bool)floatingStyle
+{
+    TGInterfaceStyle style = [self interfaceStyle];
+    return style == TGInterfaceStyleCurrent || style == TGInterfaceStyleMaterial;
+}
+
 + (bool)messagesStyle
 {
     TGInterfaceStyle style = [self interfaceStyle];
@@ -2327,6 +2352,7 @@ static volatile int32_t TGPresentationCachedInterfaceStyle = -1;
     [defaults synchronize];
     OGPlatformInvalidateCachedDefaults();
     TGPresentationCachedInterfaceStyle = -1;
+    [TGPresentationCustomColors invalidateResolvedColors];
     if (style == TGInterfaceStyleFekla)
         [TGOnegramSettings setInteger:0 forKey:TGOnegramSettingAppearanceSnowfall];
 

@@ -81,6 +81,7 @@ typedef enum {
 - (SSignal *)recentStickerMasksSignal;
 
 - (id<SDisposable>)requestAudioSession:(TGAudioSessionType)type interrupted:(void (^)())interrupted;
+- (id<SDisposable>)requestRecordingAudioSession:(TGAudioSessionType)type interrupted:(void (^)())interrupted;
 
 - (TGWallpaperInfo *)currentWallpaperInfo;
 - (UIImage *)currentWallpaperImage;
@@ -94,6 +95,10 @@ typedef enum {
 
 - (SSignal *)jsonForHttpLocation:(NSString *)httpLocation;
 - (SSignal *)dataForHttpLocation:(NSString *)httpLocation;
+
+- (bool)usesOpenStreetMap;
+- (UIImage *)cachedOpenStreetMapTileWithX:(NSInteger)x y:(NSInteger)y zoom:(NSInteger)zoom;
+- (SSignal *)openStreetMapTileWithX:(NSInteger)x y:(NSInteger)y zoom:(NSInteger)zoom;
 
 - (NSOperation<LegacyHTTPRequestOperation> *)makeHTTPRequestOperationWithRequest:(NSURLRequest *)request;
 
@@ -109,6 +114,7 @@ typedef enum {
 @optional
 - (bool)prefersSystemActionSheets;
 - (bool)prefersMaterialInterface;
+- (bool)prefersMaterialProgress;
 - (bool)prefersCurrentInterface;
 - (bool)providesBarArtwork;
 - (UIImage *)checkButtonImageSelected:(bool)selected;

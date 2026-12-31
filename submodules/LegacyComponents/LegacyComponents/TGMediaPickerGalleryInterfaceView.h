@@ -18,6 +18,7 @@
 @property (nonatomic, copy) void (^photoStripItemSelected)(NSInteger index);
 
 @property (nonatomic, copy) void (^timerRequested)(void);
+@property (nonatomic, copy) void (^sendOptionsRequested)(UIView *sourceView);
 
 @property (nonatomic, assign) bool hasCaptions;
 @property (nonatomic, assign) bool allowCaptionEntities;

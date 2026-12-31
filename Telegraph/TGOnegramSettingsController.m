@@ -11,6 +11,43 @@
 #import "TGOnegramSliderCollectionItem.h"
 #import "TGForwardTargetController.h"
 #import "TGOnegramBookmarks.h"
+#import "TGCustomActionSheet.h"
+
+static NSString *const TGOnegramSettingsLinkPrefix = @"https://t.me/onegramSettings?s=";
+
+NSString *TGOnegramSettingsLinkForAlias(NSString *alias)
+{
+    return [TGOnegramSettingsLinkPrefix stringByAppendingString:alias];
+}
+
+static NSSet *TGOnegramSettingsGroupsNamedInAliases(void)
+{
+    static NSSet *groups = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        groups = [[NSSet alloc] initWithObjects:@"AI", @"AccountScope", @"Confirm", @"Filters", @"Ghost", @"History", @"Material", @"Plugins", @"PowerSaving", @"Swipe", @"Transcription", @"Translator", nil];
+    });
+    return groups;
+}
+
+static NSString *TGOnegramSettingsStringWithLowercasePrefix(NSString *string)
+{
+    NSUInteger capitals = 0;
+    while (capitals < string.length && [[NSCharacterSet uppercaseLetterCharacterSet] characterIsMember:[string characterAtIndex:capitals]])
+        capitals++;
+    NSUInteger prefixLength = capitals > 1 && capitals < string.length ? capitals - 1 : capitals;
+    return [[[string substringToIndex:prefixLength] lowercaseString] stringByAppendingString:[string substringFromIndex:prefixLength]];
+}
+
+static NSString *TGOnegramSettingsAliasForKey(NSString *key)
+{
+    NSArray *components = [key componentsSeparatedByString:@"."];
+    NSString *name = [components lastObject];
+    if (components.count > 2 && [TGOnegramSettingsGroupsNamedInAliases() containsObject:components[1]])
+        name = [components[1] stringByAppendingString:name];
+    return TGOnegramSettingsStringWithLowercasePrefix(name);
+}
 
 @interface TGOnegramActionCollectionItem ()
 {
@@ -58,6 +95,16 @@
 {
     if (recognizer.state == UIGestureRecognizerStateBegan && _longPressed != nil && self.enabled)
         _longPressed();
+}
+
+@end
+
+@implementation TGOnegramGroupCheckCollectionItem
+
+- (void)itemSelected:(id)__unused actionTarget
+{
+    if (_pressed != nil)
+        _pressed();
 }
 
 @end
@@ -252,9 +299,14 @@
 
 @end
 
-@interface TGOnegramSettingsController ()
+@interface TGOnegramSettingsController () <UIGestureRecognizerDelegate>
 {
     bool _rebuildScheduled;
+    bool _recreatesViews;
+    NSString *_focusedLinkAlias;
+    NSMutableSet *_expandedGroups;
+    NSMutableSet *_groupedSettingKeys;
+    bool _expandsAllGroups;
     ASHandle *_peerPickerHandle;
     void (^_peerPickerCompletion)(int64_t);
 }
@@ -268,6 +320,7 @@
     self = [super init];
     if (self != nil)
     {
+        _settingsTitle = [title copy];
         [self setTitleText:title];
         self.navigationItem.backBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Back") style:UIBarButtonItemStylePlain target:nil action:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(settingsChanged:) name:TGOnegramSettingsDidChangeNotification object:nil];
@@ -336,6 +389,145 @@
     [super viewWillAppear:animated];
 }
 
+- (void)viewDidAppear:(BOOL)animated
+{
+    [super viewDidAppear:animated];
+    [self revealFocusedItem];
+}
+
+- (bool)focusItemWithLinkAlias:(NSString *)linkAlias
+{
+    if (linkAlias.length == 0)
+        return false;
+    TGCollectionItem *item = [self itemWithLinkAlias:linkAlias inSections:[self buildSections]];
+    if (item == nil)
+        item = [self groupedItemWithLinkAlias:linkAlias];
+    if (item == nil)
+        return false;
+    _focusedLinkAlias = item.linkAlias;
+    return true;
+}
+
+- (NSArray *)searchableSections
+{
+    _expandsAllGroups = true;
+    NSArray *sections = [self buildSections];
+    _expandsAllGroups = false;
+    return sections;
+}
+
+- (TGCollectionItem *)groupedItemWithLinkAlias:(NSString *)linkAlias
+{
+    NSArray *sections = [self searchableSections];
+    TGCollectionItem *item = [self itemWithLinkAlias:linkAlias inSections:sections];
+    if ([item isKindOfClass:[TGOnegramGroupCheckCollectionItem class]])
+        [self setGroup:((TGOnegramGroupCheckCollectionItem *)item).userInfo expanded:true];
+    return item;
+}
+
+- (void)setGroup:(NSString *)group expanded:(bool)expanded
+{
+    if (_expandedGroups == nil)
+        _expandedGroups = [[NSMutableSet alloc] init];
+    if (expanded)
+        [_expandedGroups addObject:group];
+    else
+        [_expandedGroups removeObject:group];
+}
+
+- (TGCollectionItem *)itemWithLinkAlias:(NSString *)linkAlias inSections:(NSArray *)sections
+{
+    for (TGCollectionMenuSection *section in sections)
+    {
+        for (TGCollectionItem *item in section.items)
+        {
+            if (item.linkAlias.length != 0 && [item.linkAlias caseInsensitiveCompare:linkAlias] == NSOrderedSame)
+                return item;
+        }
+    }
+    return nil;
+}
+
+- (void)revealFocusedItem
+{
+    if (_focusedLinkAlias == nil)
+        return;
+    TGCollectionItem *item = [self itemWithLinkAlias:_focusedLinkAlias inSections:self.menuSections.sections];
+    _focusedLinkAlias = nil;
+    NSIndexPath *indexPath = item == nil ? nil : [self indexPathForItem:item];
+    if (indexPath != nil)
+        [self.collectionView focusItemAtIndexPath:indexPath];
+}
+
+- (void)_resetCollectionView
+{
+    [super _resetCollectionView];
+    UILongPressGestureRecognizer *linkRecognizer = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(linkedItemHeld:)];
+    linkRecognizer.delegate = self;
+    [self.collectionView addGestureRecognizer:linkRecognizer];
+}
+
+- (NSIndexPath *)indexPathOfLinkedItemForRecognizer:(UIGestureRecognizer *)recognizer
+{
+    NSIndexPath *indexPath = [self.collectionView indexPathForItemAtPoint:[recognizer locationInView:self.collectionView]];
+    if (indexPath == nil || indexPath.section >= (NSInteger)self.menuSections.sections.count)
+        return nil;
+    NSArray *items = ((TGCollectionMenuSection *)self.menuSections.sections[indexPath.section]).items;
+    if (indexPath.item >= (NSInteger)items.count)
+        return nil;
+    return ((TGCollectionItem *)items[indexPath.item]).linkAlias.length == 0 ? nil : indexPath;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)__unused gestureRecognizer shouldReceiveTouch:(UITouch *)touch
+{
+    if (self.collectionView.contentHost != nil)
+        return false;
+    for (UIView *view = touch.view; view != nil && view != self.collectionView; view = view.superview)
+    {
+        if ([view isKindOfClass:[UIControl class]])
+            return false;
+    }
+    return true;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
+{
+    return [self indexPathOfLinkedItemForRecognizer:gestureRecognizer] != nil;
+}
+
+- (void)linkedItemHeld:(UILongPressGestureRecognizer *)recognizer
+{
+    if (recognizer.state != UIGestureRecognizerStateBegan)
+        return;
+    NSIndexPath *indexPath = [self indexPathOfLinkedItemForRecognizer:recognizer];
+    if (indexPath == nil)
+        return;
+    TGCollectionItem *item = ((TGCollectionMenuSection *)self.menuSections.sections[indexPath.section]).items[indexPath.item];
+    NSString *link = TGOnegramSettingsLinkForAlias(item.linkAlias);
+    NSArray *actions = @[
+        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Conversation.ContextMenuCopyLink") action:@"copyLink"],
+        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]
+    ];
+    CGRect frame = [self.collectionView layoutAttributesForItemAtIndexPath:indexPath].frame;
+    TGCustomActionSheet *actionSheet = [[TGCustomActionSheet alloc] initWithTitle:link actions:actions actionBlock:^(__unused id target, NSString *action)
+    {
+        if ([action isEqualToString:@"copyLink"])
+            [UIPasteboard generalPasteboard].string = link;
+    } target:self];
+    [actionSheet showFromRect:[self.collectionView convertRect:frame toView:self.view] inView:self.view animated:true];
+}
+
+- (id)linkedItem:(TGCollectionItem *)item alias:(NSString *)alias
+{
+    item.linkAlias = alias;
+    return item;
+}
+
+- (id)linkedItem:(TGCollectionItem *)item settingKey:(NSString *)key
+{
+    return [self linkedItem:item alias:TGOnegramSettingsAliasForKey(key)];
+}
+
 - (NSArray *)buildSections
 {
     return @[];
@@ -354,7 +546,10 @@
 {
     NSString *key = notification.userInfo[TGOnegramSettingsChangedKey];
     [self settingDidChange:key];
-    if (![self rebuildsForSettingKey:key] || _rebuildScheduled)
+    if (([key isEqualToString:TGOnegramSettingMaterialSwitches] || [key isEqualToString:TGOnegramSettingMaterialSliders]) && [self isViewLoaded])
+        _recreatesViews = true;
+    bool rebuilds = key != nil && ([_groupedSettingKeys containsObject:key] || [self rebuildsForSettingKey:key]);
+    if (!rebuilds || _rebuildScheduled)
         return;
     _rebuildScheduled = true;
     __weak TGOnegramSettingsController *weakSelf = self;
@@ -370,6 +565,14 @@
 
 - (void)rebuild
 {
+    bool recreatesViews = _recreatesViews;
+    CGPoint contentOffset = self.collectionView.contentOffset;
+    _recreatesViews = false;
+    if (recreatesViews)
+    {
+        [self _resetCollectionView];
+        [self _updateControllerInset:false];
+    }
     NSArray *sections = [self buildSections];
     while (self.menuSections.sections.count != 0)
         [self.menuSections deleteSection:0];
@@ -386,6 +589,11 @@
         [self.menuSections addSection:section];
     }
     [self.collectionView reloadData];
+    if (recreatesViews)
+    {
+        [self.collectionView layoutIfNeeded];
+        [self.collectionView setContentOffset:contentOffset animated:false];
+    }
 }
 
 - (TGCollectionMenuSection *)sectionWithHeader:(NSString *)header items:(NSArray *)items footer:(NSString *)footer
@@ -397,6 +605,48 @@
     if (footer.length != 0)
         [sectionItems addObject:[[TGCommentCollectionItem alloc] initWithText:footer]];
     return [[TGCollectionMenuSection alloc] initWithItems:sectionItems];
+}
+
+- (NSArray *)switchGroupWithTitle:(NSString *)title alias:(NSString *)alias keys:(NSArray *)keys titles:(NSArray *)titles
+{
+    if (_groupedSettingKeys == nil)
+        _groupedSettingKeys = [[NSMutableSet alloc] init];
+    [_groupedSettingKeys addObjectsFromArray:keys];
+
+    NSUInteger enabledCount = 0;
+    for (NSString *key in keys)
+        enabledCount += [TGOnegramSettings boolForKey:key] ? 1 : 0;
+
+    __weak TGOnegramSettingsController *weakSelf = self;
+    bool expanded = [_expandedGroups containsObject:alias];
+    TGSwitchCollectionItem *groupItem = [self switchWithTitle:title value:enabledCount != 0 toggled:^(bool value)
+    {
+        for (NSString *key in keys)
+            [TGOnegramSettings setBool:value forKey:key];
+    }];
+    groupItem.counterText = [[NSString alloc] initWithFormat:@"%d/%d", (int)enabledCount, (int)keys.count];
+    groupItem.isExpanded = expanded;
+    groupItem.selected = ^(__unused TGSwitchCollectionItem *item)
+    {
+        [weakSelf setGroup:alias expanded:!expanded];
+        [weakSelf rebuild];
+    };
+
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:[self linkedItem:groupItem alias:alias], nil];
+    if (!expanded && !_expandsAllGroups)
+        return items;
+    [keys enumerateObjectsUsingBlock:^(NSString *key, NSUInteger index, __unused BOOL *stop)
+    {
+        TGOnegramGroupCheckCollectionItem *item = [[TGOnegramGroupCheckCollectionItem alloc] initWithTitle:titles[index] action:NULL];
+        item.isChecked = [TGOnegramSettings boolForKey:key];
+        item.userInfo = alias;
+        item.pressed = ^
+        {
+            [TGOnegramSettings setBool:![TGOnegramSettings boolForKey:key] forKey:key];
+        };
+        [items addObject:[self linkedItem:item settingKey:key]];
+    }];
+    return items;
 }
 
 - (TGSwitchCollectionItem *)switchWithTitle:(NSString *)title value:(bool)value toggled:(void (^)(bool))toggled
@@ -412,10 +662,11 @@
 
 - (TGSwitchCollectionItem *)switchWithTitle:(NSString *)title key:(NSString *)key
 {
-    return [self switchWithTitle:title value:[TGOnegramSettings boolForKey:key] toggled:^(bool value)
+    TGSwitchCollectionItem *item = [self switchWithTitle:title value:[TGOnegramSettings boolForKey:key] toggled:^(bool value)
     {
         [TGOnegramSettings setBool:value forKey:key];
     }];
+    return [self linkedItem:item settingKey:key];
 }
 
 - (TGSwitchCollectionItem *)switchWithTitle:(NSString *)title key:(NSString *)key description:(NSString *)description
@@ -449,7 +700,7 @@
     NSInteger selected = [TGOnegramSettings integerForKey:key];
     NSString *variant = selected >= 0 && selected < (NSInteger)options.count ? options[(NSUInteger)selected] : @"";
     __weak TGOnegramSettingsController *weakSelf = self;
-    return [self actionWithTitle:title variant:variant pressed:^
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:variant pressed:^
     {
         __strong TGOnegramSettingsController *strongSelf = weakSelf;
         [strongSelf pushChoiceWithTitle:title options:options selectedIndex:[TGOnegramSettings integerForKey:key] footer:nil completion:^(NSInteger index)
@@ -457,6 +708,7 @@
             [TGOnegramSettings setInteger:index forKey:key];
         }];
     }];
+    return [self linkedItem:item settingKey:key];
 }
 
 - (TGOnegramSliderCollectionItem *)sliderWithTitle:(NSString *)title key:(NSString *)key minimumValue:(NSInteger)minimumValue maximumValue:(NSInteger)maximumValue formatter:(NSString *(^)(NSInteger))formatter
@@ -467,7 +719,7 @@
     {
         [TGOnegramSettings setInteger:value forKey:key];
     };
-    return item;
+    return [self linkedItem:item settingKey:key];
 }
 
 - (void)pushChoiceWithTitle:(NSString *)title options:(NSArray *)options selectedIndex:(NSInteger)selectedIndex footer:(NSString *)footer completion:(void (^)(NSInteger))completion

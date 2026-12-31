@@ -27,6 +27,8 @@
 #import "TGGenericPeerPlaylistSignals.h"
 
 #import "TGPresentation.h"
+#import "TGEmojiText.h"
+#import "TGSecretChatMaps.h"
 
 @interface TGTruncatedLabel: UIView
 
@@ -50,6 +52,8 @@
 }
 
 - (void)drawRect:(CGRect)__unused rect {
+    if (TGEmojiTextDrawAttributedString(_attributedText, self.bounds))
+        return;
     [_attributedText drawWithRect:self.bounds options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine context:nil];
 }
 
@@ -206,7 +210,7 @@
             TGBotContextResultSendMessageGeo *concreteMessage = (TGBotContextResultSendMessageGeo *)result.sendMessage;
             CGSize mapImageSize = CGSizeMake(75.0f, 75.0f);
             NSString *mapUri = [[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&flat=1&cornerRadius=4&offset=-10", concreteMessage.location.latitude, concreteMessage.location.longitude, (int)mapImageSize.width, (int)mapImageSize.height];
-            imageUrl = mapUri;
+            imageUrl = [TGSecretChatMaps thumbnailUri:mapUri forPeerId:_peerId];
         }
     } else if ([result isKindOfClass:[TGBotContextMediaResult class]]) {
         TGBotContextMediaResult *concreteResult = (TGBotContextMediaResult *)result;
@@ -476,6 +480,7 @@
         _content.preview = _preview;
         [self.contentView addSubview:_content];
     }
+    _content.peerId = _peerId;
     [_content setResult:result];
 }
 

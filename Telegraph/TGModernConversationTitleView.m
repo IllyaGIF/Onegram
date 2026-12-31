@@ -15,6 +15,9 @@
 
 #import "TGPresentation.h"
 #import "TGCurrentStyle.h"
+#import "TGMaterialDesign.h"
+#import "TGMaterialNavigationBarDecorator.h"
+#import "TGPresentationPallete.h"
 #import "TGGlossyMessagesStyle.h"
 #import "TGMessagesNavigationButton.h"
 #import "../OnegramUI/Current/OGCurrentGlassView.h"
@@ -31,9 +34,44 @@ static const CGFloat TGModernConversationTitleCurrentCapsuleHeight = 44.0f;
 static const CGFloat TGModernConversationTitleCurrentCapsuleInset = 12.0f;
 static const CGFloat TGModernConversationTitleCurrentButtonArea = 16.0f + 44.0f + 8.0f;
 
+static const CGFloat TGModernConversationTitleMaterialButtonArea = 57.0f;
+static const CGFloat TGModernConversationTitleMaterialAvatarSide = 38.0f;
+static const CGFloat TGModernConversationTitleMaterialAvatarMargin = 3.0f;
+static const CGFloat TGModernConversationTitleMaterialTextSpacing = 10.0f;
+static const CGFloat TGModernConversationTitleMaterialBadgeOffset = 27.0f;
+
+static const CGFloat TGModernConversationTitlePillButtonArea = 12.0f + 44.0f + 8.0f;
+static const CGFloat TGModernConversationTitlePillHeight = 44.0f;
+static const CGFloat TGModernConversationTitlePillAvatarInset = 4.0f;
+static const CGFloat TGModernConversationTitlePillTextSpacing = 8.0f;
+static const CGFloat TGModernConversationTitlePillTextInset = 14.0f;
+
+static const CGFloat TGModernConversationTitlePersonalCompactScreenHeight = 568.0f;
+static const CGFloat TGModernConversationTitlePersonalAvatarTop = 1.0f;
+static const CGFloat TGModernConversationTitlePersonalSideInset = 24.0f;
+static const CGFloat TGModernConversationTitlePersonalTextSpacing = 2.0f;
+static const CGFloat TGModernConversationTitlePersonalBottomInset = 4.0f;
+static const CGFloat TGModernConversationTitleBarHeight = 44.0f;
+
+static bool TGModernConversationTitlePersonalCompact(void)
+{
+    CGSize screenSize = TGScreenSize();
+    return MAX(screenSize.width, screenSize.height) <= TGModernConversationTitlePersonalCompactScreenHeight;
+}
+
+static CGFloat TGModernConversationTitlePersonalAvatarSide(void)
+{
+    return TGModernConversationTitlePersonalCompact() ? 42.0f : 64.0f;
+}
+
+static CGFloat TGModernConversationTitlePersonalTextHeight(void)
+{
+    return TGModernConversationTitlePersonalCompact() ? 34.0f : 38.0f;
+}
+
 static bool TGModernConversationTitleCurrentStyle(void)
 {
-    return [TGPresentation currentStyle];
+    return [TGPresentation floatingStyle];
 }
 
 static UIFont *TGModernConversationTitleFont(bool withStatus)
@@ -47,6 +85,15 @@ static UIFont *TGModernConversationTitleFont(bool withStatus)
     if (TGModernConversationTitleCurrentStyle() || [TGPresentation messagesStyle])
         return TGSemiboldSystemFontOfSize(17.0f);
     return withStatus ? TGMediumSystemFontOfSize(17.0f) : TGBoldSystemFontOfSize(17.0f);
+}
+
+static UIFont *TGModernConversationTitleStatusFont(void)
+{
+    if ([TGPresentation brandedIOS6Style])
+        return [TGPresentation brandedIOS6ConversationAppearance].subtitleFont;
+    if ([TGPresentation classicTelegramStyle])
+        return [TGPresentation classicTelegramBoldFontOfSize:12.0f];
+    return TGSystemFontOfSize([TGPresentation classicThemeStyle] ? 12.0f : 13.0f);
 }
 
 static CGFloat TGModernConversationTitleBaselineCorrection(UIFont *font)
@@ -116,8 +163,9 @@ static CGSize TGConversationStatusShadowOffset(void)
     return CGSizeMake(0.0f, -1.0f);
 }
 
-@interface TGModernConversationTitleView () <UIGestureRecognizerDelegate>
+@interface TGModernConversationTitleView () <UIGestureRecognizerDelegate, TGMaterialNavigationPalleteSource>
 {
+    CGRect _leadingPillFrame;
     TGReusableLabel *_titleLabel;
     UILabel *_statusLabel;
     OGCurrentGlassView *_currentGlassView;
@@ -291,7 +339,7 @@ static CGSize TGConversationStatusShadowOffset(void)
         _statusLabel.textColor = _presentation.navigationBarSubtitleColor;
         _statusLabel.shadowColor = TGConversationStatusShadowColor(_presentation);
         _statusLabel.shadowOffset = TGConversationStatusShadowOffset();
-        _statusLabel.font = [TGPresentation brandedIOS6Style] ? [TGPresentation brandedIOS6ConversationAppearance].subtitleFont : ([TGPresentation classicTelegramStyle] ? [TGPresentation classicTelegramBoldFontOfSize:12.0f] : TGSystemFontOfSize([TGPresentation classicThemeStyle] ? 12.0f : 13.0f));
+        _statusLabel.font = TGModernConversationTitleStatusFont();
         [self addSubview:_statusLabel];
     }
     
@@ -726,6 +774,18 @@ static UIView *findNavigationBar(UIView *view)
     CGSize textSize = [_unreadLabel sizeThatFits:CGSizeZero];
     _unreadLabel.frame = CGRectMake(_unreadLabel.frame.origin.x, _unreadLabel.frame.origin.y, textSize.width, textSize.height);
     
+    if (_materialLayout)
+    {
+        CGFloat side = [TGPresentation brandedIOS6Style] ? 18.0f : 19.0f;
+        CGRect frame = CGRectMake([TGViewController safeAreaInsetForOrientation:_orientation].left + TGModernConversationTitleMaterialBadgeOffset, 2.0f, MAX(side, textSize.width + 10.0f), side);
+        _unreadBackground.frame = frame;
+        if ([TGPresentation brandedIOS6Style])
+            _unreadBackground.image = [TGPresentation brandedIOS6BadgeImageForWidth:frame.size.width];
+        _unreadLabel.textAlignment = NSTextAlignmentCenter;
+        _unreadLabel.frame = frame;
+        return;
+    }
+    
     if ([TGPresentation classicTelegramStyle])
     {
         CGRect frame = [self _classicUnreadBadgeFrame];
@@ -956,11 +1016,45 @@ static UIView *findNavigationBar(UIView *view)
     [self setNeedsLayout];
 }
 
++ (CGFloat)personalLayoutExtraHeight
+{
+    CGFloat height = TGModernConversationTitlePersonalAvatarTop + TGModernConversationTitlePersonalAvatarSide() + TGModernConversationTitlePersonalTextSpacing + TGModernConversationTitlePersonalTextHeight() + TGModernConversationTitlePersonalBottomInset;
+    return MAX(0.0f, height - TGModernConversationTitleBarHeight);
+}
+
+- (TGPresentationPallete *)materialNavigationPallete
+{
+    return _presentation.pallete;
+}
+
+- (void)setPersonalLayout:(bool)personalLayout
+{
+    if (_personalLayout == personalLayout)
+        return;
+    _personalLayout = personalLayout;
+    [self setNeedsLayout];
+}
+
+- (void)setMaterialLayout:(bool)materialLayout
+{
+    if (_materialLayout == materialLayout)
+        return;
+    _materialLayout = materialLayout;
+    if (!materialLayout)
+    {
+        _titleLabel.font = TGModernConversationTitleFont(_statusLabel != nil);
+        _statusLabel.font = TGModernConversationTitleStatusFont();
+    }
+    [self _layoutUnreadBadge];
+    [self setNeedsLayout];
+}
+
 - (bool)layoutLeadingCapsule
 {
     UIView *accessory = _leadingAccessoryView;
-    UIView *navigationBar = accessory != nil ? findNavigationBar(self.superview) : nil;
-    bool active = accessory != nil && navigationBar != nil && TGModernConversationTitleCurrentStyle() && !_editingMode && _titleLabel != nil && !_titleLabel.hidden && _titleLabel.alpha > FLT_EPSILON;
+    bool material = _materialLayout;
+    UIView *navigationBar = accessory != nil || material ? findNavigationBar(self.superview) : nil;
+    bool active = navigationBar != nil && (material || (accessory != nil && TGModernConversationTitleCurrentStyle())) && !_editingMode && _titleLabel != nil && !_titleLabel.hidden && _titleLabel.alpha > FLT_EPSILON;
     _leadingLayoutActive = active;
     accessory.hidden = !active;
     if (!active)
@@ -968,22 +1062,51 @@ static UIView *findNavigationBar(UIView *view)
 
     CGRect barBounds = navigationBar.bounds;
     UIEdgeInsets safeAreaInsets = OGPlatformSafeAreaInsets(navigationBar);
-    CGFloat buttonArea = TGModernConversationTitleCurrentButtonArea;
-    CGFloat capsuleHeight = TGModernConversationTitleCurrentCapsuleHeight;
-    CGFloat capsuleInset = TGModernConversationTitleCurrentCapsuleInset;
-    CGFloat avatarInset = 2.0f;
+    CGFloat buttonArea = material ? TGModernConversationTitleMaterialButtonArea : TGModernConversationTitleCurrentButtonArea;
+    CGFloat capsuleHeight = material ? MIN(TGModernConversationTitleMaterialAvatarSide, barBounds.size.height - TGModernConversationTitleMaterialAvatarMargin * 2.0f) : TGModernConversationTitleCurrentCapsuleHeight;
+    CGFloat capsuleInset = material ? 0.0f : TGModernConversationTitleCurrentCapsuleInset;
+    CGFloat avatarInset = material ? 0.0f : 2.0f;
     CGFloat avatarSide = capsuleHeight - avatarInset * 2.0f;
     CGFloat avatarAreaX = safeAreaInsets.left + buttonArea;
     CGFloat leftEdge = avatarAreaX + capsuleHeight + 8.0f;
-    CGFloat rightEdge = barBounds.size.width - safeAreaInsets.right - buttonArea;
+    if (material)
+        leftEdge = accessory != nil ? avatarAreaX + capsuleHeight + TGModernConversationTitleMaterialTextSpacing : avatarAreaX;
+    CGFloat linesHeight = material ? barBounds.size.height : capsuleHeight;
+    CGFloat rightEdge = barBounds.size.width - safeAreaInsets.right - buttonArea - (material ? TGModernConversationTitleMaterialAvatarMargin : 0.0f);
+    bool personal = material && _personalLayout && accessory != nil;
+    bool pill = material && !personal && [TGPresentation materialStyle];
+    _leadingPillFrame = CGRectZero;
+    if (pill)
+    {
+        CGFloat pillX = safeAreaInsets.left + TGModernConversationTitlePillButtonArea;
+        CGFloat pillWidth = MAX(TGModernConversationTitlePillHeight, barBounds.size.width - safeAreaInsets.right - TGModernConversationTitlePillButtonArea - pillX);
+        CGFloat pillY = CGFloor((barBounds.size.height - TGModernConversationTitlePillHeight) / 2.0f);
+        _leadingPillFrame = [navigationBar convertRect:CGRectMake(pillX, pillY, pillWidth, TGModernConversationTitlePillHeight) toView:self];
+        capsuleHeight = TGModernConversationTitlePillHeight - TGModernConversationTitlePillAvatarInset * 2.0f;
+        avatarSide = capsuleHeight;
+        avatarAreaX = pillX + TGModernConversationTitlePillAvatarInset;
+        leftEdge = accessory != nil ? avatarAreaX + capsuleHeight + TGModernConversationTitlePillTextSpacing : pillX + TGModernConversationTitlePillTextInset;
+        rightEdge = pillX + pillWidth - TGModernConversationTitlePillTextInset;
+        linesHeight = TGModernConversationTitlePillHeight;
+    }
+    else if (personal)
+    {
+        capsuleHeight = TGModernConversationTitlePersonalAvatarSide();
+        avatarSide = capsuleHeight;
+        avatarAreaX = CGFloor((barBounds.size.width - capsuleHeight) / 2.0f);
+        leftEdge = safeAreaInsets.left + TGModernConversationTitlePersonalSideInset;
+        rightEdge = barBounds.size.width - safeAreaInsets.right - TGModernConversationTitlePersonalSideInset;
+        linesHeight = TGModernConversationTitlePersonalTextHeight() + 4.0f;
+    }
+    bool leftAligned = material && !personal;
     CGFloat maxTextWidth = MAX(0.0f, rightEdge - leftEdge - capsuleInset * 2.0f);
 
     UIFont *titleFont = TGModernConversationTitleFont(_showStatus);
-    UIFont *statusFont = TGSystemFontOfSize(13.0f);
+    UIFont *statusFont = material ? TGModernConversationTitleStatusFont() : TGSystemFontOfSize(13.0f);
     CGFloat lines = ceil(OGPlatformFontLineHeight(titleFont)) + (_showStatus ? ceil(OGPlatformFontLineHeight(statusFont)) : 0.0f);
-    if (lines > capsuleHeight - 4.0f)
+    if (lines > linesHeight - 4.0f)
     {
-        CGFloat factor = (capsuleHeight - 4.0f) / lines;
+        CGFloat factor = (linesHeight - 4.0f) / lines;
         titleFont = [titleFont fontWithSize:floor(titleFont.pointSize * factor * 2) / 2];
         statusFont = [statusFont fontWithSize:floor(statusFont.pointSize * factor * 2) / 2];
     }
@@ -1024,14 +1147,17 @@ static UIView *findNavigationBar(UIView *view)
     CGFloat contentWidth = MIN(maxTextWidth, MAX(titleRowWidth, statusRowWidth));
 
     CGFloat capsuleWidth = MIN(rightEdge - leftEdge, CGCeil(contentWidth + capsuleInset * 2.0f));
-    CGFloat capsuleX = CGFloor(barBounds.size.width / 2.0f - capsuleWidth / 2.0f);
+    CGFloat capsuleX = leftAligned ? leftEdge : CGFloor(barBounds.size.width / 2.0f - capsuleWidth / 2.0f);
     capsuleX = MAX(leftEdge, MIN(capsuleX, rightEdge - capsuleWidth));
     CGFloat contentCenterX = capsuleX + capsuleWidth / 2.0f;
 
     CGFloat centerY = CGRectGetMidY(barBounds);
+    CGFloat textCenterY = personal ? TGModernConversationTitlePersonalAvatarTop + capsuleHeight + TGModernConversationTitlePersonalTextSpacing + TGModernConversationTitlePersonalTextHeight() / 2.0f : centerY;
     CGFloat statusLineHeight = _showStatus ? MAX(statusSize.height, ceil(OGPlatformFontLineHeight(statusFont))) : 0.0f;
     CGFloat blockHeight = titleSize.height + (_showStatus ? statusLineHeight - 2.0f : 0.0f);
-    CGFloat titleY = TGScreenPixelFloor(centerY - blockHeight / 2.0f);
+    CGFloat titleY = TGScreenPixelFloor(textCenterY - blockHeight / 2.0f);
+    if ((pill || personal) && !_showStatus)
+        titleY = [TGMaterialDesign titleTopForFont:titleFont centerY:textCenterY];
     CGFloat statusY = titleY + titleSize.height - 2.0f;
 
     CGRect (^convert)(CGRect) = ^CGRect(CGRect rect)
@@ -1039,11 +1165,11 @@ static UIView *findNavigationBar(UIView *view)
         return [navigationBar convertRect:rect toView:self];
     };
 
-    CGFloat avatarAreaY = CGFloor(centerY - capsuleHeight / 2.0f);
+    CGFloat avatarAreaY = personal ? TGModernConversationTitlePersonalAvatarTop : CGFloor(centerY - capsuleHeight / 2.0f);
     _leadingAvatarFrame = convert(CGRectMake(avatarAreaX, avatarAreaY, capsuleHeight, capsuleHeight));
     accessory.frame = convert(CGRectMake(avatarAreaX + avatarInset, avatarAreaY + avatarInset, avatarSide, avatarSide));
 
-    CGFloat titleRowX = TGScreenPixelFloor(contentCenterX - titleRowWidth / 2.0f);
+    CGFloat titleRowX = leftAligned ? capsuleX : TGScreenPixelFloor(contentCenterX - titleRowWidth / 2.0f);
     CGFloat titleX = titleRowX + beforeWidth;
     _titleLabel.frame = convert(CGRectMake(titleX, titleY, titleSize.width, titleSize.height));
 
@@ -1075,19 +1201,22 @@ static UIView *findNavigationBar(UIView *view)
         _arrowView.frame = convert(CGRectMake(afterX + 3.0f, titleY + 8.0f, arrowSize.width, arrowSize.height));
     }
 
-    CGFloat statusX = TGScreenPixelFloor(contentCenterX - statusTextWidth / 2.0f);
+    CGFloat statusX = leftAligned ? capsuleX : TGScreenPixelFloor(contentCenterX - statusTextWidth / 2.0f);
     if (_statusLabel != nil)
         _statusLabel.frame = convert(CGRectMake(statusX + typingOffset, statusY, statusSize.width, statusSize.height));
     if (_typingStatus != nil)
         _activityIndicator.frame = convert(CGRectMake(statusX + typingOffset - 24.0f, statusY, 24.0f, 16.0f));
     if (_toggleIcon != nil)
     {
-        CGFloat toggleX = TGScreenPixelFloor(contentCenterX - toggleWidth / 2.0f);
+        CGFloat toggleX = leftAligned ? capsuleX : TGScreenPixelFloor(contentCenterX - toggleWidth / 2.0f);
         _toggleIcon.frame = convert(CGRectMake(toggleX, statusY + 3.0f, _toggleIcon.bounds.size.width, _toggleIcon.bounds.size.height));
         _toggleLabel.frame = convert(CGRectMake(toggleX + _toggleIcon.bounds.size.width + 5.0f, statusY, _toggleLabel.bounds.size.width, _toggleLabel.bounds.size.height));
     }
 
-    _leadingCapsuleFrame = convert(CGRectMake(capsuleX, CGFloor(centerY - capsuleHeight / 2.0f), capsuleWidth, capsuleHeight));
+    if (pill)
+        _leadingCapsuleFrame = _leadingPillFrame;
+    else
+        _leadingCapsuleFrame = convert(CGRectMake(capsuleX, CGFloor(centerY - capsuleHeight / 2.0f), capsuleWidth, capsuleHeight));
     return true;
 }
 
@@ -1500,7 +1629,7 @@ static UIView *findNavigationBar(UIView *view)
 
 - (void)layoutCurrentGlass
 {
-    bool visible = TGModernConversationTitleCurrentStyle() && _titleLabel != nil && !_titleLabel.hidden && _titleLabel.alpha > FLT_EPSILON && _titleLabel.text.length != 0;
+    bool visible = TGModernConversationTitleCurrentStyle() && !(_materialLayout && _leadingLayoutActive && CGRectIsEmpty(_leadingPillFrame)) && _titleLabel != nil && !_titleLabel.hidden && _titleLabel.alpha > FLT_EPSILON && _titleLabel.text.length != 0;
     if (!visible)
     {
         _currentGlassView.hidden = true;
@@ -1513,8 +1642,15 @@ static UIView *findNavigationBar(UIView *view)
         _currentGlassView.userInteractionEnabled = false;
         [self insertSubview:_currentGlassView atIndex:0];
     }
-    [TGCurrentStyle configureGlassView:_currentGlassView dark:_presentation.pallete.isDark];
+    [TGCurrentStyle configureGlassView:_currentGlassView pallete:_presentation.pallete];
     _currentGlassView.hidden = false;
+    if (_leadingLayoutActive && _materialLayout)
+    {
+        _leadingAvatarGlassView.hidden = true;
+        _currentGlassView.frame = _leadingPillFrame;
+        _currentGlassView.cornerRadius = _leadingPillFrame.size.height / 2.0f;
+        return;
+    }
     if (_leadingLayoutActive)
     {
         _currentGlassView.frame = _leadingCapsuleFrame;
@@ -1525,7 +1661,7 @@ static UIView *findNavigationBar(UIView *view)
             _leadingAvatarGlassView.userInteractionEnabled = false;
             [self insertSubview:_leadingAvatarGlassView atIndex:0];
         }
-        [TGCurrentStyle configureGlassView:_leadingAvatarGlassView dark:_presentation.pallete.isDark];
+        [TGCurrentStyle configureGlassView:_leadingAvatarGlassView pallete:_presentation.pallete];
         _leadingAvatarGlassView.hidden = false;
         _leadingAvatarGlassView.frame = _leadingAvatarFrame;
         _leadingAvatarGlassView.cornerRadius = _leadingAvatarFrame.size.height / 2.0f;

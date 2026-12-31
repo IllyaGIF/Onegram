@@ -14,4 +14,6 @@
 
 @property (nonatomic, assign) UIEdgeInsets compassInsets;
 
+- (void)addOpenStreetMapTiles;
+
 @end

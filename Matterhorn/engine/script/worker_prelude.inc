@@ -1,390 +1,439 @@
 R"js((function (global) {
 "use strict";
-const host = global.__mhWorkerNative;
+const mh = global.__mhWorkerNative;
 delete global.__mhWorkerNative;
-const listeners = new Map();
-const eventSlots = new WeakMap();
-const eventSlot = event => {
-    const state = eventSlots.get(event);
-    if (!state)
-        throw new TypeError("Illegal invocation");
-    return state;
+const listeners = new WeakMap();
+const abortStates = new WeakMap();
+const handlers = new WeakMap();
+const { href, origin, scheme, host, hostname, port, pathname, search, hash, secure } = mh.location();
+
+)js"
+#include "script/base_prelude.inc"
+#include "script/intl_prelude.inc"
+R"js(
+const requests = new Map();
+const deferredEvents = [];
+let nextRequest = 1;
+const receiveRequestEvent = ([id, ...event]) => {
+    if (id === "port") {
+        portRelay.deliver(event);
+        return;
+    }
+    if (id === "lock") {
+        receiveLockEvent(event);
+        return;
+    }
+    if (id === "socket") {
+        receiveSocketEvent(event);
+        return;
+    }
+    if (id === "broadcast") {
+        const [channel, ...message] = event;
+        broadcastCallbacks.get(channel)?.(...message);
+        return;
+    }
+    const request = requests.get(id);
+    if (!request)
+        return;
+    if (event[0] === "uploaded") {
+        request.uploaded = event[1];
+        return;
+    }
+    if (event[0] === 2)
+        requests.delete(id);
+    request.callback(...event);
 };
-const trustedAccessor = () => Object.getOwnPropertyDescriptor({ get isTrusted() { return eventSlot(this).trusted; } }, "isTrusted").get;
-class WorkerEvent {
-    constructor(type, options) {
-        if (!arguments.length)
-            throw new TypeError("Failed to construct 'Event': 1 argument required");
-        options = options || {};
-        eventSlots.set(this, {
-            type: String(type), bubbles: !!options.bubbles, cancelable: !!options.cancelable, composed: !!options.composed,
-            defaultPrevented: false, trusted: false, target: null, currentTarget: null, eventPhase: 0,
-            timeStamp: performance.now(), stopped: false, immediate: false,
-        });
-        Object.defineProperty(this, "isTrusted", { get: trustedAccessor(), enumerable: true, configurable: false });
-    }
-    get type() { return eventSlot(this).type; }
-    get target() { return eventSlot(this).target; }
-    get currentTarget() { return eventSlot(this).currentTarget; }
-    get srcElement() { return eventSlot(this).target; }
-    get eventPhase() { return eventSlot(this).eventPhase; }
-    get bubbles() { return eventSlot(this).bubbles; }
-    get cancelable() { return eventSlot(this).cancelable; }
-    get defaultPrevented() { return eventSlot(this).defaultPrevented; }
-    get composed() { return eventSlot(this).composed; }
-    get timeStamp() { return eventSlot(this).timeStamp; }
-    get returnValue() { return !eventSlot(this).defaultPrevented; }
-    set returnValue(value) { if (!value) this.preventDefault(); }
-    get cancelBubble() { return eventSlot(this).stopped; }
-    set cancelBubble(value) { if (value) eventSlot(this).stopped = true; }
-    preventDefault() {
-        const state = eventSlot(this);
-        if (state.cancelable)
-            state.defaultPrevented = true;
-    }
-    stopPropagation() { eventSlot(this).stopped = true; }
-    stopImmediatePropagation() {
-        const state = eventSlot(this);
-        state.stopped = true;
-        state.immediate = true;
-    }
-    composedPath() {
-        const state = eventSlot(this);
-        return state.currentTarget ? [state.currentTarget] : [];
-    }
-}
-for (const [name, value] of [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]]) {
-    const descriptor = { value, enumerable: true };
-    Object.defineProperty(WorkerEvent, name, descriptor);
-    Object.defineProperty(WorkerEvent.prototype, name, descriptor);
-}
-class WorkerMessageEvent extends WorkerEvent {
-    constructor(type, options) {
-        super(type, options);
-        options = options || {};
-        Object.assign(eventSlot(this), {
-            data: options.data === undefined ? null : options.data,
-            origin: options.origin === undefined ? "" : String(options.origin),
-            lastEventId: options.lastEventId === undefined ? "" : String(options.lastEventId),
-            source: options.source || null,
-            ports: Object.freeze(Array.from(options.ports || [])),
-        });
-    }
-}
-for (const name of ["data", "origin", "lastEventId", "source", "ports"]) {
-    const get = Object.getOwnPropertyDescriptor({ get [name]() {
-        const state = eventSlot(this);
-        if (!(name in state))
-            throw new TypeError("Illegal invocation");
-        return state[name];
-    } }, name).get;
-    Object.defineProperty(WorkerMessageEvent.prototype, name, { get, enumerable: true, configurable: true });
-}
-for (const constructor of [WorkerEvent, WorkerMessageEvent]) {
-    for (const key of Object.getOwnPropertyNames(constructor.prototype)) {
-        const member = Object.getOwnPropertyDescriptor(constructor.prototype, key);
-        if (key !== "constructor" && member.configurable && !member.enumerable)
-            Object.defineProperty(constructor.prototype, key, { enumerable: true });
-    }
-}
-Object.defineProperty(WorkerEvent, "name", { value: "Event" });
-Object.defineProperty(WorkerMessageEvent, "name", { value: "MessageEvent" });
-const dispatch = event => {
-    const state = eventSlot(event);
-    state.target = state.currentTarget = global;
-    state.eventPhase = 2;
-    try {
-        const callbacks = listeners.get(event.type);
-        for (const item of callbacks ? callbacks.slice() : []) {
-            if (!callbacks.includes(item))
-                continue;
-            if (item.once)
-                global.removeEventListener(event.type, item.callback, item.capture);
-            if (typeof item.callback === "function")
-                item.callback.call(global, event);
-            else if (typeof item.callback.handleEvent === "function")
-                item.callback.handleEvent(event);
-            if (state.immediate)
-                break;
+const flushDeferredEvents = () => {
+    while (deferredEvents.length)
+        receiveRequestEvent(deferredEvents.shift());
+};
+const waitForResponse = id => {
+    let head = null;
+    const chunks = [];
+    for (;;) {
+        const message = mh.waitNetwork();
+        if (message === undefined)
+            return null;
+        if (message[0] !== id) {
+            if (!deferredEvents.length)
+                setTimeout(flushDeferredEvents, 0);
+            deferredEvents.push(message);
+            continue;
         }
-        const handler = global["on" + event.type];
-        if (typeof handler === "function")
-            handler.call(global, event);
-        return !state.defaultPrevented;
-    } finally {
-        state.currentTarget = null;
-        state.eventPhase = 0;
+        const [, event, status, headerText, address, buffer, type, , statusText] = message;
+        if (event === 0)
+            head = [status, headerText, statusText, address, type];
+        else if (event === 1)
+            chunks.push(new Uint8Array(buffer));
+        else if (event === 2) {
+            if (status || !head)
+                return null;
+            const body = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.byteLength, 0));
+            let offset = 0;
+            for (const chunk of chunks) {
+                body.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            return [...head.slice(0, 4), body.buffer, head[4]];
+        }
     }
 };
-const { href, origin, scheme, host: hostnameAndPort, hostname, port, pathname, search, hash } = host.location();
-const platformObject = (tag, properties) => {
-    const object = Object.assign(host.platformObject(), properties);
-    Object.defineProperty(object, Symbol.toStringTag, { value: tag });
-    return Object.freeze(object);
-};
-const location = platformObject("WorkerLocation", {
-    href, origin, protocol: scheme + ":", host: hostnameAndPort, hostname, port: String(port), pathname, search, hash,
-    toString() { return href; }
+const broadcastCallbacks = new Map();
+let nextBroadcast = 1;
+Object.assign(mh, {
+    broadcastActive() { return true; },
+    broadcastOpen(name, callback) {
+        const id = nextBroadcast++;
+        if (mh.sendNetwork(["broadcast", "open", id, name]) !== 0)
+            throw domException("Too many broadcast channels", "QuotaExceededError");
+        broadcastCallbacks.set(id, callback);
+        return id;
+    },
+    broadcastPost(id, name, graph) {
+        const status = mh.sendNetwork(["broadcast", "post", id, name, graph]);
+        if (status === 1)
+            throw domException("The broadcast message could not be cloned", "DataCloneError");
+        if (status !== 0)
+            throw domException("The broadcast message queue is full", "QuotaExceededError");
+    },
+    broadcastClose(id) {
+        if (broadcastCallbacks.delete(id))
+            mh.sendNetwork(["broadcast", "close", id]);
+    },
+    portDocumentActive() { return true; },
+    captureBlobUrl() { return undefined; },
+    createBlobUrl(type, buffer) {
+        const address = mh.blobAddress();
+        if (mh.sendNetwork(["createBlobUrl", type, buffer, address]) !== 0)
+            throw domException("Object URL storage is unavailable", "QuotaExceededError");
+        return address;
+    },
+    revokeBlobUrl(address) { mh.sendNetwork(["revokeBlobUrl", address]); },
+    request(method, url, headers, body, callback, options, streaming, blob, scripted, synchronous, lastEventId) {
+        const id = nextRequest++;
+        const sent = { ...options, referrer: options.referrer ?? href };
+        if (mh.sendNetwork(["request", id, method, url, headers, body, sent, !!scripted]) !== 0)
+            return synchronous ? null : 0;
+        if (synchronous)
+            return waitForResponse(id);
+        requests.set(id, { callback, uploaded: 0 });
+        return id;
+    },
+    abort(id) {
+        if (requests.delete(id))
+            mh.sendNetwork(["abort", id]);
+    },
+    requestPause(id, paused, peak) {
+        if (requests.has(id))
+            mh.sendNetwork(["pause", id, paused, peak]);
+    },
+    requestUploaded(id) { return requests.get(id)?.uploaded ?? 0; },
 });
-const navigatorData = host.navigator();
-Object.freeze(navigatorData.languages);
-const navigator = platformObject("WorkerNavigator", navigatorData);
-const now = host.now;
-const timeOrigin = now();
-const evaluate = global.eval;
-const timer = repeat => function (handler, delay = 0, ...args) {
-    if (!arguments.length)
-        throw new TypeError("Expected a timer handler.");
-    let callback = handler;
-    if (typeof handler !== "function") {
-        const source = `${handler}`;
-        callback = () => { evaluate(source); };
-    }
-    delay = Number(delay);
-    return host.timer(callback, Number.isFinite(delay) ? Math.min(2147483647, Math.max(0, Math.trunc(delay))) : 0, args, repeat);
+
+const refreshListeners = target => {
+    refreshAbortRetention(target);
+    refreshBroadcastRetention(target);
 };
-class Headers {
-    #list = [];
-    constructor(init) {
-        if (init == null)
-            return;
-        const entries = init instanceof Headers ? init.#list : Array.isArray(init) || typeof init[Symbol.iterator] === "function" ? init : Object.entries(init);
-        for (const pair of entries) {
-            const items = Array.from(pair);
-            if (items.length !== 2)
-                throw new TypeError("Header pairs must contain a name and a value.");
-            this.append(items[0], items[1]);
-        }
+const noteListener = () => false;
+const passiveByDefault = () => false;
+const prepareHandler = () => {};
+const eventReceiver = target => target ?? globalThis;
+const isEventReceiver = target => target === globalThis || target instanceof EventTarget;
+const foreignReceiver = () => undefined;
+const activateEventTarget = () => undefined;
+)js"
+#include "script/event_target_prelude.inc"
+R"js(
+const visiblePath = path => path.slice();
+)js"
+#include "script/event_prelude.inc"
+R"js(
+const callHandler = (target, event, state) => {
+    const handler = handlers.get(target)?.get(state.type);
+    if (typeof handler !== "function")
+        return;
+    if (state.type === "error" && target === global && event instanceof ErrorEvent) {
+        if (handler.call(target, event.message, event.filename, event.lineno, event.colno, event.error) === true)
+            event.preventDefault();
+    } else if (handler.call(target, event) === false) {
+        event.preventDefault();
     }
-    append(name, value) { this.#list.push([String(name).toLowerCase(), String(value).trim()]); }
-    set(name, value) { this.delete(name); this.append(name, value); }
-    delete(name) { const key = String(name).toLowerCase(); this.#list = this.#list.filter(pair => pair[0] !== key); }
-    get(name) {
-        const key = String(name).toLowerCase();
-        const values = this.#list.filter(pair => pair[0] === key).map(pair => pair[1]);
-        return values.length ? values.join(", ") : null;
-    }
-    has(name) { const key = String(name).toLowerCase(); return this.#list.some(pair => pair[0] === key); }
-    forEach(callback, self) { for (const [name, value] of this.entries()) callback.call(self, value, name, this); }
-    entries() {
-        const names = Array.from(new Set(this.#list.map(pair => pair[0]))).sort();
-        return names.map(name => [name, this.get(name)])[Symbol.iterator]();
-    }
-    keys() { return Array.from(this.entries(), pair => pair[0])[Symbol.iterator](); }
-    values() { return Array.from(this.entries(), pair => pair[1])[Symbol.iterator](); }
-    getSetCookie() { return []; }
-    [Symbol.iterator]() { return this.entries(); }
-}
-Object.defineProperty(Headers.prototype, Symbol.toStringTag, { value: "Headers", configurable: true });
-const extractBody = body => {
-    if (body == null)
-        return null;
-    if (body instanceof ArrayBuffer)
-        return { bytes: body.slice(0), type: "" };
-    if (ArrayBuffer.isView(body))
-        return { bytes: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength), type: "" };
-    return { bytes: host.encodeUtf8(String(body)), type: "text/plain;charset=UTF-8" };
 };
-const networkResponse = Symbol();
-class Response {
-    #status;
-    #statusText;
-    #headers;
-    #url = "";
-    #redirected = false;
-    #type = "default";
-    #body;
-    #used = false;
-    constructor(body = null, init = undefined) {
-        if (init === networkResponse) {
-            this.#status = body.status;
-            this.#statusText = body.statusText;
-            this.#headers = new Headers(body.headers);
-            this.#url = body.url;
-            this.#redirected = body.redirected;
-            this.#type = body.type;
-            this.#body = body.body;
+const callListener = (target, event, state, entry) => {
+    try {
+        if (entry.handler) {
+            callHandler(target, event, state);
             return;
         }
-        init = init ?? {};
-        const status = init.status === undefined ? 200 : Number(init.status);
-        if (!Number.isInteger(status) || status < 200 || status > 599)
-            throw new RangeError("Invalid response status.");
-        const extracted = extractBody(body);
-        if (extracted && [101, 103, 204, 205, 304].includes(status))
-            throw new TypeError("Response status does not allow a body.");
-        this.#status = status;
-        this.#statusText = init.statusText === undefined ? "" : String(init.statusText);
-        this.#headers = new Headers(init.headers);
-        this.#body = extracted ? extracted.bytes : null;
-        if (extracted?.type && !this.#headers.has("content-type"))
-            this.#headers.set("content-type", extracted.type);
+        if (entry.once)
+            target.removeEventListener(state.type, entry.callback, entry.capture);
+        state.passive = entry.passive;
+        const callback = entry.callback;
+        if (typeof callback === "function") {
+            callback.call(target, event);
+            return;
+        }
+        const handleEvent = callback.handleEvent;
+        if (typeof handleEvent !== "function")
+            throw new TypeError("The event listener has no callable handleEvent member.");
+        Reflect.apply(handleEvent, callback, [event]);
+    } catch (error) {
+        idbListenerFailed(event);
+        reportError(error);
+    } finally {
+        state.passive = false;
+        if (state.trusted)
+            mh.runMicrotasks();
     }
-    get status() { return this.#status; }
-    get ok() { return this.#status >= 200 && this.#status < 300; }
-    get statusText() { return this.#statusText; }
-    get headers() { return this.#headers; }
-    get url() { return this.#url; }
-    get redirected() { return this.#redirected; }
-    get type() { return this.#type; }
-    get bodyUsed() { return this.#used; }
-    #consume() {
-        if (this.#used)
-            return Promise.reject(new TypeError("Response body is already used."));
-        if (!this.#body)
-            return Promise.resolve(new ArrayBuffer(0));
-        this.#used = true;
-        const body = this.#body;
-        this.#body = null;
-        return Promise.resolve(body);
-    }
-    arrayBuffer() { return this.#consume(); }
-    text() { return this.#consume().then(buffer => host.decodeUtf8(buffer)); }
-    json() { return this.text().then(text => JSON.parse(text)); }
-    clone() {
-        if (this.#used)
-            throw new TypeError("Response body is already used.");
-        return new Response({
-            status: this.#status, statusText: this.#statusText, headers: this.#headers, url: this.#url,
-            redirected: this.#redirected, type: this.#type, body: this.#body && this.#body.slice(0)
-        }, networkResponse);
-    }
-    static error() {
-        return new Response({ status: 0, statusText: "", headers: null, url: "", redirected: false, type: "error", body: null }, networkResponse);
-    }
-    static json(data, init = undefined) {
-        const text = JSON.stringify(data);
-        if (text === undefined)
-            throw new TypeError("The value cannot be serialized as JSON.");
-        const headers = new Headers(init?.headers);
-        if (!headers.has("content-type"))
-            headers.set("content-type", "application/json");
-        return new Response(text, Object.assign({}, init, { headers }));
-    }
-    static redirect(url, status = 302) {
-        status = Number(status);
-        if (![301, 302, 303, 307, 308].includes(status))
-            throw new RangeError("Invalid redirect status.");
-        return new Response(null, { status, headers: [["location", String(url)]] });
-    }
-}
-Object.defineProperty(Response.prototype, Symbol.toStringTag, { value: "Response", configurable: true });
-const maximumFetches = 8;
-const pendingFetches = new Map();
-const queuedFetches = [];
-let nextFetch = 1;
-const startFetch = entry => {
-    pendingFetches.set(entry.request.id, entry);
-    if (host.fetch(entry.request) !== 0)
-        finishFetch(entry.request.id, { error: "Failed to fetch" });
 };
-const finishFetch = (id, result) => {
-    const entry = pendingFetches.get(id);
+const dispatch = (target, event) => {
+    const state = eventSlot(event);
+    const path = [target];
+    if (state.type === "error" || state.type === "abort") {
+        for (let parent = idbEvents.get(target); parent; parent = idbEvents.get(parent))
+            path.push(parent);
+    }
+    Object.assign(state, { dispatching: true, target, path });
+    const visit = (index, capture) => {
+        if (state.stopped || index && !capture && !state.bubbles)
+            return;
+        state.currentTarget = path[index];
+        state.eventPhase = !index ? 2 : capture ? 1 : 3;
+        for (const entry of listeners.get(path[index])?.get(state.type) ?? []) {
+            if (!state.immediate && !entry.removed && entry.capture === capture)
+                callListener(path[index], event, state, entry);
+        }
+    };
+    for (let index = path.length - 1; index >= 0; --index)
+        visit(index, true);
+    for (let index = 0; index < path.length; ++index)
+        visit(index, false);
+    Object.assign(state, { dispatching: false, currentTarget: null, eventPhase: 0, path: null, stopped: false, immediate: false });
+    return !state.defaultPrevented;
+};
+let reportingError = false;
+const reportError = error => {
+    if (!reportingError) {
+        reportingError = true;
+        try {
+            const [message, filename, lineno, colno] = mh.errorSite(error);
+            if (!dispatch(global, trustEvent(new ErrorEvent("error", { cancelable: true, message, filename, lineno, colno, error }))))
+                return;
+        } finally {
+            reportingError = false;
+        }
+    }
+    mh.reportError(error);
+};
+const exposedHandler = (target, type) => handlers.get(target)?.get(type) ?? null;
+const assignHandler = setHandler;
+const installHandlers = (target, names) => {
+    for (const name of names)
+        getter(target, "on" + name, function () { return exposedHandler(this ?? global, name); }, function (value) { assignHandler(this ?? global, name, value); });
+};
+const baseAddress = () => href;
+const resolveAddress = address => mh.urlParts(address, href)?.[0] ?? null;
+const formSource = form => {
+    if (form !== undefined)
+        throw new TypeError("Expected an HTML form");
+    return [];
+};
+const responseDocuments = null;
+const windowPlatform = null;
+let cryptoKeys = null;
+const timeOrigin = mh.now();
+const performance = Object.freeze({ now: () => mh.now() - timeOrigin, timeOrigin: Date.now() });
+)js"
+#include "script/data_prelude.inc"
+#include "script/request_prelude.inc"
+#include "script/image_data_prelude.inc"
+#include "script/port_prelude.inc"
+#include "script/clone_prelude.inc"
+#include "script/lock_prelude.inc"
+#include "script/broadcast_prelude.inc"
+R"js(
+mh.origin = () => origin;
+)js"
+#include "script/idb_prelude.inc"
+R"js(
+const lockQueries = new Map();
+const lockOperations = {
+    check() {
+        if (origin === "null")
+            throw domException("Locks are not available for this origin.", "SecurityError");
+    },
+    request(...values) { mh.sendNetwork(["lock", "request", ...values]); },
+    release(id) { mh.sendNetwork(["lock", "release", id]); },
+    query(callback) {
+        const id = nextLockRequest++;
+        lockQueries.set(id, callback);
+        mh.sendNetwork(["lock", "query", id]);
+    },
+};
+const receiveLockEvent = ([kind, id, value]) => {
+    if (kind === "notice") {
+        receiveLock(id, value);
+        return;
+    }
+    const callback = lockQueries.get(id);
+    lockQueries.delete(id);
+    callback(value);
+};
+const portRelay = createPortRelay(1, message => { mh.sendNetwork(["port", ...message]); });
+
+const socketEntries = new Map();
+let nextSocket = 1;
+const sendSocket = (id, ...message) => mh.sendNetwork(["socket", id, ...message]);
+const queueSocketMessage = (id, data, size) => {
+    const entry = socketEntries.get(id);
     if (!entry)
         return;
-    pendingFetches.delete(id);
-    if (result.error !== undefined)
-        entry.reject(new TypeError(String(result.error)));
-    else
-        entry.resolve(new Response(result.type === "opaque" || result.type === "opaqueredirect" ? Object.assign({}, result, { body: null }) : result, networkResponse));
-    while (pendingFetches.size < maximumFetches && queuedFetches.length)
-        startFetch(queuedFetches.shift());
+    entry.queued += size;
+    sendSocket(id, "send", data, size);
 };
-const standardMethods = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"];
-const fetch = (input, init = undefined) => new Promise((resolve, reject) => {
-    init = init ?? {};
-    let method = init.method === undefined ? "GET" : String(init.method);
-    if (standardMethods.includes(method.toUpperCase()))
-        method = method.toUpperCase();
-    if (["CONNECT", "TRACE", "TRACK"].includes(method.toUpperCase()))
-        throw new TypeError("Forbidden request method.");
-    const headers = new Headers(init.headers);
-    const extracted = extractBody(init.body);
-    if (extracted && (method === "GET" || method === "HEAD"))
-        throw new TypeError("Request with GET or HEAD method cannot have a body.");
-    if (extracted?.type && !headers.has("content-type"))
-        headers.set("content-type", extracted.type);
-    const request = {
-        id: nextFetch++, base: href, url: String(input), method, headers: Array.from(headers), body: extracted ? extracted.bytes : null,
-        mode: init.mode === undefined ? "cors" : String(init.mode),
-        credentials: init.credentials === undefined ? "same-origin" : String(init.credentials),
-        cache: init.cache === undefined ? "default" : String(init.cache),
-        redirect: init.redirect === undefined ? "follow" : String(init.redirect)
-    };
-    const entry = { request, resolve, reject };
-    if (pendingFetches.size < maximumFetches)
-        startFetch(entry);
-    else
-        queuedFetches.push(entry);
+const createSockets = native => ({
+    resolveUrl: address => native.resolveUrl(address, href),
+    open(address, protocols, callback) {
+        const id = nextSocket++;
+        socketEntries.set(id, { callback, queued: 0, sent: 0 });
+        sendSocket(id, "open", address, protocols);
+        return id;
+    },
+    sendText(id, text) { queueSocketMessage(id, text, utf8Encode(text).length); },
+    sendBinary(id, data) {
+        queueSocketMessage(id, ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data, data.byteLength);
+    },
+    close(id, code, reason) { sendSocket(id, "close", code, reason); },
+    bufferedAmount(id) {
+        const entry = socketEntries.get(id);
+        return entry ? entry.queued - entry.sent : 0;
+    },
 });
-Object.assign(global, {
-    Event: WorkerEvent, MessageEvent: WorkerMessageEvent, onmessage: null, onmessageerror: null, onerror: null,
-    Headers, Response, fetch,
-    navigator, location, origin: location.origin,
-    name: host.name(),
-    performance: Object.freeze({ now: () => now() - timeOrigin, timeOrigin: Date.now() }),
-    close: host.close,
-    postMessage(value, options) {
+const receiveSocketEvent = ([id, kind, ...values]) => {
+    const entry = socketEntries.get(id);
+    if (!entry)
+        return;
+    if (kind === "sent") {
+        [entry.sent] = values;
+        return;
+    }
+    entry.callback(kind, ...values);
+    if (kind === 4)
+        socketEntries.delete(id);
+};
+
+class FileReaderSync {
+    readAsArrayBuffer(blob) { return blobBuffer(blob); }
+    readAsText(blob, label = undefined) { return blobText(blob, label); }
+    readAsDataURL(blob) { return blobDataUrl(blob); }
+    readAsBinaryString(blob) { return binaryString(new Uint8Array(blobBuffer(blob))); }
+}
+Object.defineProperty(FileReaderSync.prototype, Symbol.toStringTag, { configurable: true, value: "FileReaderSync" });
+
+const platformInstance = (constructor, members) => {
+    for (const [name, value] of Object.entries(members))
+        Object.defineProperty(constructor.prototype, name, { get() { return value; }, enumerable: true, configurable: true });
+    Object.defineProperty(constructor.prototype, Symbol.toStringTag, { value: constructor.name, configurable: true });
+    return Object.create(constructor.prototype);
+};
+const WorkerLocation = interfaceObject("WorkerLocation");
+const location = platformInstance(WorkerLocation, { href, origin, protocol: scheme + ":", host, hostname, port: String(port), pathname, search, hash });
+method(WorkerLocation.prototype, "toString", function toString() { return this.href; });
+const WorkerNavigator = interfaceObject("WorkerNavigator");
+const navigatorValues = mh.navigator();
+Object.freeze(navigatorValues.languages);
+const navigatorLanguages = navigatorValues.languages;
+const navigator = platformInstance(WorkerNavigator, secure ? { ...navigatorValues, locks: lockManager } : navigatorValues);
+
+const transferList = options => options === undefined || options === null ? []
+    : Array.from(typeof options[Symbol.iterator] === "function" ? options : options.transfer ?? []);
+const WorkerGlobalScope = interfaceObject("WorkerGlobalScope", EventTarget);
+const DedicatedWorkerGlobalScope = interfaceObject("DedicatedWorkerGlobalScope", WorkerGlobalScope);
+for (const constructor of [WorkerGlobalScope, DedicatedWorkerGlobalScope])
+    Object.defineProperty(constructor.prototype, Symbol.toStringTag, { value: constructor.name, configurable: true });
+Object.setPrototypeOf(global, DedicatedWorkerGlobalScope.prototype);
+installHandlers(global, ["message", "messageerror", "error"]);
+const scope = {
+    addEventListener(type, callback, options) { EventTarget.prototype.addEventListener.call(this ?? global, type, callback, options); },
+    removeEventListener(type, callback, options) { EventTarget.prototype.removeEventListener.call(this ?? global, type, callback, options); },
+    dispatchEvent(event) { return EventTarget.prototype.dispatchEvent.call(this ?? global, event); },
+    postMessage(message, options) {
         if (!arguments.length)
             throw new TypeError("postMessage requires a value.");
-        const transfer = options == null ? [] : typeof options[Symbol.iterator] === "function" ? Array.from(options) : Array.from(options.transfer || []);
-        const seen = new Set();
-        for (const item of transfer) {
-            if (!(item instanceof ArrayBuffer) || seen.has(item))
-                throw new DOMException("Invalid transferable.", "DataCloneError");
-            try { new Uint8Array(item); }
-            catch { throw new DOMException("Detached transferable buffer.", "DataCloneError"); }
-            seen.add(item);
-        }
-        const status = host.send(value);
+        const packet = preparePortMessage(message, transferList(options), DOMException);
+        const ports = portRelay.reserve(packet.endpoints.length);
+        const status = mh.send([packet.graph, ports]);
         if (status === 1)
-            throw new DOMException("The value could not be cloned.", "DataCloneError");
+            throw domException("The value could not be cloned.", "DataCloneError");
         if (status === 2)
-            throw new DOMException("Worker message queue is full.", "QuotaExceededError");
-        for (const item of transfer)
-            host.detach(item);
+            throw domException("Worker message queue is full.", "QuotaExceededError");
+        packet.commit();
+        portRelay.depart(ports, packet.endpoints);
     },
-    addEventListener(type, callback, options) {
-        type = String(type);
-        if (callback == null || (typeof callback !== "function" && typeof callback !== "object"))
-            return;
-        const capture = typeof options === "boolean" ? options : !!options?.capture;
-        let callbacks = listeners.get(type);
-        if (!callbacks) {
-            callbacks = [];
-            listeners.set(type, callbacks);
-        }
-        if (!callbacks.some(item => item.callback === callback && item.capture === capture))
-            callbacks.push({ callback, capture, once: !!options?.once });
-    },
-    removeEventListener(type, callback, options) {
-        const callbacks = listeners.get(String(type));
-        const capture = typeof options === "boolean" ? options : !!options?.capture;
-        const index = callbacks ? callbacks.findIndex(item => item.callback === callback && item.capture === capture) : -1;
-        if (index >= 0)
-            callbacks.splice(index, 1);
-    },
-    dispatchEvent: dispatch,
-    setTimeout: timer(false),
-    setInterval: timer(true),
-    clearTimeout: host.clearTimer,
-    clearInterval: host.clearTimer,
+    importScripts(...addresses) { mh.importScripts(addresses.map(address => `${address}`)); },
+    close() { mh.close(); },
+    fetch, setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, reportError,
     queueMicrotask(callback) {
         if (typeof callback !== "function")
             throw new TypeError("Expected a microtask callback.");
-        Promise.resolve().then(callback);
-    }
-});
-Object.defineProperty(global, "self", { get: () => global, configurable: true });
-host.register((kind, data) => {
-    if (kind === 2) {
-        if (data && typeof data === "object")
-            finishFetch(data.id, data);
+        Promise.resolve().then(() => callback()).catch(reportError);
+    },
+    structuredClone(value, options) { return cloneStructured(value, options); },
+};
+for (const [name, value] of Object.entries(scope))
+    method(global, name, value);
+for (const [name, value] of Object.entries({ self: global, location, navigator, performance, origin, name: mh.name(), isSecureContext: secure, crossOriginIsolated: false }))
+    Object.defineProperty(global, name, { value, enumerable: true, configurable: true, writable: name === "name" || name === "origin" || name === "performance" });
+getter(global, "indexedDB", () => indexedDB);
+const interfaces = {
+    BroadcastChannel, EventTarget, Event, CustomEvent, MessageEvent, ProgressEvent, PromiseRejectionEvent, ErrorEvent, QuotaExceededError,
+    WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation, WorkerNavigator,
+    URL, URLSearchParams, Headers, Request, Response, FormData, TextEncoder, TextDecoder, AbortSignal, AbortController,
+    IDBFactory, IDBDatabase, IDBRequest, IDBOpenDBRequest, IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBKeyRange, IDBVersionChangeEvent,
+    Blob, File, FileReader, FileReaderSync, ImageData, MessageChannel, MessagePort,
+    XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget,
+    ...(secure ? { Lock, LockManager } : {}),
+};
+for (const [name, value] of Object.entries(interfaces)) {
+    Object.defineProperty(global, name, { value, writable: true, configurable: true });
+    if (!Object.hasOwn(value.prototype, Symbol.toStringTag))
+        Object.defineProperty(value.prototype, Symbol.toStringTag, { value: name, configurable: true });
+}
+
+for (const name of streamInterfaces)
+    mh.defineLazy(global, name, () => webStreams()[name]);
+
+const notifiedRejections = new WeakSet();
+const reportRejection = ([promise, reason, handled]) => {
+    if (handled && !notifiedRejections.delete(promise))
+        return;
+    if (!handled)
+        notifiedRejections.add(promise);
+    const event = new PromiseRejectionEvent(handled ? "rejectionhandled" : "unhandledrejection", { promise, reason, cancelable: !handled });
+    if (dispatch(global, trustEvent(event)) && !handled)
+        mh.reportError(reason);
+};
+mh.register((kind, data) => {
+    switch (kind) {
+    case 2:
+        flushDeferredEvents();
+        receiveRequestEvent(data);
+        return;
+    case 3:
+        reportRejection(data);
+        return;
+    case 4:
+        data.catch(reportError);
         return;
     }
-    const event = new WorkerMessageEvent(kind ? "messageerror" : "message", { data });
-    eventSlot(event).trusted = true;
-    dispatch(event);
-});
+    let event;
+    try {
+        event = kind ? new MessageEvent("messageerror") : receivedMessage(unpackPortMessage(data[0], portRelay.arrivals(data[1])));
+    } catch {
+        event = new MessageEvent("messageerror");
+    }
+    dispatch(global, trustEvent(event));
+}, (evaluated, namespace) => evaluated.then(() => namespace), reportError,
+    { registerCryptoKeys(operations) { cryptoKeys = operations; }, dispatchTrusted: (target, event) => dispatch(target, trustEvent(event)), ...responseStorage, createSockets, fetchEventStream, serializeMessage, installHandlers });
 })(globalThis);
 )js"

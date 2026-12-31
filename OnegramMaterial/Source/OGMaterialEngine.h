@@ -7,6 +7,7 @@
 
 @protocol OGMaterialImageSource;
 
+class OGMaterialFrameClock;
 class QObject;
 class QQmlComponent;
 class QQmlEngine;
@@ -23,6 +24,7 @@ public:
 
     QQmlEngine *qmlEngine() const;
     void prepareComponent(const QString &name, void (^completion)(void) = nil);
+    void setContentMoving(bool moving);
 
     static QWindow *hostWindowForView(UIView *view);
     static void setViewVisible(QQuickView *view, bool visible);
@@ -35,5 +37,6 @@ private:
     OGMaterialEngine();
 
     QQmlEngine *m_engine;
+    OGMaterialFrameClock *m_frameClock;
     QHash<QString, QQmlComponent *> m_preparedComponents;
 };

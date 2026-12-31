@@ -7,6 +7,7 @@
  */
 
 #import "TGNotificationMessageLabel.h"
+#import "TGEmojiText.h"
 
 @implementation TGNotificationMessageLabel
 
@@ -19,7 +20,7 @@
 
 - (void)drawTextInRect:(CGRect)__unused rect
 {
-    if (iosMajorVersion() < 7)
+    if (iosMajorVersion() < 7 || TGEmojiTextNeedsReplacement(self.text))
     {
         [super drawTextInRect:[self textRectForBounds:self.bounds limitedToNumberOfLines:2]];
     }

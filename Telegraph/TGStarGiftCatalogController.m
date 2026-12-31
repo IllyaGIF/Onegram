@@ -17,7 +17,7 @@
     TGProfileGridView *_gridView;
     UILabel *_balanceLabel;
     UILabel *_emptyLabel;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     SMetaDisposable *_giftsDisposable;
     SMetaDisposable *_balanceDisposable;
 }
@@ -109,7 +109,7 @@
     _emptyLabel.hidden = true;
     [self.view addSubview:_emptyLabel];
 
-    _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     _activityIndicator.hidesWhenStopped = true;
     [self.view addSubview:_activityIndicator];
 

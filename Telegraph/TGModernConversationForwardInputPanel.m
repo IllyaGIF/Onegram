@@ -3,6 +3,8 @@
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 #import "TGDatabase.h"
+#import "TGForwardOptions.h"
+#import "TGInputPanelOptionsHint.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernButton.h"
 
@@ -29,6 +31,7 @@ typedef enum {
     UIView *_lineView;
     UILabel *_nameLabel;
     UILabel *_contentLabel;
+    bool _showsOptionsHint;
 }
 
 @end
@@ -255,9 +258,6 @@ typedef enum {
     self = [super init];
     if (self != nil)
     {
-        _messages = messages;
-        _completeGroups = completeGroups;
-        
         self.backgroundColor = nil;
         self.opaque = false;
         
@@ -281,12 +281,7 @@ typedef enum {
         _nameLabel.textColor = color;
         _nameLabel.font = TGSystemFontOfSize(14.5f);
         
-        _nameLabel.text = [TGModernConversationForwardInputPanel titleForMessages:messages];
         [self addSubview:_nameLabel];
-        
-        bool breakInTheMiddle = false;
-        NSString *text = [TGModernConversationForwardInputPanel textForMessages:messages breakInTheMiddle:&breakInTheMiddle];
-        NSLineBreakMode lineBreakMode = breakInTheMiddle ? NSLineBreakByTruncatingMiddle : NSLineBreakByTruncatingTail;
         
         UIColor *mediaTextColor = UIColorRGB(0x8c8c92);
         
@@ -295,11 +290,78 @@ typedef enum {
         _contentLabel.opaque = false;
         _contentLabel.textColor = mediaTextColor;
         _contentLabel.font = TGSystemFontOfSize(14.5f);
-        _contentLabel.text = text;
-        _contentLabel.lineBreakMode = lineBreakMode;
         [self addSubview:_contentLabel];
+        
+        _options = [TGForwardOptions optionsForMessage:messages.count == 0 ? nil : messages[0]];
+        [self setMessages:messages completeGroups:completeGroups];
+        
+        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
+        [self scheduleOptionsHint];
     }
     return self;
+}
+
+- (void)setMessages:(NSArray *)messages completeGroups:(NSSet *)completeGroups
+{
+    _messages = messages;
+    _completeGroups = completeGroups;
+    [self updateLabels];
+}
+
+- (void)setOptions:(TGForwardOptions *)options
+{
+    _options = options;
+    [self updateLabels];
+}
+
+- (void)updateLabels
+{
+    _nameLabel.text = _messages.count == 1 ? TGLocalized(@"Conversation.ForwardOptions.ForwardTitleSingle") : [effectiveLocalization() getPluralized:@"Conversation.ForwardOptions.ForwardTitle" count:(int32_t)_messages.count];
+    
+    bool breakInTheMiddle = false;
+    _contentLabel.text = [self contentTextWithBreakInTheMiddle:&breakInTheMiddle];
+    _contentLabel.lineBreakMode = breakInTheMiddle ? NSLineBreakByTruncatingMiddle : NSLineBreakByTruncatingTail;
+    [self setNeedsLayout];
+}
+
+- (NSString *)contentTextWithBreakInTheMiddle:(bool *)breakInTheMiddle
+{
+    if (_showsOptionsHint)
+        return [TGInputPanelOptionsHint textForKind:TGInputPanelOptionsHintForward];
+    if (_options.hideNames)
+        return TGLocalized(@"Conversation.ForwardOptions.SenderNamesRemoved");
+    
+    NSString *authors = [TGModernConversationForwardInputPanel titleForMessages:_messages];
+    if (_messages.count != 1)
+        return [[NSString alloc] initWithFormat:TGLocalized(@"Conversation.ForwardFrom"), authors];
+    NSString *text = [TGModernConversationForwardInputPanel textForMessages:_messages breakInTheMiddle:breakInTheMiddle] ?: @"";
+    return authors.length == 0 ? text : [[NSString alloc] initWithFormat:@"%@: %@", authors, text];
+}
+
+- (void)scheduleOptionsHint
+{
+    __weak TGModernConversationForwardInputPanel *weakSelf = self;
+    [TGInputPanelOptionsHint scheduleForKind:TGInputPanelOptionsHintForward present:^bool
+    {
+        __strong TGModernConversationForwardInputPanel *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.window == nil)
+            return false;
+        strongSelf->_showsOptionsHint = true;
+        [TGInputPanelOptionsHint fadeLabel:strongSelf->_contentLabel changes:^
+        {
+            [strongSelf updateLabels];
+            [strongSelf layoutIfNeeded];
+        }];
+        return true;
+    }];
+}
+
+- (void)tapped:(UITapGestureRecognizer *)__unused recognizer
+{
+    _showsOptionsHint = false;
+    [self updateLabels];
+    if (_pressed)
+        _pressed();
 }
 
 - (void)setPallete:(TGConversationAssociatedInputPanelPallete *)pallete

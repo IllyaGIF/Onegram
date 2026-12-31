@@ -7,10 +7,12 @@
 #import "TGAppDelegate.h"
 #import "TGApplication.h"
 #import "TGOnegramSettings.h"
+#import "TGPresentation.h"
 
 @interface NSObject (TGOnegramMatterhornBrowser)
 
 - (void)openAddress:(NSString *)address;
+- (void)setToolbarBackgroundColor:(UIColor *)backgroundColor separatorColor:(UIColor *)separatorColor buttonColor:(UIColor *)buttonColor;
 - (void)closeMiniApp;
 
 @end
@@ -89,6 +91,8 @@ static NSString *const TGOnegramWebPortPackage = @"/var/lib/dpkg/info/me.lululab
     UIViewController *browser = [[browserClass alloc] init];
     browser.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Done") style:UIBarButtonItemStyleDone target:browser action:@selector(closeMiniApp)];
     TGNavigationController *navigation = [TGNavigationController navigationControllerWithControllers:@[browser]];
+    TGPresentationPallete *pallete = TGPresentation.current.pallete;
+    [browser setToolbarBackgroundColor:pallete.barBackgroundColor separatorColor:pallete.barSeparatorColor buttonColor:pallete.accentColor];
     [browser view];
     [browser openAddress:url.absoluteString];
     [parentController presentViewController:navigation animated:true completion:nil];

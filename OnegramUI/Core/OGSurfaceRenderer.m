@@ -355,8 +355,7 @@ static NSString *OGSurfaceDiskCacheDirectory(void)
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^
     {
-        NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
-        NSString *build = [NSString stringWithFormat:@"r%d-%@", OGSurfaceRendererRevision, [info objectForKey:@"CFBundleShortVersionString"] ?: @"0"];
+        NSString *build = [NSString stringWithFormat:@"r%d-%@", OGSurfaceRendererRevision, OGPlatformBuildIdentifier()];
         NSString *root = [[NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) objectAtIndex:0] stringByAppendingPathComponent:@"OGSurfaceCache"];
         directory = [root stringByAppendingPathComponent:[build description]];
         [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -1143,6 +1142,14 @@ static CGRect OGSurfaceTextureContentsRect(OGSurfaceStyle *style)
     return (CGFloat)[aspect doubleValue];
 }
 
+- (unsigned long long)textureFileSizeForStyle:(OGSurfaceStyle *)style
+{
+    if ([style.textureAssetName length] == 0)
+        return 0;
+    NSString *path = [_assets pathForImageNamed:style.textureAssetName inDirectory:style.textureResourceDirectory scale:NULL];
+    return [path length] == 0 ? 0 : [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL] fileSize];
+}
+
 - (OGSurfaceTexture *)textureForStyle:(OGSurfaceStyle *)style pixelWidth:(NSInteger)pixelWidth
 {
     if ([style.textureAssetName length] == 0 || pixelWidth <= 0)
@@ -1159,7 +1166,7 @@ static CGRect OGSurfaceTextureContentsRect(OGSurfaceStyle *style)
     NSString *texturePath = nil;
     if ([assetPath length] != 0)
     {
-        unsigned long long assetSize = [[[NSFileManager defaultManager] attributesOfItemAtPath:assetPath error:NULL] fileSize];
+        unsigned long long assetSize = [self textureFileSizeForStyle:style];
         texturePath = OGSurfaceDiskCachePath([NSString stringWithFormat:@"texture|%@|%@|%llu|%@|%ld", style.textureResourceDirectory ?: @"", [assetPath lastPathComponent], assetSize, contentsIdentity, (long)pixelWidth]);
         texture = OGSurfaceLoadDiskTexture(texturePath, pixelWidth);
         if (texture != nil)
@@ -1244,7 +1251,7 @@ static CGRect OGSurfaceTextureContentsRect(OGSurfaceStyle *style)
     if (cachedImage != nil)
         return cachedImage;
 
-    NSString *diskIdentity = [NSString stringWithFormat:@"%@|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.1f", identity, size.width, size.height, bodyFrame.origin.x, bodyFrame.origin.y, bodyFrame.size.width, bodyFrame.size.height, scale];
+    NSString *diskIdentity = [NSString stringWithFormat:@"%@|%llu|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.1f", identity, [self textureFileSizeForStyle:style], size.width, size.height, bodyFrame.origin.x, bodyFrame.origin.y, bodyFrame.size.width, bodyFrame.size.height, scale];
     return [self cachedImageForKey:key diskIdentity:diskIdentity render:^UIImage *
     {
         return [self renderImageWithStyle:style size:size bodyFrame:bodyFrame scale:scale];

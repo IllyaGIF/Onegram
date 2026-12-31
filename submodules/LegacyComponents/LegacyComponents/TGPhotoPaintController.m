@@ -27,6 +27,10 @@
 #import "TGPaintRadialBrush.h"
 #import "TGPaintEllipticalBrush.h"
 #import "TGPaintNeonBrush.h"
+#import "TGPaintArrowBrush.h"
+#import "TGPaintBlurBrush.h"
+#import "TGImageBlur.h"
+#import "TGPhotoPaintEyedropperView.h"
 #import "TGPaintCanvas.h"
 #import "TGPaintingWrapperView.h"
 #import "TGPaintState.h"
@@ -130,6 +134,8 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
 #endif
     
     SMetaDisposable *_faceDetectorDisposable;
+    SMetaDisposable *_eyedropperImageDisposable;
+    TGPhotoPaintEyedropperView *_eyedropperView;
     NSArray *_faces;
     
     id<LegacyComponentsContext> _context;
@@ -160,7 +166,9 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
         [
             [[TGPaintRadialBrush alloc] init],
             [[TGPaintEllipticalBrush alloc] init],
-            [[TGPaintNeonBrush alloc] init]
+            [[TGPaintNeonBrush alloc] init],
+            [[TGPaintArrowBrush alloc] init],
+            [[TGPaintBlurBrush alloc] init]
         ];
         _selectedTextFont = [[TGPhotoPaintFont availableFonts] firstObject];
         _selectedStroke = true;
@@ -183,6 +191,7 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
 {
     [_actionHandle reset];
     [_faceDetectorDisposable dispose];
+    [_eyedropperImageDisposable dispose];
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
     [_playerItemDisposable dispose];
 #endif
@@ -319,6 +328,13 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
             [strongSelf presentBrushSettingsView];
     };
     
+    void (^eyedropperPressed)(void) = ^
+    {
+        __strong TGPhotoPaintController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf presentEyedropper];
+    };
+    
     void (^beganColorPicking)(void) = ^
     {
         __strong TGPhotoPaintController *strongSelf = weakSelf;
@@ -355,6 +371,7 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
     _portraitSettingsView.changedColor = changedColor;
     _portraitSettingsView.finishedColorPicking = finishedColorPicking;
     _portraitSettingsView.settingsPressed = settingsPressed;
+    _portraitSettingsView.eyedropperPressed = eyedropperPressed;
     OGCompatLayerSetRasterizationScale(_portraitSettingsView.layer, TGScreenScaling());
     _portraitSettingsView.interfaceOrientation = UIInterfaceOrientationPortrait;
     [_portraitToolsWrapperView addSubview:_portraitSettingsView];
@@ -364,6 +381,7 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
     _landscapeSettingsView.changedColor = changedColor;
     _landscapeSettingsView.finishedColorPicking = finishedColorPicking;
     _landscapeSettingsView.settingsPressed = settingsPressed;
+    _landscapeSettingsView.eyedropperPressed = eyedropperPressed;
     OGCompatLayerSetRasterizationScale(_landscapeSettingsView.layer, TGScreenScaling());
     _landscapeSettingsView.interfaceOrientation = UIInterfaceOrientationLandscapeLeft;
     [_landscapeToolsWrapperView addSubview:_landscapeSettingsView];
@@ -476,6 +494,8 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
 
 - (void)handleTabAction:(TGPhotoEditorTab)tab
 {
+    [self dismissEyedropper];
+    
     switch (tab)
     {
         case TGPhotoEditorStickerTab:
@@ -693,7 +713,7 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
     if ([view isKindOfClass:[TGPhotoTextEntityView class]])
     {
         TGPaintSwatch *textSwatch = ((TGPhotoPaintTextEntity *)view.entity).swatch;
-        [self setCurrentSwatch:[TGPaintSwatch swatchWithColor:textSwatch.color colorLocation:textSwatch.colorLocaton brushWeight:_portraitSettingsView.swatch.brushWeight] sender:nil];
+        [self setCurrentSwatch:[textSwatch swatchWithBrushWeight:_portraitSettingsView.swatch.brushWeight] sender:nil];
     }
     
     _entitySelectionView = [view createSelectionView];
@@ -1342,7 +1362,13 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
 
 - (TGPaintBrushPreview *)brushPreview
 {
-    if ([_brushes.firstObject previewImage] != nil)
+    bool hasAllPreviewImages = true;
+    for (TGPaintBrush *brush in [self availableBrushes])
+    {
+        if (brush.previewImage == nil)
+            hasAllPreviewImages = false;
+    }
+    if (hasAllPreviewImages)
         return nil;
     
     if (_brushPreview == nil)
@@ -1351,9 +1377,166 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
     return _brushPreview;
 }
 
+- (NSArray *)availableBrushes
+{
+    if (self.intent != TGPhotoEditorControllerVideoIntent)
+        return _brushes;
+    
+    NSMutableArray *brushes = [[NSMutableArray alloc] init];
+    for (TGPaintBrush *brush in _brushes)
+    {
+        if (!brush.blur)
+            [brushes addObject:brush];
+    }
+    return brushes;
+}
+
+- (UIImage *)_displayedPhotoImage
+{
+    PGPhotoEditor *photoEditor = _photoEditor;
+    return photoEditor.readyForProcessing ? [photoEditor currentResultImage] : nil;
+}
+
+- (UIImage *)_drawingImageWithEntities:(bool)withEntities
+{
+    CGSize size = TGFitSize(_painting.size, TGPhotoEditorResultImageMaximumSize());
+    UIImage *image = _painting.isEmpty ? nil : [_painting imageWithSize:size andData:NULL];
+    if (withEntities && _entitiesContainerView.entitiesCount > 0)
+        image = [_entitiesContainerView imageInRect:_entitiesContainerView.bounds background:image];
+    return image;
+}
+
+- (CGAffineTransform)_transformForImageOfSize:(CGSize)imageSize inView:(UIView *)sourceView toView:(UIView *)targetView outputScale:(CGFloat)outputScale
+{
+    CGSize sourceSize = sourceView.bounds.size;
+    CGPoint origin = [targetView convertPoint:CGPointZero fromView:sourceView];
+    CGPoint horizontal = TGPaintSubtractPoints([targetView convertPoint:CGPointMake(sourceSize.width, 0.0f) fromView:sourceView], origin);
+    CGPoint vertical = TGPaintSubtractPoints([targetView convertPoint:CGPointMake(0.0f, sourceSize.height) fromView:sourceView], origin);
+    CGAffineTransform transform = CGAffineTransformMake(horizontal.x / imageSize.width, horizontal.y / imageSize.width, vertical.x / imageSize.height, vertical.y / imageSize.height, origin.x, origin.y);
+    return CGAffineTransformConcat(transform, CGAffineTransformMakeScale(outputScale, outputScale));
+}
+
+- (void)_drawImage:(UIImage *)image transform:(CGAffineTransform)transform
+{
+    if (image == nil)
+        return;
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSaveGState(context);
+    CGContextConcatCTM(context, transform);
+    [image drawInRect:CGRectMake(0.0f, 0.0f, image.size.width, image.size.height)];
+    CGContextRestoreGState(context);
+}
+
+- (UIImage *)_blurredCanvasImage
+{
+    const CGFloat visibleSide = 320.0f;
+    const CGFloat maximumSide = 1024.0f;
+    const CGFloat edgeExtension = 0.1f;
+    const NSInteger blurPasses = 2;
+    
+    UIImage *photoImage = [self _displayedPhotoImage];
+    CGSize canvasSize = _canvasView.bounds.size;
+    CGSize previewSize = _previewView.bounds.size;
+    if (photoImage == nil || canvasSize.width < 1.0f || canvasSize.height < 1.0f || previewSize.width < 1.0f || previewSize.height < 1.0f)
+        return nil;
+    
+    CGFloat outputScale = MIN(visibleSide / MAX(previewSize.width, previewSize.height), maximumSide / MAX(canvasSize.width, canvasSize.height));
+    CGSize outputSize = CGSizeMake(MAX(1.0f, floor(canvasSize.width * outputScale)), MAX(1.0f, floor(canvasSize.height * outputScale)));
+    CGSize imageSize = photoImage.size;
+    CGAffineTransform photoTransform = [self _transformForImageOfSize:imageSize inView:_previewView toView:_canvasView outputScale:outputScale];
+    CGAffineTransform extendedTransform = CGAffineTransformTranslate(photoTransform, -imageSize.width * edgeExtension, -imageSize.height * edgeExtension);
+    extendedTransform = CGAffineTransformScale(extendedTransform, 1.0f + edgeExtension * 2.0f, 1.0f + edgeExtension * 2.0f);
+    
+    UIGraphicsBeginImageContextWithOptions(outputSize, false, 1.0f);
+    [self _drawImage:photoImage transform:extendedTransform];
+    [self _drawImage:photoImage transform:photoTransform];
+    [[self _drawingImageWithEntities:false] drawInRect:CGRectMake(0.0f, 0.0f, outputSize.width, outputSize.height)];
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    void *pixels = CGBitmapContextGetData(context);
+    if (pixels != NULL)
+    {
+        for (NSInteger pass = 0; pass < blurPasses; pass++)
+            telegramFastBlur((int)CGBitmapContextGetWidth(context), (int)CGBitmapContextGetHeight(context), (int)CGBitmapContextGetBytesPerRow(context), pixels);
+    }
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
+- (void)presentEyedropper
+{
+    [self dismissEyedropper];
+    
+    TGPhotoEditorController *editorController = (TGPhotoEditorController *)self.parentViewController;
+    if (self.intent != TGPhotoEditorControllerVideoIntent)
+    {
+        [self _presentEyedropperWithPhotoImage:[self _displayedPhotoImage]];
+        return;
+    }
+    if (![editorController isKindOfClass:[TGPhotoEditorController class]] || editorController.requestOriginalScreenSizeImage == nil)
+        return;
+    
+    PGPhotoEditor *photoEditor = _photoEditor;
+    NSTimeInterval position = photoEditor.trimStartValue;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
+    if (_player != nil)
+        position = CMTimeGetSeconds(_player.currentTime);
+#endif
+    if (_eyedropperImageDisposable == nil)
+        _eyedropperImageDisposable = [[SMetaDisposable alloc] init];
+    __weak TGPhotoPaintController *weakSelf = self;
+    SSignal *imageSignal = [[editorController.requestOriginalScreenSizeImage(self.item, position) filter:^bool(id image)
+    {
+        return [image isKindOfClass:[UIImage class]] && !((UIImage *)image).degraded;
+    }] take:1];
+    [_eyedropperImageDisposable setDisposable:[[imageSignal deliverOn:[SQueue mainQueue]] startWithNext:^(UIImage *image)
+    {
+        __strong TGPhotoPaintController *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf->_dismissing)
+            return;
+        UIImage *croppedImage = TGPhotoEditorCrop(image, nil, photoEditor.cropOrientation, photoEditor.cropRotation, photoEditor.cropRect, photoEditor.cropMirrored, TGPhotoEditorScreenImageMaxSize(), photoEditor.originalSize, true);
+        [strongSelf _presentEyedropperWithPhotoImage:croppedImage];
+    }]];
+}
+
+- (void)_presentEyedropperWithPhotoImage:(UIImage *)photoImage
+{
+    CGSize previewSize = _previewView.bounds.size;
+    if (photoImage == nil || previewSize.width < 1.0f || previewSize.height < 1.0f)
+        return;
+    
+    UIGraphicsBeginImageContextWithOptions(previewSize, true, 1.0f);
+    [photoImage drawInRect:CGRectMake(0.0f, 0.0f, previewSize.width, previewSize.height)];
+    UIImage *drawingImage = [self _drawingImageWithEntities:true];
+    if (drawingImage != nil)
+        [self _drawImage:drawingImage transform:[self _transformForImageOfSize:drawingImage.size inView:_canvasView toView:_previewView outputScale:1.0f]];
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    
+    [self dismissEyedropper];
+    [self hideMenu];
+    _eyedropperView = [[TGPhotoPaintEyedropperView alloc] initWithFrame:self.view.bounds image:image imageFrame:[self.view convertRect:_previewView.bounds fromView:_previewView]];
+    _eyedropperView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak TGPhotoPaintController *weakSelf = self;
+    _eyedropperView.completed = ^(UIColor *color)
+    {
+        __strong TGPhotoPaintController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf setCurrentSwatch:[strongSelf->_portraitSettingsView swatchWithCustomColor:color] sender:nil];
+    };
+    [self.view addSubview:_eyedropperView];
+}
+
+- (void)dismissEyedropper
+{
+    [_eyedropperImageDisposable setDisposable:nil];
+    [_eyedropperView dismiss];
+    _eyedropperView = nil;
+}
+
 - (void)presentBrushSettingsView
 {
-    TGPhotoBrushSettingsView *view = [[TGPhotoBrushSettingsView alloc] initWithBrushes:_brushes preview:[self brushPreview]];
+    TGPhotoBrushSettingsView *view = [[TGPhotoBrushSettingsView alloc] initWithBrushes:[self availableBrushes] preview:[self brushPreview]];
     [view setBrush:_painting.brush];
     
     __weak TGPhotoPaintController *weakSelf = self;
@@ -1365,6 +1548,14 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
         
         if (strongSelf->_canvasView.state.eraser && brush.lightSaber)
             brush = strongSelf->_brushes.firstObject;
+        
+        if (brush.blur)
+        {
+            UIImage *blurredImage = [strongSelf _blurredCanvasImage];
+            [strongSelf->_painting setBlurredImage:blurredImage];
+            if (blurredImage == nil)
+                brush = strongSelf->_brushes.firstObject;
+        }
         
         [strongSelf->_canvasView setBrush:brush];
         
@@ -1907,6 +2098,9 @@ const CGFloat TGPhotoPaintStickerKeyboardSize = 260.0f;
 
 - (void)updateLayout:(UIInterfaceOrientation)orientation
 {
+    if (_eyedropperView != nil && !CGSizeEqualToSize(_eyedropperView.frame.size, _eyedropperView.initialSize))
+        [self dismissEyedropper];
+    
     if ([self inFormSheet] || [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad)
     {
         _landscapeToolsWrapperView.hidden = true;

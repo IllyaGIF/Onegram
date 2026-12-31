@@ -1,18 +1,16 @@
 #include "media/hls_http.h"
 #include "media/hls.h"
 #include "platform/clock.h"
+#include "platform/entropy.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <poll.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -20,51 +18,45 @@
 namespace mh::media {
 namespace {
 
-constexpr usize workerCount = 2;
-constexpr usize maxGenerations = 128;
-constexpr u64 generationLifetimeUs = 120000000;
-constexpr usize maxServers = 4;
+constexpr usize workerCount = 4;
+constexpr usize workerStack = 128 * 1024;
+constexpr int waitingPollMs = 40;
+constexpr u64 paddingIntervalUs = 1000000;
+constexpr usize maxServers = 16;
 pthread_mutex_t serverCountMutex = PTHREAD_MUTEX_INITIALIZER;
 usize serverCount = 0;
 
-struct RetainedSegment {
-    Ref<HlsSegmentData> data;
-    u64 touched { 0 };
-};
-
-struct Generation {
-    Ref<HlsSnapshot> snapshot;
-    Vector<RetainedSegment, Pool::Image> segments;
-    u64 touched { 0 };
-};
-
 class Server {
 public:
-    explicit Server(Ref<MseSession> session) : playlist(move(session)) {}
     ~Server() { stop(); }
-    bool start();
+    bool start(usize threads = workerCount);
     void stop();
-    bool url(char*, usize);
+    void show(Ref<HlsStream>);
+    void showPlaylist(Vector<u8, Pool::Image>&&);
+    bool address(HlsAddress&);
+    bool isBroken() const { return __atomic_load_n(&broken, __ATOMIC_ACQUIRE); }
 
 private:
-    static void* workerEntry(void*);
+    static void workerEntry(void*);
     void worker();
     void serve(int);
-    Ref<HlsSnapshot> refresh();
-    bool findSegment(u64, u64, Ref<HlsSnapshot>&, Ref<HlsSegmentData>&);
-    void cleanup(u64);
-    HlsPlaylist playlist;
+    void sendPlaylist(int, const Vector<u8, Pool::Image>&, bool head);
+    void sendSegment(int, HlsStream&, u64 generation, u64 index, bool head, bool chunked);
+    void markBroken() { __atomic_store_n(&broken, true, __ATOMIC_RELEASE); }
+    bool isCurrent(u64 generation);
+    Ref<HlsStream> stream(u64 generation);
     platform::Mutex mutex;
-    platform::Mutex refreshMutex;
-    Generation generations[maxGenerations];
-    pthread_t workers[workerCount] {};
-    int active[workerCount] { -1, -1 };
-    usize workersStarted { 0 };
+    Ref<HlsStream> current;
+    Vector<u8, Pool::Image> playlist;
+    u64 currentGeneration { 0 };
+    platform::Thread workers[workerCount];
+    int active[workerCount] { -1, -1, -1, -1 };
     int listener { -1 };
     u16 port { 0 };
     bool stopping { false };
     bool counted { false };
-    char prefix[48] {};
+    bool broken { false };
+    char prefix[40] {};
 };
 
 bool timeoutUntil(int fd, int option, u64 deadline)
@@ -107,13 +99,6 @@ void simpleResponse(int fd, int status, const char* message, const char* extra =
         sendAll(fd, header, static_cast<usize>(count));
 }
 
-void rangeError(int fd, usize size)
-{
-    char extra[128];
-    snprintf(extra, sizeof(extra), "Content-Range: bytes */%zu\r\nAccept-Ranges: bytes\r\n", size);
-    simpleResponse(fd, 416, "Range Not Satisfiable", extra);
-}
-
 bool number(const char*& cursor, u64& value)
 {
     if (*cursor < '0' || *cursor > '9')
@@ -128,7 +113,25 @@ bool number(const char*& cursor, u64& value)
     return true;
 }
 
-bool Server::start()
+bool sendChunk(int fd, const Vector<u8, Pool::Image>& bytes, bool chunked)
+{
+    if (!chunked)
+        return sendAll(fd, bytes.data(), bytes.size());
+    char size[24];
+    const int length = snprintf(size, sizeof(size), "%zx\r\n", bytes.size());
+    return sendAll(fd, size, static_cast<usize>(length)) && sendAll(fd, bytes.data(), bytes.size()) && sendAll(fd, "\r\n", 2);
+}
+
+bool peerClosed(int fd)
+{
+    pollfd wait { fd, POLLIN, 0 };
+    if (poll(&wait, 1, waitingPollMs) <= 0)
+        return false;
+    char byte;
+    return (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) || recv(fd, &byte, 1, 0) <= 0;
+}
+
+bool Server::start(usize threads)
 {
     pthread_mutex_lock(&serverCountMutex);
     if (serverCount < maxServers) {
@@ -138,13 +141,17 @@ bool Server::start()
     pthread_mutex_unlock(&serverCountMutex);
     if (!counted)
         return false;
-    char path[128];
-    if (!playlist.address(0, path, sizeof(path)))
+    u8 random[16];
+    if (!platform::fillRandom(random, sizeof(random)))
         return false;
-    const char* slash = strchr(path + 1, '/');
-    if (!slash || static_cast<usize>(slash - path + 1) >= sizeof(prefix))
-        return false;
-    memcpy(prefix, path, slash - path + 1);
+    static constexpr char digits[] = "0123456789abcdef";
+    char* cursor = prefix;
+    *cursor++ = '/';
+    for (const u8 byte : random) {
+        *cursor++ = digits[byte >> 4];
+        *cursor++ = digits[byte & 15];
+    }
+    *cursor = '/';
     listener = socket(AF_INET, SOCK_STREAM, 0);
     if (listener < 0)
         return false;
@@ -162,8 +169,8 @@ bool Server::start()
     if (getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) < 0)
         return false;
     port = ntohs(address.sin_port);
-    for (; workersStarted < workerCount; ++workersStarted) {
-        if (pthread_create(&workers[workersStarted], nullptr, workerEntry, this) != 0)
+    for (usize index = 0; index < threads; ++index) {
+        if (!workers[index].start(workerEntry, this, workerStack, "matterhorn.media"))
             return false;
     }
     return true;
@@ -183,9 +190,9 @@ void Server::stop()
                 shutdown(fd, SHUT_RDWR);
         }
     }
-    for (usize index = 0; index < workersStarted; ++index)
-        pthread_join(workers[index], nullptr);
-    workersStarted = 0;
+    for (auto& thread : workers)
+        thread.join();
+    current.reset();
     if (listener >= 0) {
         close(listener);
         listener = -1;
@@ -198,22 +205,46 @@ void Server::stop()
     }
 }
 
-bool Server::url(char* output, usize capacity)
+void Server::show(Ref<HlsStream> stream)
 {
-    if (!output || !capacity || !port)
-        return false;
-    int written = snprintf(output, capacity, "http://127.0.0.1:%u%s0/index.m3u8", port, prefix);
-    if (written < 0 || static_cast<usize>(written) >= capacity) {
-        output[0] = 0;
-        return false;
-    }
-    return true;
+    platform::MutexLocker lock(mutex);
+    current = move(stream);
+    ++currentGeneration;
 }
 
-void* Server::workerEntry(void* context)
+void Server::showPlaylist(Vector<u8, Pool::Image>&& text)
+{
+    platform::MutexLocker lock(mutex);
+    playlist = move(text);
+    ++currentGeneration;
+}
+
+bool Server::address(HlsAddress& address)
+{
+    platform::MutexLocker lock(mutex);
+    if (!current && playlist.isEmpty())
+        return false;
+    const int written = snprintf(address.url, sizeof(address.url), "http://127.0.0.1:%u%s%llu/index.m3u8", port, prefix,
+        static_cast<unsigned long long>(currentGeneration));
+    address.origin = current ? current->origin() : 0;
+    return written > 0 && static_cast<usize>(written) < sizeof(address.url);
+}
+
+bool Server::isCurrent(u64 generation)
+{
+    platform::MutexLocker lock(mutex);
+    return !stopping && current && generation == currentGeneration;
+}
+
+Ref<HlsStream> Server::stream(u64 generation)
+{
+    platform::MutexLocker lock(mutex);
+    return generation == currentGeneration ? current : Ref<HlsStream>();
+}
+
+void Server::workerEntry(void* context)
 {
     static_cast<Server*>(context)->worker();
-    return nullptr;
 }
 
 void Server::worker()
@@ -229,20 +260,20 @@ void Server::worker()
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
-            return;
+            return markBroken();
         }
         if (!ready)
             continue;
         if (!(wait.revents & POLLIN)) {
             if (wait.revents & (POLLERR | POLLHUP | POLLNVAL))
-                return;
+                return markBroken();
             continue;
         }
         int fd = accept(listener, nullptr, nullptr);
         if (fd < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
-            return;
+            return markBroken();
         }
         int clientFlags = fcntl(fd, F_GETFL, 0);
         if (clientFlags < 0 || fcntl(fd, F_SETFL, clientFlags & ~O_NONBLOCK) < 0
@@ -278,98 +309,6 @@ void Server::worker()
         }
         close(fd);
     }
-}
-
-void Server::cleanup(u64 now)
-{
-    for (auto& entry : generations) {
-        if (entry.snapshot && now - entry.touched >= generationLifetimeUs) {
-            entry.snapshot.reset();
-            entry.segments.clear();
-        } else {
-            for (usize index = 0; index < entry.segments.size();) {
-                if (now - entry.segments[index].touched >= generationLifetimeUs)
-                    entry.segments.remove(index);
-                else
-                    ++index;
-            }
-        }
-    }
-}
-
-Ref<HlsSnapshot> Server::refresh()
-{
-    platform::MutexLocker refreshLock(refreshMutex);
-    {
-        platform::MutexLocker lock(mutex);
-        cleanup(platform::monotonicMicroseconds());
-    }
-    auto current = playlist.snapshot();
-    if (!current)
-        return {};
-    platform::MutexLocker lock(mutex);
-    const u64 now = platform::monotonicMicroseconds();
-    cleanup(now);
-    Generation* selected = nullptr;
-    for (auto& entry : generations) {
-        if (entry.snapshot && entry.snapshot->identity() == current->identity()) {
-            selected = &entry;
-            break;
-        }
-        if (!entry.snapshot && !selected)
-            selected = &entry;
-    }
-    if (!selected)
-        return {};
-    usize newSegments = 0;
-    for (const auto& data : current->segments()) {
-        bool found = false;
-        for (const auto& retained : selected->segments)
-            found = found || retained.data->sequence() == data->sequence();
-        if (!found)
-            ++newSegments;
-    }
-    if (newSegments > 256 - selected->segments.size())
-        return {};
-    for (const auto& data : current->segments()) {
-        RetainedSegment* found = nullptr;
-        for (auto& retained : selected->segments) {
-            if (retained.data->sequence() == data->sequence()) {
-                found = &retained;
-                break;
-            }
-        }
-        if (!found) {
-            auto& added = selected->segments.emplace();
-            added.data = data;
-            found = &added;
-        }
-        found->touched = now;
-    }
-    selected->snapshot = current;
-    selected->touched = now;
-    return current;
-}
-
-bool Server::findSegment(u64 identity, u64 sequence, Ref<HlsSnapshot>& snapshot, Ref<HlsSegmentData>& segment)
-{
-    platform::MutexLocker lock(mutex);
-    const u64 now = platform::monotonicMicroseconds();
-    cleanup(now);
-    for (auto& entry : generations) {
-        if (entry.snapshot && entry.snapshot->identity() == identity) {
-            for (auto& retained : entry.segments) {
-                if (retained.data->sequence() == sequence) {
-                    entry.touched = retained.touched = now;
-                    snapshot = entry.snapshot;
-                    segment = retained.data;
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
-    return false;
 }
 
 void Server::serve(int fd)
@@ -413,6 +352,7 @@ void Server::serve(int fd)
         simpleResponse(fd, 400, "Bad Request");
         return;
     }
+    const bool chunked = !strcmp(version + 1, "HTTP/1.1");
     *version = 0;
     usize prefixLength = strlen(prefix);
     if (strncmp(path, prefix, prefixLength)) {
@@ -420,8 +360,8 @@ void Server::serve(int fd)
         return;
     }
     const char* cursor = path + prefixLength;
-    u64 identity = 0;
-    if (!number(cursor, identity) || *cursor++ != '/') {
+    u64 generation = 0;
+    if (!number(cursor, generation) || *cursor++ != '/') {
         simpleResponse(fd, 404, "Not Found");
         return;
     }
@@ -431,90 +371,59 @@ void Server::serve(int fd)
         simpleResponse(fd, 404, "Not Found");
         return;
     }
-    Ref<HlsSnapshot> snapshot;
-    Ref<HlsSegmentData> segment;
-    if (isPlaylist) {
-        snapshot = refresh();
-        if (!snapshot) {
-            simpleResponse(fd, 503, "Service Unavailable", "Retry-After: 1\r\n");
-            return;
-        }
-        if (snapshot->identity() != identity) {
-            char location[256];
-            snprintf(location, sizeof(location), "Location: %s%llu/index.m3u8\r\nCache-Control: no-store\r\n", prefix,
-                static_cast<unsigned long long>(snapshot->identity()));
-            simpleResponse(fd, 302, "Found", location);
-            return;
-        }
-    } else {
-        if (!findSegment(identity, sequence, snapshot, segment)) {
-            simpleResponse(fd, 404, "Not Found");
-            return;
-        }
+    if (!playlist.isEmpty() && isPlaylist && generation == 1)
+        return sendPlaylist(fd, playlist, head);
+    const auto source = stream(generation);
+    if (!source || (!isPlaylist && !source->contains(sequence))) {
+        simpleResponse(fd, 404, "Not Found");
+        return;
     }
-    const Vector<u8, Pool::Image>* body = isPlaylist ? &snapshot->playlist() : &segment->data();
-    usize begin = 0;
-    usize end = body->size();
-    bool partial = false;
-    char* header = lineEnd + 2;
-    while (*header && strncmp(header, "\r\n", 2)) {
-        char* next = strstr(header, "\r\n");
-        if (!next) {
-            simpleResponse(fd, 400, "Bad Request");
+    if (!isPlaylist)
+        return sendSegment(fd, *source, generation, sequence, head, chunked);
+    Vector<u8, Pool::Image> body;
+    source->playlist(body);
+    sendPlaylist(fd, body, head);
+}
+
+void Server::sendPlaylist(int fd, const Vector<u8, Pool::Image>& body, bool head)
+{
+    char header[256];
+    const int length = snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.size());
+    if (sendAll(fd, header, static_cast<usize>(length)) && !head)
+        sendAll(fd, body.data(), body.size());
+}
+
+void Server::sendSegment(int fd, HlsStream& stream, u64 generation, u64 index, bool head, bool chunked)
+{
+    char header[256];
+    const int length = snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        chunked ? "Transfer-Encoding: chunked\r\n" : "");
+    if (!sendAll(fd, header, static_cast<usize>(length)) || head)
+        return;
+    HlsStream::Segment segment(index, stream.hasVideo(), stream.hasAudio());
+    Vector<u8, Pool::Image> output;
+    u64 lastSent = platform::monotonicMicroseconds();
+    while (isCurrent(generation)) {
+        output.resize(0);
+        const auto result = stream.read(segment, output);
+        if (result == HlsStream::Read::Failed)
             return;
-        }
-        *next = 0;
-        if (!head && !strncasecmp(header, "Range:", 6)) {
-            const char* range = header + 6;
-            while (*range == ' ' || *range == '\t')
-                ++range;
-            if (partial || strncmp(range, "bytes=", 6)) {
-                rangeError(fd, body->size());
+        const u64 now = platform::monotonicMicroseconds();
+        if (output.isEmpty() && result == HlsStream::Read::Waiting && now - lastSent >= paddingIntervalUs)
+            HlsStream::appendPadding(output);
+        if (!output.isEmpty()) {
+            if (!sendChunk(fd, output, chunked))
                 return;
-            }
-            range += 6;
-            if (strchr(range, ',')) {
-                header = next + 2;
-                continue;
-            }
-            u64 first = 0, last = 0;
-            if (*range == '-') {
-                ++range;
-                if (!number(range, last) || *range || !last || !end) {
-                    rangeError(fd, body->size());
-                    return;
-                }
-                begin = last >= end ? 0 : end - static_cast<usize>(last);
-            } else {
-                if (!number(range, first) || *range++ != '-' || first >= end) {
-                    rangeError(fd, body->size());
-                    return;
-                }
-                begin = static_cast<usize>(first);
-                if (*range) {
-                    if (!number(range, last) || *range || last < first) {
-                        rangeError(fd, body->size());
-                        return;
-                    }
-                    if (last < end - 1)
-                        end = static_cast<usize>(last) + 1;
-                }
-            }
-            partial = true;
+            lastSent = now;
         }
-        header = next + 2;
+        if (result == HlsStream::Read::Finished) {
+            if (chunked)
+                sendAll(fd, "0\r\n\r\n", 5);
+            return;
+        }
+        if (result == HlsStream::Read::Waiting && peerClosed(fd))
+            return;
     }
-    char response[512];
-    int count;
-    if (partial) {
-        count = snprintf(response, sizeof(response), "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\nContent-Length: %zu\r\nContent-Range: bytes %zu-%zu/%zu\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            isPlaylist ? "application/vnd.apple.mpegurl" : "video/mp2t", end - begin, begin, end - 1, body->size());
-    } else {
-        count = snprintf(response, sizeof(response), "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            isPlaylist ? "application/vnd.apple.mpegurl" : "video/mp2t", end - begin);
-    }
-    if (count > 0 && static_cast<usize>(count) < sizeof(response) && sendAll(fd, response, static_cast<usize>(count)) && !head)
-        sendAll(fd, body->data() + begin, end - begin);
 }
 
 void destroyServer(void* opaque)
@@ -526,47 +435,73 @@ void destroyServer(void* opaque)
 
 }
 
-bool openHlsHttp(u32 id, const void* owner, char* url, usize capacity)
+bool openHlsHttp(u32 id, const void* owner, i64 target, HlsAddress& address)
 {
     auto session = findMseSession(id, owner);
-    if (!session || !url || !capacity)
+    auto stream = HlsStream::create(session, target);
+    if (!stream)
         return false;
     u64 epoch = 0;
+    Server* broken = nullptr;
     {
         platform::MutexLocker lock(session->mutex);
         if (session->closed)
             return false;
-        if (session->hlsServer)
-            return static_cast<Server*>(session->hlsServer)->url(url, capacity);
+        if (auto* server = static_cast<Server*>(session->hlsServer)) {
+            if (!server->isBroken()) {
+                server->show(move(stream));
+                return server->address(address);
+            }
+            broken = server;
+            session->hlsServer = nullptr;
+        }
         epoch = session->hlsEpoch;
     }
+    if (broken)
+        destroyServer(broken);
     void* storage = memory::tryAllocate(Pool::Image, sizeof(Server));
     if (!storage)
         return false;
-    auto* candidate = constructAt<Server>(storage, session);
-    if (!candidate->start()) {
-        destroyServer(candidate);
-        return false;
-    }
-    bool result = false;
-    bool installed = false;
-    {
+    auto* server = constructAt<Server>(storage);
+    if (server->start()) {
         platform::MutexLocker lock(session->mutex);
-        if (!session->closed && session->hlsEpoch == epoch) {
-            auto* server = static_cast<Server*>(session->hlsServer);
-            if (server) {
-                result = server->url(url, capacity);
-            } else if (candidate->url(url, capacity)) {
-                session->hlsServer = candidate;
-                session->closeHlsServer = destroyServer;
-                installed = true;
-                result = true;
-            }
+        if (!session->closed && session->hlsEpoch == epoch && !session->hlsServer) {
+            session->hlsServer = server;
+            session->closeHlsServer = destroyServer;
+            server->show(move(stream));
+            return server->address(address);
         }
     }
-    if (!installed)
-        destroyServer(candidate);
-    return result;
+    destroyServer(server);
+    return false;
+}
+
+void* openHlsPlaylist(Vector<u8, Pool::Image>&& playlist, HlsAddress& address)
+{
+    void* storage = memory::tryAllocate(Pool::Image, sizeof(Server));
+    if (!storage)
+        return nullptr;
+    auto* server = constructAt<Server>(storage);
+    server->showPlaylist(move(playlist));
+    if (server->start(1) && server->address(address))
+        return server;
+    destroyServer(server);
+    return nullptr;
+}
+
+void closeHlsPlaylist(void* server)
+{
+    destroyServer(server);
+}
+
+void closeHlsStream(u32 id, const void* owner)
+{
+    auto session = findMseSession(id, owner);
+    if (!session)
+        return;
+    platform::MutexLocker lock(session->mutex);
+    if (auto* server = static_cast<Server*>(session->hlsServer))
+        server->show({});
 }
 
 }

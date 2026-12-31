@@ -49,5 +49,6 @@
 
 - (TGModernViewStorage *)viewStorage;
 - (TGPresentation *)presentation;
+- (void)conversationDateHeaderPressed:(int)date;
 
 @end

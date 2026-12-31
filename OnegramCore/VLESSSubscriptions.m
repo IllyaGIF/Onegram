@@ -420,6 +420,33 @@ static BOOL VLIntervalPassed(NSTimeInterval since, NSTimeInterval interval, NSTi
     return status == errSecSuccess;
 }
 
+- (NSDictionary *)transferableState {
+    @synchronized (self) {
+        return [[[self currentState] retain] autorelease];
+    }
+}
+
+- (BOOL)mergeTransferredState:(NSDictionary *)transferred error:(NSString **)error {
+    @synchronized (self) {
+        if (![self stateAvailable:error]) return NO;
+        if (!VLValidState(transferred)) { if (error) *error = @"Повреждены настройки VLESS"; return NO; }
+        NSMutableDictionary *state = [NSMutableDictionary dictionaryWithDictionary:transferred];
+        for (NSString *key in [NSArray arrayWithObjects:@"deviceID", @"premiumInstallation", @"premium", nil]) {
+            id existing = [_state objectForKey:key];
+            if (existing) [state setObject:existing forKey:key];
+        }
+        NSMutableArray *manual = [NSMutableArray arrayWithArray:[_state objectForKey:@"manual"]];
+        for (NSString *line in [transferred objectForKey:@"manual"]) if (![manual containsObject:line]) [manual addObject:line];
+        [state setObject:manual forKey:@"manual"];
+        NSMutableArray *subscriptions = [NSMutableArray arrayWithArray:[_state objectForKey:@"subscriptions"]];
+        for (NSDictionary *subscription in [transferred objectForKey:@"subscriptions"])
+            if (![[subscriptions valueForKey:@"url"] containsObject:[subscription objectForKey:@"url"]]) [subscriptions addObject:subscription];
+        [state setObject:subscriptions forKey:@"subscriptions"];
+        if (![state objectForKey:@"selected"] && [_state objectForKey:@"selected"]) [state setObject:[_state objectForKey:@"selected"] forKey:@"selected"];
+        return [self saveState:state error:error];
+    }
+}
+
 - (NSString *)subscriptionDeviceID:(NSString **)error {
     @synchronized (self) {
         NSString *identifier = [[self currentState] objectForKey:@"deviceID"];

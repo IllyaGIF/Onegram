@@ -1,6 +1,8 @@
 #include "base/memory.h"
-#include "image/image.h"
-#include "image/svg_image.h"
+#ifdef MH_AVIF
+#include "image/avif.h"
+#endif
+#include "image/bitmap_writer.h"
 #include "platform/trace.h"
 
 #include <setjmp.h>
@@ -45,85 +47,21 @@ MH_ALWAYS_INLINE u32 premultipliedFromBgra(const u8* pixel)
     return (alpha << 24) | (multiplyAlpha(pixel[2], alpha) << 16) | (multiplyAlpha(pixel[1], alpha) << 8) | multiplyAlpha(pixel[0], alpha);
 }
 
-bool allocateBitmap(Bitmap& bitmap, u32 width, u32 height)
+MH_ALWAYS_INLINE u32 straightFromRgba(const u8* pixel)
 {
-    bitmap.width = width;
-    bitmap.height = height;
-    bitmap.pixels = static_cast<u32*>(memory::tryAllocate(Pool::Image, static_cast<usize>(width) * height * sizeof(u32)));
-    if (!bitmap.pixels)
-        bitmap = {};
-    return bitmap.pixels != nullptr;
+    return (static_cast<u32>(pixel[3]) << 24) | (static_cast<u32>(pixel[0]) << 16) | (static_cast<u32>(pixel[1]) << 8) | pixel[2];
 }
 
-class Downscaler {
-public:
-    Downscaler(Bitmap& target, u32 sourceWidth, u32 level)
-        : m_target(target)
-        , m_sourceWidth(sourceWidth)
-        , m_level(level)
-    {
+void convertRow(const u8* source, u32* target, u32 width, AlphaMode alpha)
+{
+    if (alpha == AlphaMode::Straight) {
+        for (u32 x = 0; x < width; ++x)
+            target[x] = straightFromRgba(source + x * 4);
+    } else {
+        for (u32 x = 0; x < width; ++x)
+            target[x] = premultipliedFromRgba(source + x * 4);
     }
-
-    ~Downscaler()
-    {
-        if (m_sums)
-            memory::deallocate(Pool::Image, m_sums, static_cast<usize>(m_target.width) * 4 * sizeof(u32));
-    }
-
-    bool initialize()
-    {
-        if (!m_level)
-            return true;
-        m_sums = static_cast<u32*>(memory::tryAllocate(Pool::Image, static_cast<usize>(m_target.width) * 4 * sizeof(u32)));
-        if (m_sums)
-            memset(m_sums, 0, static_cast<usize>(m_target.width) * 4 * sizeof(u32));
-        return m_sums != nullptr;
-    }
-
-    void addRow(const u32* row, u32 sourceRow)
-    {
-        if (!m_level) {
-            memcpy(m_target.pixels + static_cast<usize>(sourceRow) * m_target.width, row, static_cast<usize>(m_target.width) * sizeof(u32));
-            return;
-        }
-        for (u32 x = 0; x < m_sourceWidth; ++x) {
-            u32 pixel = row[x];
-            u32* sum = m_sums + (x >> m_level) * 4;
-            sum[0] += pixel >> 24;
-            sum[1] += (pixel >> 16) & 0xff;
-            sum[2] += (pixel >> 8) & 0xff;
-            sum[3] += pixel & 0xff;
-        }
-        u32 factor = 1u << m_level;
-        u32 targetRow = sourceRow >> m_level;
-        bool lastInBand = ((sourceRow + 1) & (factor - 1)) == 0 || sourceRow + 1 == m_sourceHeight;
-        if (lastInBand)
-            flush(targetRow, sourceRow + 1 - (targetRow << m_level));
-    }
-
-    void setSourceHeight(u32 height) { m_sourceHeight = height; }
-
-private:
-    void flush(u32 targetRow, u32 rows)
-    {
-        u32* output = m_target.pixels + static_cast<usize>(targetRow) * m_target.width;
-        u32 factor = 1u << m_level;
-        for (u32 x = 0; x < m_target.width; ++x) {
-            u32 columns = (x + 1) * factor <= m_sourceWidth ? factor : m_sourceWidth - x * factor;
-            u32 count = columns * rows;
-            u32* sum = m_sums + x * 4;
-            u32 half = count / 2;
-            output[x] = (((sum[0] + half) / count) << 24) | (((sum[1] + half) / count) << 16) | (((sum[2] + half) / count) << 8) | ((sum[3] + half) / count);
-            sum[0] = sum[1] = sum[2] = sum[3] = 0;
-        }
-    }
-
-    Bitmap& m_target;
-    u32* m_sums { nullptr };
-    u32 m_sourceWidth;
-    u32 m_sourceHeight { 0 };
-    u32 m_level;
-};
+}
 
 struct JpegError {
     jpeg_error_mgr manager;
@@ -156,7 +94,21 @@ void convertCmykRow(const u8* source, u32* output, u32 width, bool inverted)
     }
 }
 
-bool decodeJpeg(const u8* data, usize length, u32 level, Bitmap& bitmap)
+void placeRow(const u32* row, u32 width, u32 line, u32 lines, u8 orientation, Bitmap& bitmap)
+{
+    const isize across = bitmap.width;
+    const bool transposed = orientation >= 5;
+    const bool mirrored = orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8;
+    const bool flipped = orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7;
+    const isize position = flipped ? lines - 1 - line : line;
+    const isize step = (transposed ? across : 1) * (mirrored ? -1 : 1);
+    const isize first = mirrored ? width - 1 : 0;
+    u32* target = bitmap.pixels + (transposed ? first * across + position : position * across + first);
+    for (u32 x = 0; x < width; ++x, target += step)
+        *target = row[x];
+}
+
+bool decodeJpeg(const u8* data, usize length, u32 level, u8 orientation, Bitmap& bitmap)
 {
     jpeg_decompress_struct decoder;
     JpegError error;
@@ -173,6 +125,7 @@ bool decodeJpeg(const u8* data, usize length, u32 level, Bitmap& bitmap)
         return false;
     }
     jpeg_create_decompress(&decoder);
+    decoder.mem->max_memory_to_use = static_cast<long>(kMaximumWorkingMemory);
     jpeg_mem_src(&decoder, data, static_cast<unsigned long>(length));
     jpeg_read_header(&decoder, TRUE);
     bool cmyk = decoder.jpeg_color_space == JCS_CMYK || decoder.jpeg_color_space == JCS_YCCK;
@@ -181,22 +134,32 @@ bool decodeJpeg(const u8* data, usize length, u32 level, Bitmap& bitmap)
     decoder.scale_denom = 1u << level;
     decoder.dct_method = JDCT_ISLOW;
     jpeg_start_decompress(&decoder);
-    if (!allocateBitmap(bitmap, decoder.output_width, decoder.output_height)) {
+    const bool turned = orientation > 1;
+    if (!allocateBitmap(bitmap, orientation >= 5 ? decoder.output_height : decoder.output_width, orientation >= 5 ? decoder.output_width : decoder.output_height)) {
         jpeg_destroy_decompress(&decoder);
         return false;
     }
-    if (cmyk) {
-        scratchSize = static_cast<usize>(decoder.output_width) * 4;
+    if (cmyk || turned) {
+        scratchSize = static_cast<usize>(decoder.output_width) * 8;
         scratch = static_cast<u8*>(memory::allocate(Pool::Image, scratchSize));
     }
+    if (turned)
+        memset(bitmap.pixels, 0, static_cast<usize>(bitmap.width) * bitmap.height * sizeof(u32));
+    u32* const upright = turned ? reinterpret_cast<u32*>(scratch) + decoder.output_width : nullptr;
     bool inverted = decoder.saw_Adobe_marker;
     while (decoder.output_scanline < decoder.output_height) {
-        u32* row = bitmap.pixels + static_cast<usize>(decoder.output_scanline) * bitmap.width;
+        const u32 line = decoder.output_scanline;
+        u32* row = turned ? upright : bitmap.pixels + static_cast<usize>(line) * bitmap.width;
         JSAMPROW target = cmyk ? scratch : reinterpret_cast<JSAMPROW>(row);
-        if (jpeg_read_scanlines(&decoder, &target, 1) != 1)
+        if (jpeg_read_scanlines(&decoder, &target, 1) != 1) {
+            if (!turned)
+                memset(row, 0, static_cast<usize>(bitmap.height - line) * bitmap.width * sizeof(u32));
             break;
+        }
         if (cmyk)
-            convertCmykRow(scratch, row, bitmap.width, inverted);
+            convertCmykRow(scratch, row, decoder.output_width, inverted);
+        if (turned)
+            placeRow(row, decoder.output_width, line, decoder.output_height, orientation, bitmap);
     }
     jpeg_finish_decompress(&decoder);
     jpeg_destroy_decompress(&decoder);
@@ -242,7 +205,7 @@ public:
             memory::deallocate(Pool::Image, m_row, m_rowSize);
     }
 
-    bool decode(const u8* data, usize length, u32 level, Bitmap& bitmap)
+    bool decode(const u8* data, usize length, u32 level, AlphaMode alpha, Bitmap& bitmap)
     {
         if (!m_context)
             return false;
@@ -257,7 +220,7 @@ public:
         if (!allocateBitmap(bitmap, scaledDimension(header.width, level), scaledDimension(header.height, level)))
             return false;
         if (header.interlace_method)
-            return decodeInterlaced(header, level, bitmap);
+            return decodeInterlaced(header, level, alpha, bitmap);
         m_rowSize = static_cast<usize>(header.width) * 4;
         m_row = static_cast<u8*>(memory::tryAllocate(Pool::Image, m_rowSize));
         Downscaler downscaler(bitmap, header.width, level);
@@ -273,8 +236,7 @@ public:
                 fillRemaining(downscaler, converted, row, header);
                 return true;
             }
-            for (u32 x = 0; x < header.width; ++x)
-                converted[x] = premultipliedFromRgba(m_row + x * 4);
+            convertRow(m_row, converted, header.width, alpha);
             downscaler.addRow(converted, row);
             if (status == SPNG_EOI)
                 break;
@@ -290,10 +252,10 @@ private:
             downscaler.addRow(row, index);
     }
 
-    bool decodeInterlaced(const spng_ihdr& header, u32 level, Bitmap& bitmap)
+    bool decodeInterlaced(const spng_ihdr& header, u32 level, AlphaMode alpha, Bitmap& bitmap)
     {
         usize size = 0;
-        if (spng_decoded_image_size(m_context, SPNG_FMT_RGBA8, &size)) {
+        if (spng_decoded_image_size(m_context, SPNG_FMT_RGBA8, &size) || size > kMaximumWorkingMemory) {
             releaseBitmap(bitmap);
             return false;
         }
@@ -312,8 +274,7 @@ private:
         u32* converted = reinterpret_cast<u32*>(m_row);
         for (u32 row = 0; ok && row < header.height; ++row) {
             const u8* source = image + static_cast<usize>(row) * header.width * 4;
-            for (u32 x = 0; x < header.width; ++x)
-                converted[x] = premultipliedFromRgba(source + x * 4);
+            convertRow(source, converted, header.width, alpha);
             downscaler.addRow(converted, row);
         }
         memory::deallocate(Pool::Image, image, size);
@@ -327,10 +288,14 @@ private:
     usize m_rowSize { 0 };
 };
 
-bool decodeWebp(const u8* data, usize length, u32 level, Bitmap& bitmap)
+bool decodeWebp(const u8* data, usize length, u32 level, AlphaMode alpha, Bitmap& bitmap)
 {
     WebPDecoderConfig config;
     if (!WebPInitDecoderConfig(&config) || WebPGetFeatures(data, length, &config.input) != VP8_STATUS_OK)
+        return false;
+    constexpr int kLossless = 2;
+    const usize bytesPerPixel = config.input.format == kLossless ? sizeof(u32) : config.input.has_alpha ? 1 : 0;
+    if (static_cast<u64>(config.input.width) * config.input.height * bytesPerPixel > kMaximumWorkingMemory)
         return false;
     u32 width = scaledDimension(static_cast<u32>(config.input.width), level);
     u32 height = scaledDimension(static_cast<u32>(config.input.height), level);
@@ -341,14 +306,19 @@ bool decodeWebp(const u8* data, usize length, u32 level, Bitmap& bitmap)
         config.options.scaled_width = static_cast<int>(width);
         config.options.scaled_height = static_cast<int>(height);
     }
-    config.output.colorspace = MODE_bgrA;
+    config.output.colorspace = alpha == AlphaMode::Straight ? MODE_BGRA : MODE_bgrA;
     config.output.is_external_memory = 1;
     config.output.u.RGBA.rgba = reinterpret_cast<uint8_t*>(bitmap.pixels);
     config.output.u.RGBA.stride = static_cast<int>(width * sizeof(u32));
     config.output.u.RGBA.size = static_cast<usize>(width) * height * sizeof(u32);
+    const auto isTruncated = [](VP8StatusCode status) { return status == VP8_STATUS_SUSPENDED || status == VP8_STATUS_NOT_ENOUGH_DATA; };
     VP8StatusCode status = WebPDecode(data, length, &config);
+    if (isTruncated(status)) {
+        memset(bitmap.pixels, 0, config.output.u.RGBA.size);
+        status = WebPDecode(data, length, &config);
+    }
     WebPFreeDecBuffer(&config.output);
-    if (status != VP8_STATUS_OK && status != VP8_STATUS_SUSPENDED && status != VP8_STATUS_NOT_ENOUGH_DATA) {
+    if (status != VP8_STATUS_OK && !isTruncated(status)) {
         releaseBitmap(bitmap);
         return false;
     }
@@ -363,18 +333,20 @@ struct GifFrame {
 
 nsgif_bitmap_t* createGifFrame(int width, int height)
 {
-    usize size = static_cast<usize>(width) * static_cast<usize>(height) * 4;
+    const u64 size = static_cast<u64>(width) * static_cast<u64>(height) * 4;
+    if (size > kMaximumWorkingMemory)
+        return nullptr;
     GifFrame* frame = static_cast<GifFrame*>(memory::tryAllocate(Pool::Image, sizeof(GifFrame)));
     if (!frame)
         return nullptr;
     frame->width = static_cast<u32>(width);
     frame->height = static_cast<u32>(height);
-    frame->pixels = static_cast<u8*>(memory::tryAllocate(Pool::Image, size));
+    frame->pixels = static_cast<u8*>(memory::tryAllocate(Pool::Image, static_cast<usize>(size)));
     if (!frame->pixels) {
         memory::deallocate(Pool::Image, frame, sizeof(GifFrame));
         return nullptr;
     }
-    memset(frame->pixels, 0, size);
+    memset(frame->pixels, 0, static_cast<usize>(size));
     return frame;
 }
 
@@ -430,7 +402,7 @@ bool decodeGif(const u8* data, usize length, u32 level, Bitmap& bitmap)
 
 }
 
-bool decodeImage(const u8* data, usize length, const ImageInfo& info, u32 level, Bitmap& bitmap)
+bool decodeImage(const u8* data, usize length, const ImageInfo& info, u32 level, Bitmap& bitmap, AlphaMode alpha)
 {
     char label[96];
     snprintf(label, sizeof(label), "%ux%u bytes=%llu level=%u", info.width, info.height, static_cast<unsigned long long>(length), level);
@@ -440,17 +412,20 @@ bool decodeImage(const u8* data, usize length, const ImageInfo& info, u32 level,
         level = kMaximumLevel;
     switch (info.format) {
     case ImageFormat::Jpeg:
-        return decodeJpeg(data, length, level, bitmap);
+        return decodeJpeg(data, length, level, info.orientation, bitmap);
     case ImageFormat::Png: {
         PngDecoder decoder;
-        return decoder.decode(data, length, level, bitmap);
+        return decoder.decode(data, length, level, alpha, bitmap);
     }
     case ImageFormat::Webp:
-        return decodeWebp(data, length, level, bitmap);
+        return decodeWebp(data, length, level, alpha, bitmap);
     case ImageFormat::Gif:
         return decodeGif(data, length, level, bitmap);
+#ifdef MH_AVIF
+    case ImageFormat::Avif:
+        return decodeAvif(data, length, level, alpha, bitmap);
+#endif
     case ImageFormat::Svg:
-        return decodeSvg(data, length, info, level, bitmap);
     case ImageFormat::Unknown:
         break;
     }

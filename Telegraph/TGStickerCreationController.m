@@ -85,6 +85,11 @@ static char TGStickerCreationImagePickerKey;
     TGButtonCollectionItem *_addToPackItem;
     TGButtonCollectionItem *_createPackItem;
 
+    TGButtonCollectionItem *_saveItem;
+    TGCollectionMenuSection *_actionsSection;
+    SSignal *(^_saveSticker)(TGDocumentMediaAttachment *document, NSString *emoji);
+    void (^_saved)(id result);
+
     SMetaDisposable *_processingDisposable;
     SMetaDisposable *_actionDisposable;
 }
@@ -94,6 +99,22 @@ static char TGStickerCreationImagePickerKey;
 @implementation TGStickerCreationController
 
 + (void)presentFromController:(UIViewController *)parentController sourceView:(UIView *)sourceView sendSticker:(void (^)(TGDocumentMediaAttachment *))sendSticker
+{
+    [self presentFromController:parentController sourceView:sourceView configure:^(TGStickerCreationController *controller)
+    {
+        controller.sendSticker = sendSticker;
+    }];
+}
+
++ (void)presentFromController:(UIViewController *)parentController sourceView:(UIView *)sourceView emoji:(NSString *)emoji saveTitle:(NSString *)saveTitle saveSticker:(SSignal *(^)(TGDocumentMediaAttachment *, NSString *))saveSticker saved:(void (^)(id))saved
+{
+    [self presentFromController:parentController sourceView:sourceView configure:^(TGStickerCreationController *controller)
+    {
+        [controller setSaveTitle:saveTitle emoji:emoji saveSticker:saveSticker saved:saved];
+    }];
+}
+
++ (void)presentFromController:(UIViewController *)parentController sourceView:(UIView *)sourceView configure:(void (^)(TGStickerCreationController *controller))configure
 {
     if (parentController == nil)
         return;
@@ -115,7 +136,7 @@ static char TGStickerCreationImagePickerKey;
             if (strongParentController == nil)
                 return;
             TGStickerCreationController *controller = [[TGStickerCreationController alloc] initWithImage:image];
-            controller.sendSticker = sendSticker;
+            configure(controller);
             TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[controller]];
             if (TGIsPad())
             {
@@ -230,7 +251,8 @@ static char TGStickerCreationImagePickerKey;
         [actionItems addObject:_sendItem];
         [actionItems addObject:_addToPackItem];
         [actionItems addObject:_createPackItem];
-        [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:actionItems]];
+        _actionsSection = [[TGCollectionMenuSection alloc] initWithItems:actionItems];
+        [self.menuSections addSection:_actionsSection];
 
         [self updateActions];
     }
@@ -249,6 +271,51 @@ static char TGStickerCreationImagePickerKey;
     [self updateActions];
 }
 
+- (void)setSaveTitle:(NSString *)saveTitle emoji:(NSString *)emoji saveSticker:(SSignal *(^)(TGDocumentMediaAttachment *, NSString *))saveSticker saved:(void (^)(id))saved
+{
+    _saveSticker = [saveSticker copy];
+    _saved = [saved copy];
+    if (emoji.length != 0)
+    {
+        _emoji = emoji;
+        _emojiItem.maxLength = MAX(TGStickerCreationEmojiMaxLength, emoji.length);
+        _emojiItem.text = emoji;
+    }
+    _saveItem = [[TGButtonCollectionItem alloc] initWithTitle:saveTitle action:@selector(savePressed)];
+    _saveItem.deselectAutomatically = true;
+    [_actionsSection deleteItem:_sendItem];
+    [_actionsSection deleteItem:_addToPackItem];
+    [_actionsSection deleteItem:_createPackItem];
+    [_actionsSection addItem:_saveItem];
+    [self updateActions];
+}
+
+- (void)savePressed
+{
+    if (!_saveItem.enabled || _saveSticker == nil)
+        return;
+    NSString *emoji = [self currentEmoji];
+    SSignal *(^saveSticker)(TGDocumentMediaAttachment *, NSString *) = _saveSticker;
+    __block id savedResult = nil;
+    __weak TGStickerCreationController *weakSelf = self;
+    [self performWithDocument:^SSignal *(TGDocumentMediaAttachment *document)
+    {
+        return [saveSticker(document, emoji) onNext:^(id result)
+        {
+            savedResult = result;
+        }];
+    } completion:^(__unused TGDocumentMediaAttachment *document)
+    {
+        __strong TGStickerCreationController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        void (^saved)(id) = strongSelf->_saved;
+        [strongSelf dismiss];
+        if (saved != nil)
+            saved(savedResult);
+    }];
+}
+
 - (NSString *)currentEmoji
 {
     return [_emoji stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
@@ -260,6 +327,7 @@ static char TGStickerCreationImagePickerKey;
     _sendItem.enabled = enabled && _sendSticker != nil;
     _addToPackItem.enabled = enabled;
     _createPackItem.enabled = enabled;
+    _saveItem.enabled = enabled;
     _removeBackgroundItem.isEnabled = !_processing;
 }
 

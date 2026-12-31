@@ -120,7 +120,9 @@ static const CGFloat TGStickersTopMargin = 140.0f;
     if (sticker.documentId != _sticker.documentId || sticker.localDocumentId != _sticker.localDocumentId)
     {
         UIImpactFeedbackGenerator *haptics = _feedbackGenerator;
-        [haptics impactOccurred];
+        NSNumber *vibration = [[NSUserDefaults standardUserDefaults] objectForKey:@"Onegram.General.InAppVibration"];
+        if (vibration == nil || [vibration boolValue])
+            [haptics impactOccurred];
         [haptics prepare];
         _lastFeedbackTime = CFAbsoluteTimeGetCurrent();
         

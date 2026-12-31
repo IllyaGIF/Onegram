@@ -13,6 +13,7 @@ typedef enum {
 @interface TGOnegramAI : NSObject
 
 + (bool)isConfigured;
++ (bool)isAvailable;
 + (NSString *)completeWithSystemPrompt:(NSString *)systemPrompt messages:(NSArray *)messages temperature:(double)temperature error:(NSError **)error;
 + (SSignal *)completionWithSystemPrompt:(NSString *)systemPrompt messages:(NSArray *)messages;
 

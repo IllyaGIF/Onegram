@@ -341,7 +341,7 @@ static UIView *OGPinnedMenuRule(void)
 @implementation TGPinnedMessageTitlePanel
 
 - (instancetype)initWithMessage:(TGMessage *)message {
-    self = [super initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, [TGPresentation brandedIOS6PinnedPanelAvailable] ? [TGPresentation brandedIOS6PinnedPanelHeight] : ([TGPresentation currentStyle] ? OGPinnedPanelCurrentHeight : 29.0f))];
+    self = [super initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, [TGPresentation brandedIOS6PinnedPanelAvailable] ? [TGPresentation brandedIOS6PinnedPanelHeight] : ([TGPresentation floatingStyle] ? OGPinnedPanelCurrentHeight : 29.0f))];
     if (self != nil) {
         _message = message;
         _pinnedTotal = 1;

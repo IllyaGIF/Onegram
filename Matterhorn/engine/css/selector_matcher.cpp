@@ -5,6 +5,114 @@
 
 namespace mh::css {
 
+u32 RelationalMatches::QuestionHash::hash(const Question& question)
+{
+    const auto pointer = [](const void* value) { return DefaultHash<const void*>::hash(value); };
+    u32 result = combineHash(pointer(question.selector), pointer(question.anchor));
+    if (question.scope)
+        result = combineHash(result, pointer(question.scope));
+    return question.shadowHost ? combineHash(result, pointer(question.shadowHost)) : result;
+}
+
+static u32 nameHash(Atom name, u32 salt)
+{
+    return combineHash(salt, DefaultHash<Atom>::hash(name));
+}
+
+void RelationalMatches::clear()
+{
+    m_answers = {};
+    m_subtrees = {};
+    m_names = {};
+}
+
+void RelationalMatches::remember(const Question& question, bool matched)
+{
+    if (m_answers.size() >= kMaximumAnswers)
+        m_answers.clear();
+    m_answers.set(question, matched);
+}
+
+bool RelationalMatches::failedAbove(Question question) const
+{
+    for (auto* parent = question.anchor->node.parent; dom::isElement(parent); parent = parent->parent) {
+        question.anchor = dom::asElement(parent);
+        const bool* matched = m_answers.find(question);
+        if (matched && !*matched)
+            return true;
+    }
+    return false;
+}
+
+RelationalMatches::Subtree& RelationalMatches::subtree(dom::Element* root)
+{
+    const auto added = m_subtrees.add(root);
+    if (!added.isNew)
+        return *added.value;
+    for (auto* parent = root->node.parent; dom::isElement(parent); parent = parent->parent) {
+        const auto* outer = m_subtrees.find(dom::asElement(parent));
+        if (outer && outer->names != kNone) {
+            added.value->names = outer->names;
+            break;
+        }
+    }
+    return *added.value;
+}
+
+void RelationalMatches::noteSearch(dom::Element* root)
+{
+    Subtree& entry = subtree(root);
+    if (!entry.searched) {
+        entry.searched = true;
+        return;
+    }
+    if (entry.own || m_names.size() >= kMaximumNames)
+        return;
+    entry.own = true;
+    entry.names = static_cast<u32>(m_names.size());
+    m_names.push(Names {});
+    Names& names = m_names.last();
+    for (dom::Node* node = root->node.first_child; node; node = dom::nextInTree(&root->node, node)) {
+        const auto* data = dom::isElement(node) ? dom::data(dom::asElement(node)) : nullptr;
+        if (!data)
+            continue;
+        names.add(nameHash(data->tag, kBloomTagSalt));
+        if (data->id)
+            names.add(nameHash(data->id, kBloomIdSalt));
+        for (u32 index = 0; index < data->classCount; ++index)
+            names.add(nameHash(data->classes[index], kBloomClassSalt));
+    }
+}
+
+u32 SiblingMatches::PlaceHash::hash(const Place& place)
+{
+    const auto pointer = [](const auto* value) { return DefaultHash<const void*>::hash(value); };
+    return combineHash(combineHash(pointer(place.selector), pointer(place.parent)), combineHash(place.part, place.space));
+}
+
+SiblingMatches::Reached& SiblingMatches::at(const Place& place)
+{
+    if (m_reached.size() >= kMaximumPlaces)
+        m_reached.clear();
+    const auto added = m_reached.add(place);
+    if (added.isNew)
+        *added.value = { nullptr, 0, false };
+    return *added.value;
+}
+
+bool RelationalMatches::mayContain(dom::Element* root, const u32* hashes, u32 count)
+{
+    const u32 index = subtree(root).names;
+    if (index == kNone)
+        return true;
+    const Names& names = m_names[index];
+    for (u32 position = 0; position < count; ++position) {
+        if (!names.contains(hashes[position]))
+            return false;
+    }
+    return true;
+}
+
 namespace {
 
 enum class Result : u8 {
@@ -12,10 +120,6 @@ enum class Result : u8 {
     FailsLocally,
     FailsAllSiblings,
     FailsCompletely,
-};
-
-const char* const kCaseInsensitiveAttributes[] = {
-    "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked", "clear", "codetype", "color", "compact", "declare", "defer", "dir", "direction", "disabled", "enctype", "face", "frame", "hreflang", "http-equiv", "lang", "language", "link", "media", "method", "multiple", "nohref", "noresize", "noshade", "nowrap", "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target", "text", "type", "valign", "valuetype", "vlink",
 };
 
 bool equalsMaybeIgnoringCase(StringView a, StringView b, bool ignoreCase)
@@ -64,6 +168,8 @@ public:
     bool list(const SelectorList& list, dom::Element* element);
 
 private:
+    static bool hasFarSiblings(dom::Element* element, bool following);
+    Result fromEarlierSiblings(const Selector& selector, u16 index, dom::Element* element);
     dom::Element* selectorParent(dom::Element* element);
     Result from(const Selector& selector, u16 index, dom::Element* element, dom::Element* anchor);
     bool compound(const Selector& selector, const Compound& compound, dom::Element* element);
@@ -72,7 +178,11 @@ private:
     bool pseudoClass(const SimpleSelector& simple, dom::Element* element);
     bool nth(const SimpleSelector& simple, dom::Element* element, bool fromEnd, bool ofType);
     bool has(const SelectorList& list, dom::Element* element);
-    bool hasSearch(const Selector& selector, dom::Element* anchor, dom::Node* root);
+    bool relative(const Selector& selector, dom::Element* anchor);
+    bool searchRelative(const Selector& selector, dom::Element* anchor);
+    bool searchBelow(const Selector& selector, dom::Element* anchor, dom::Node* root);
+    bool lacksRequiredNames(const Selector& selector, dom::Element* root);
+    u32 requiredAttributes(const Selector& selector, u16 compound) const;
     bool relationHolds(Combinator relation, dom::Element* candidate, dom::Element* anchor);
     bool atomEquals(Atom a, Atom b) const;
     bool isLink(dom::Element* element);
@@ -83,6 +193,7 @@ private:
     bool isRightToLeft(dom::Element* element);
 
     MatchContext& m_context;
+    dom::Element* m_outermost { nullptr };
 };
 
 bool Matcher::atomEquals(Atom a, Atom b) const
@@ -96,7 +207,7 @@ bool Matcher::atomEquals(Atom a, Atom b) const
 
 bool Matcher::selector(const Selector& selector, dom::Element* element, dom::Element* anchor)
 {
-    if (selector.pseudoElement != m_context.pseudoElement)
+    if (selector.pseudoElement != m_context.pseudoElement || selector.innerSubject != m_context.innerSubject)
         return false;
     return from(selector, 0, element, anchor) == Result::Matches;
 }
@@ -107,7 +218,7 @@ bool Matcher::list(const SelectorList& list, dom::Element* element)
     m_context.pseudoElement = PseudoElement::None;
     bool matched = false;
     for (u32 index = 0; index < list.count && !matched; ++index) {
-        if (list.selectors[index].pseudoElement == PseudoElement::None)
+        if (list.selectors[index].pseudoElement == PseudoElement::None && list.selectors[index].innerSubject == InnerSubject::None)
             matched = from(list.selectors[index], 0, element, nullptr) == Result::Matches;
     }
     m_context.pseudoElement = saved;
@@ -141,7 +252,7 @@ bool Matcher::relationHolds(Combinator relation, dom::Element* candidate, dom::E
 
 dom::Element* Matcher::selectorParent(dom::Element* element)
 {
-    if (element == m_context.shadowHost)
+    if (element == m_context.shadowHost || element == m_context.cueRoot)
         return nullptr;
     if (dom::Element* parent = dom::parentElement(element))
         return parent;
@@ -157,7 +268,10 @@ Result Matcher::from(const Selector& selector, u16 index, dom::Element* element,
     if (index + 1 >= selector.compoundCount) {
         if (!anchor)
             return Result::Matches;
-        return relationHolds(selector.leadingCombinator, element, anchor) ? Result::Matches : Result::FailsCompletely;
+        if (!relationHolds(selector.leadingCombinator, element, anchor))
+            return selector.leadingCombinator == Combinator::Descendant ? Result::FailsCompletely : Result::FailsLocally;
+        m_outermost = element;
+        return Result::Matches;
     }
     switch (current.combinator) {
     case Combinator::Descendant:
@@ -176,12 +290,16 @@ Result Matcher::from(const Selector& selector, u16 index, dom::Element* element,
         return from(selector, static_cast<u16>(index + 1), parent, anchor);
     }
     case Combinator::NextSibling: {
+        m_context.dependsOnSurroundings = true;
         dom::Element* previous = dom::previousElementSibling(element);
         if (!previous || (anchor && previous == anchor))
             return Result::FailsAllSiblings;
         return from(selector, static_cast<u16>(index + 1), previous, anchor);
     }
     case Combinator::SubsequentSibling:
+        m_context.dependsOnSurroundings = true;
+        if (!anchor && m_context.siblings && hasFarSiblings(element, false))
+            return fromEarlierSiblings(selector, index, element);
         for (dom::Element* previous = dom::previousElementSibling(element); previous; previous = dom::previousElementSibling(previous)) {
             if (anchor && previous == anchor)
                 return Result::FailsAllSiblings;
@@ -196,11 +314,48 @@ Result Matcher::from(const Selector& selector, u16 index, dom::Element* element,
     return Result::FailsCompletely;
 }
 
+bool Matcher::hasFarSiblings(dom::Element* element, bool following)
+{
+    dom::Element* sibling = element;
+    for (u32 count = 0; count < SiblingMatches::kNearSiblings; ++count) {
+        sibling = following ? dom::nextElementSibling(sibling) : dom::previousElementSibling(sibling);
+        if (!sibling)
+            return false;
+    }
+    return true;
+}
+
+Result Matcher::fromEarlierSiblings(const Selector& selector, u16 index, dom::Element* element)
+{
+    const SiblingMatches::Place place { &selector, element->node.parent, m_context.scope, m_context.shadowHost, index, 0 };
+    const SiblingMatches::Reached known = m_context.siblings->at(place);
+    if (known.element == element)
+        return known.matched ? Result::Matches : Result::FailsAllSiblings;
+    Result result = Result::FailsAllSiblings;
+    for (dom::Element* previous = dom::previousElementSibling(element); previous; previous = dom::previousElementSibling(previous)) {
+        if (previous == known.element && known.matched) {
+            result = Result::Matches;
+            break;
+        }
+        result = from(selector, static_cast<u16>(index + 1), previous, nullptr);
+        if (result == Result::Matches || result == Result::FailsAllSiblings || result == Result::FailsCompletely)
+            break;
+        result = Result::FailsAllSiblings;
+        if (previous == known.element)
+            break;
+    }
+    if (result != Result::FailsCompletely)
+        m_context.siblings->at(place) = { element, 0, result == Result::Matches };
+    return result;
+}
+
 bool Matcher::compound(const Selector& selector, const Compound& current, dom::Element* element)
 {
     for (u16 offset = 0; offset < current.count; ++offset) {
         const SimpleSelector& part = selector.simples[current.first + offset];
-        if (element == m_context.shadowHost && (part.kind != SimpleKind::PseudoClass || static_cast<PseudoClass>(part.detail) != PseudoClass::Host))
+        const bool matchesHost = part.kind == SimpleKind::Nesting ? part.list != nullptr
+            : part.kind == SimpleKind::PseudoClass && static_cast<PseudoClass>(part.detail) == PseudoClass::Host;
+        if (element == m_context.shadowHost && !matchesHost)
             return false;
         if (!simple(part, element))
             return false;
@@ -236,6 +391,8 @@ bool Matcher::simple(const SimpleSelector& simple, dom::Element* element)
         if (!simple.list)
             return element == m_context.scope || (!m_context.scope && !dom::parentElement(element));
         return list(*simple.list, element);
+    case SimpleKind::Part:
+        return m_context.partHost && dom::exposesPart(element, m_context.atoms.string(simple.atom), m_context.partHost);
     }
     return false;
 }
@@ -266,15 +423,7 @@ bool Matcher::attribute(const SimpleSelector& simple, dom::Element* element)
     size_t length = 0;
     const lxb_char_t* raw = lxb_dom_attr_value(attr, &length);
     StringView value = raw ? StringView(reinterpret_cast<const char*>(raw), length) : StringView("", 0);
-    bool ignoreCase = simple.caseInsensitive;
-    if (!ignoreCase && !m_context.xmlDocument && dom::isHtml(element)) {
-        for (const char* entry : kCaseInsensitiveAttributes) {
-            if (name == StringView::fromCString(entry)) {
-                ignoreCase = true;
-                break;
-            }
-        }
-    }
+    const bool ignoreCase = simple.caseInsensitive || (simple.htmlCaseInsensitive && !m_context.xmlDocument && dom::isHtml(element));
     StringView expected = simple.value;
     switch (match) {
     case AttributeMatch::Exists:
@@ -317,23 +466,50 @@ bool Matcher::attribute(const SimpleSelector& simple, dom::Element* element)
 
 bool Matcher::nth(const SimpleSelector& simple, dom::Element* element, bool fromEnd, bool ofType)
 {
+    m_context.dependsOnSurroundings = true;
     const dom::ElementData* data = dom::data(element);
-    i64 position = 1;
-    dom::Element* sibling = fromEnd ? dom::nextElementSibling(element) : dom::previousElementSibling(element);
-    while (sibling) {
-        bool counts;
+    const auto counts = [&](dom::Element* sibling) {
         if (ofType) {
             const dom::ElementData* other = dom::data(sibling);
-            counts = data && other && other->tag == data->tag && sibling->node.ns == element->node.ns;
-        } else if (simple.list) {
-            counts = list(*simple.list, sibling);
-        } else {
-            counts = true;
+            return data && other && other->tag == data->tag && sibling->node.ns == element->node.ns;
         }
-        if (counts)
-            ++position;
-        sibling = fromEnd ? dom::nextElementSibling(sibling) : dom::previousElementSibling(sibling);
+        return !simple.list || list(*simple.list, sibling);
+    };
+    i64 position = 1;
+    SiblingMatches::Place place {};
+    SiblingMatches::Reached known {};
+    const bool remembers = m_context.siblings && hasFarSiblings(element, fromEnd);
+    if (remembers) {
+        place = { &simple, element->node.parent, m_context.scope, m_context.shadowHost,
+            ofType && data ? data->tag.id() : 0, ofType ? static_cast<u32>(element->node.ns) : 0 };
+        known = m_context.siblings->at(place);
     }
+    bool counted = known.element == element;
+    if (counted) {
+        position = known.position;
+    } else if (fromEnd && known.element) {
+        position = known.position;
+        for (dom::Element* sibling = element; sibling && !counted; sibling = dom::previousElementSibling(sibling)) {
+            counted = sibling == known.element;
+            if (!counted && counts(sibling))
+                --position;
+        }
+        if (!counted)
+            position = 1;
+    }
+    for (dom::Element* sibling = element; !counted;) {
+        sibling = fromEnd ? dom::nextElementSibling(sibling) : dom::previousElementSibling(sibling);
+        if (!sibling)
+            break;
+        if (!fromEnd && sibling == known.element) {
+            position += known.position - (counts(sibling) ? 0 : 1);
+            break;
+        }
+        if (counts(sibling))
+            ++position;
+    }
+    if (remembers)
+        m_context.siblings->at(place) = { element, position, false };
     if (simple.list && !ofType && !list(*simple.list, element))
         return false;
     i64 a = simple.a;
@@ -369,6 +545,29 @@ bool Matcher::isTextInput(dom::Element* element)
     const char* const textTypes[] = { "text", "search", "url", "tel", "email", "password", "date", "month", "week", "time", "datetime-local", "number" };
     for (const char* entry : textTypes) {
         if (type.equalsIgnoringAsciiCase(StringView::fromCString(entry)))
+            return true;
+    }
+    return false;
+}
+
+static bool isDefined(dom::Element* element)
+{
+    if (!dom::isHtml(element))
+        return true;
+    const dom::ElementData* data = dom::data(element);
+    const u8 flags = data ? data->customFlags : 0;
+    if (flags & dom::kCustomDefined)
+        return true;
+    if (flags & dom::kCustomPending)
+        return false;
+    if (dom::asNode(element)->local_name < LXB_TAG__LAST_ENTRY)
+        return true;
+    const StringView name = dom::localName(element);
+    if (name.find('-') == StringView::kNotFound)
+        return true;
+    static constexpr StringView reserved[] = { "annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph" };
+    for (StringView candidate : reserved) {
+        if (name == candidate)
             return true;
     }
     return false;
@@ -436,41 +635,139 @@ bool Matcher::isRightToLeft(dom::Element* element)
     return false;
 }
 
-bool Matcher::hasSearch(const Selector& selector, dom::Element* anchor, dom::Node* root)
+static u32 attributeMark(StringView name)
 {
-    for (dom::Node* node = root->first_child; node; node = node->next) {
-        if (!dom::isElement(node))
-            continue;
-        dom::Element* candidate = dom::asElement(node);
-        if (from(selector, 0, candidate, anchor) == Result::Matches)
-            return true;
-        if (hasSearch(selector, anchor, node))
-            return true;
+    return lxb_dom_attr_name_mark(reinterpret_cast<const lxb_char_t*>(name.data()), name.length());
+}
+
+u32 Matcher::requiredAttributes(const Selector& selector, u16 compound) const
+{
+    if (m_context.xmlDocument)
+        return 0;
+    u32 marks = 0;
+    const Compound& current = selector.compounds[compound];
+    for (u16 offset = 0; offset < current.count; ++offset) {
+        const SimpleSelector& part = selector.simples[current.first + offset];
+        if (part.kind == SimpleKind::Class)
+            marks |= attributeMark("class");
+        else if (part.kind == SimpleKind::Id)
+            marks |= attributeMark("id");
+        else if (part.kind == SimpleKind::Attribute)
+            marks |= attributeMark(m_context.atoms.string(part.name));
+    }
+    return marks;
+}
+
+bool Matcher::lacksRequiredNames(const Selector& selector, dom::Element* root)
+{
+    constexpr u32 capacity = 8;
+    u32 hashes[capacity];
+    u32 count = 0;
+    u32 attributes = 0;
+    for (u16 compound = 0; compound < selector.compoundCount; ++compound) {
+        attributes |= requiredAttributes(selector, compound);
+        const Compound& current = selector.compounds[compound];
+        for (u16 offset = 0; offset < current.count && count < capacity; ++offset) {
+            const SimpleSelector& part = selector.simples[current.first + offset];
+            if (part.kind == SimpleKind::Tag && !m_context.xmlDocument)
+                hashes[count++] = nameHash(part.name, kBloomTagSalt);
+            else if (part.kind == SimpleKind::Class && !m_context.quirks)
+                hashes[count++] = nameHash(part.atom, kBloomClassSalt);
+            else if (part.kind == SimpleKind::Id && !m_context.quirks)
+                hashes[count++] = nameHash(part.atom, kBloomIdSalt);
+        }
+    }
+    if ((root->subtree_attr_names & attributes) != attributes)
+        return true;
+    return m_context.relational && count && !m_context.relational->mayContain(root, hashes, count);
+}
+
+bool Matcher::searchBelow(const Selector& selector, dom::Element* anchor, dom::Node* root)
+{
+    const u32 attributes = requiredAttributes(selector, 0);
+    for (dom::Node* node = root->first_child; node;) {
+        if (dom::isElement(node)) {
+            dom::Element* candidate = dom::asElement(node);
+            if ((candidate->subtree_attr_names & attributes) != attributes) {
+                node = dom::nextOutsideSubtree(root, node);
+                continue;
+            }
+            if ((candidate->attr_names & attributes) == attributes && from(selector, 0, candidate, anchor) == Result::Matches)
+                return true;
+        }
+        node = dom::nextInTree(root, node);
     }
     return false;
 }
 
+bool Matcher::searchRelative(const Selector& selector, dom::Element* anchor)
+{
+    const Combinator leading = selector.leadingCombinator;
+    if (leading == Combinator::Descendant)
+        return searchBelow(selector, anchor, dom::asNode(anchor));
+    const u16 outermost = static_cast<u16>(selector.compoundCount - 1);
+    dom::Element* first = leading == Combinator::Child ? dom::firstElementChild(dom::asNode(anchor)) : dom::nextElementSibling(anchor);
+    if (leading != Combinator::NextSibling) {
+        while (first && !compound(selector, selector.compounds[outermost], first))
+            first = dom::nextElementSibling(first);
+    } else if (first && !compound(selector, selector.compounds[outermost], first)) {
+        first = nullptr;
+    }
+    if (!first || !outermost)
+        return first;
+    const Combinator inner = selector.compounds[outermost - 1].combinator;
+    const bool below = inner == Combinator::Descendant || inner == Combinator::Child;
+    for (dom::Element* element = first; element; element = dom::nextElementSibling(element)) {
+        if (!below && from(selector, 0, element, anchor) == Result::Matches)
+            return true;
+        if (searchBelow(selector, anchor, dom::asNode(element)))
+            return true;
+        if (below && leading == Combinator::NextSibling)
+            break;
+    }
+    return false;
+}
+
+bool Matcher::relative(const Selector& selector, dom::Element* anchor)
+{
+    const bool inside = selector.leadingCombinator == Combinator::Child || selector.leadingCombinator == Combinator::Descendant;
+    if (!(inside ? dom::firstElementChild(dom::asNode(anchor)) : dom::nextElementSibling(anchor)))
+        return false;
+    dom::Element* root = inside ? anchor : dom::parentElement(anchor);
+    if (root && lacksRequiredNames(selector, root))
+        return false;
+    if (!m_context.relational)
+        return searchRelative(selector, anchor);
+    RelationalMatches& known = *m_context.relational;
+    RelationalMatches::Question question { &selector, anchor, m_context.scope, m_context.shadowHost };
+    if (const bool* matched = known.find(question))
+        return *matched;
+    const bool nests = selector.leadingCombinator == Combinator::Descendant;
+    if (nests && known.failedAbove(question)) {
+        known.remember(question, false);
+        return false;
+    }
+    const bool matched = searchRelative(selector, anchor);
+    dom::Element* outermost = m_outermost;
+    known.remember(question, matched);
+    if (root && !matched && (nests || selector.compoundCount > 1))
+        known.noteSearch(root);
+    for (dom::Element* parent = nests && matched ? dom::parentElement(outermost) : nullptr; parent && parent != anchor; parent = dom::parentElement(parent)) {
+        question.anchor = parent;
+        known.remember(question, true);
+    }
+    return matched;
+}
+
 bool Matcher::has(const SelectorList& list, dom::Element* element)
 {
+    m_context.dependsOnSurroundings = true;
     PseudoElement saved = m_context.pseudoElement;
     m_context.pseudoElement = PseudoElement::None;
     bool matched = false;
     for (u32 index = 0; index < list.count && !matched; ++index) {
-        const Selector& relative = list.selectors[index];
-        if (relative.pseudoElement != PseudoElement::None)
-            continue;
-        if (relative.leadingCombinator == Combinator::Child || relative.leadingCombinator == Combinator::Descendant) {
-            matched = hasSearch(relative, element, dom::asNode(element));
-            continue;
-        }
-        for (dom::Element* sibling = dom::nextElementSibling(element); sibling && !matched; sibling = dom::nextElementSibling(sibling)) {
-            if (from(relative, 0, sibling, element) == Result::Matches)
-                matched = true;
-            else if (hasSearch(relative, element, dom::asNode(sibling)))
-                matched = true;
-            if (relative.leadingCombinator == Combinator::NextSibling)
-                break;
-        }
+        if (list.selectors[index].pseudoElement == PseudoElement::None && list.selectors[index].innerSubject == InnerSubject::None)
+            matched = relative(list.selectors[index], element);
     }
     m_context.pseudoElement = saved;
     return matched;
@@ -483,8 +780,9 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
     PseudoClass kind = static_cast<PseudoClass>(simple.detail);
     switch (kind) {
     case PseudoClass::Root:
-        return element->node.parent && element->node.parent->type == LXB_DOM_NODE_TYPE_DOCUMENT;
+        return (element->node.parent && element->node.parent->type == LXB_DOM_NODE_TYPE_DOCUMENT) || isCueRoot(element);
     case PseudoClass::Empty:
+        m_context.dependsOnSurroundings = true;
         for (dom::Node* child = element->node.first_child; child; child = child->next) {
             if (child->type == LXB_DOM_NODE_TYPE_ELEMENT)
                 return false;
@@ -496,12 +794,16 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
         }
         return true;
     case PseudoClass::FirstChild:
+        m_context.dependsOnSurroundings = true;
         return !dom::previousElementSibling(element);
     case PseudoClass::LastChild:
+        m_context.dependsOnSurroundings = true;
         return !dom::nextElementSibling(element);
     case PseudoClass::OnlyChild:
+        m_context.dependsOnSurroundings = true;
         return !dom::previousElementSibling(element) && !dom::nextElementSibling(element);
     case PseudoClass::FirstOfType: {
+        m_context.dependsOnSurroundings = true;
         for (dom::Element* sibling = dom::previousElementSibling(element); sibling; sibling = dom::previousElementSibling(sibling)) {
             const dom::ElementData* other = dom::data(sibling);
             if (data && other && other->tag == data->tag && sibling->node.ns == element->node.ns)
@@ -510,6 +812,7 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
         return true;
     }
     case PseudoClass::LastOfType: {
+        m_context.dependsOnSurroundings = true;
         for (dom::Element* sibling = dom::nextElementSibling(element); sibling; sibling = dom::nextElementSibling(sibling)) {
             const dom::ElementData* other = dom::data(sibling);
             if (data && other && other->tag == data->tag && sibling->node.ns == element->node.ns)
@@ -540,6 +843,7 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
             return true;
         MatchContext argumentContext = m_context;
         argumentContext.shadowHost = nullptr;
+        argumentContext.innerSubject = InnerSubject::None;
         return matchesSelectorList(*simple.list, element, argumentContext);
     }
     case PseudoClass::Not:
@@ -613,7 +917,7 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
         if (!dom::isHtml(element))
             return false;
         const u32 tag = dom::tagId(element);
-        if (!dom::isFormControl(element) && tag != LXB_TAG_FORM && tag != LXB_TAG_FIELDSET)
+        if (!dom::isFormControl(element) && tag != LXB_TAG_FORM && tag != LXB_TAG_FIELDSET && !dom::isFormAssociatedCustomElement(element))
             return false;
         auto* document = static_cast<dom::Document*>(element->node.owner_document->user);
         if (!document)
@@ -644,7 +948,11 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
             return element == m_context.scope;
         return element->node.parent && element->node.parent->type == LXB_DOM_NODE_TYPE_DOCUMENT;
     case PseudoClass::Defined:
-        return true;
+        return isDefined(element);
+    case PseudoClass::State: {
+        auto* document = static_cast<dom::Document*>(element->node.owner_document->user);
+        return document && document->hasCustomState(element, simple.atom);
+    }
     case PseudoClass::Autofill:
         return state & dom::kStateAutofill;
     case PseudoClass::Playing:
@@ -657,16 +965,30 @@ bool Matcher::pseudoClass(const SimpleSelector& simple, dom::Element* element)
     }
     case PseudoClass::Fullscreen:
         return state & dom::kStateFullscreen;
+    case PseudoClass::FullscreenAncestor:
+        return state & dom::kStateFullscreenAncestor;
     case PseudoClass::Modal:
         return state & dom::kStateModal;
     case PseudoClass::PopoverOpen:
         return state & dom::kStatePopoverOpen;
-    case PseudoClass::Never:
-        return false;
+    case PseudoClass::Past:
+    case PseudoClass::Future: {
+        dom::Element* host = dom::shadowHost(dom::treeRoot(dom::asNode(element)));
+        return host && (dom::data(host)->shadowFlags & dom::kShadowCaptions)
+            && dom::attribute(element, StringView("timing")) == (static_cast<PseudoClass>(simple.detail) == PseudoClass::Past ? StringView("past") : StringView("future"));
+    }
     }
     return false;
 }
 
+}
+
+bool isCueRoot(const dom::Element* element)
+{
+    if (dom::isHtml(element) || dom::localName(const_cast<dom::Element*>(element)) != StringView("cue"))
+        return false;
+    const dom::Element* host = dom::shadowHost(dom::treeRoot(dom::asNode(const_cast<dom::Element*>(element))));
+    return host && (dom::data(host)->shadowFlags & dom::kShadowCaptions);
 }
 
 bool matchesSelector(const Selector& selector, dom::Element* element, MatchContext& context)

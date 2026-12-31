@@ -1,6 +1,7 @@
 #import "TGAnimatedStickerViewModel.h"
 
 #import "TGAnimatedStickerView.h"
+#import <QuartzCore/QuartzCore.h>
 
 @interface TGAnimatedStickerViewModel ()
 {
@@ -39,6 +40,8 @@
     TGAnimatedStickerView *view = (TGAnimatedStickerView *)[self boundView];
     view.playing = _autoplay;
     view.loops = _loops;
+    view.layer.cornerRadius = _cornerRadius;
+    view.layer.masksToBounds = _cornerRadius > FLT_EPSILON;
     __weak TGAnimatedStickerViewModel *weakSelf = self;
     view.readyBlock = ^
     {
@@ -73,6 +76,8 @@
 {
     TGAnimatedStickerView *view = (TGAnimatedStickerView *)[self boundView];
     view.readyBlock = nil;
+    view.layer.cornerRadius = 0.0f;
+    view.layer.masksToBounds = false;
     [super unbindView:viewStorage];
 }
 

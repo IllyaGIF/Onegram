@@ -1,9 +1,12 @@
 #include "layout/box_builder.h"
 
 #include "base/memory.h"
+#include "dom/form_control.h"
+#include "layout/algorithms.h"
 #include "layout/box_model.h"
 #include "layout/counter_style.h"
 #include "paint/svg.h"
+#include "platform/system_memory.h"
 
 #include <lexbor/dom/interfaces/text.h>
 #include <string.h>
@@ -43,6 +46,23 @@ bool isAsciiSpace(char value)
     return value == ' ' || value == '\t' || value == '\n' || value == '\r' || value == '\f';
 }
 
+bool drawsNoControl(dom::Element* element, const ComputedStyle& style)
+{
+    if (dom::tagId(element) != LXB_TAG_INPUT || style.rare().appearance != Keyword::None)
+        return false;
+    const StringView type = dom::attribute(element, "type");
+    return type.equalsIgnoringAsciiCase("checkbox") || type.equalsIgnoringAsciiCase("radio");
+}
+
+bool containsSlot(dom::Node* root)
+{
+    for (dom::Node* node = root->first_child; node; node = dom::nextInTree(root, node)) {
+        if (dom::isElement(node) && dom::isHtml(dom::asElement(node)) && dom::tagId(dom::asElement(node)) == LXB_TAG_SLOT)
+            return true;
+    }
+    return false;
+}
+
 u32 hashName(StringView name)
 {
     return hashBytes(name.data(), name.length());
@@ -55,34 +75,12 @@ StringView counterName(const Value& value)
     return value.text();
 }
 
-i32 parseInteger(StringView text, bool& ok)
-{
-    usize index = 0;
-    while (index < text.length() && isAsciiSpace(text[index]))
-        ++index;
-    bool negative = false;
-    if (index < text.length() && (text[index] == '-' || text[index] == '+')) {
-        negative = text[index] == '-';
-        ++index;
-    }
-    i64 result = 0;
-    usize digits = 0;
-    while (index < text.length() && text[index] >= '0' && text[index] <= '9') {
-        result = result * 10 + (text[index] - '0');
-        if (result > 0x7fffffff)
-            result = 0x7fffffff;
-        ++index;
-        ++digits;
-    }
-    ok = digits > 0;
-    return static_cast<i32>(negative ? -result : result);
 }
 
-}
-
-BoxBuilder::BoxBuilder(style::StyleResolver& resolver, const ReplacedContent* replaced)
+BoxBuilder::BoxBuilder(style::StyleResolver& resolver, LayoutContext& context)
     : m_resolver(resolver)
-    , m_replaced(replaced)
+    , m_replaced(context.replacedContent())
+    , m_context(context)
 {
 }
 
@@ -98,6 +96,14 @@ StyleRef BoxBuilder::anonymousStyle(const ComputedStyle& parent, Keyword display
     border.outlineWidth = style::Length::fixed(0);
     builder.mutableLayout().columnRuleWidth = style::Length::fixed(0);
     return builder.finish(m_resolver.cache());
+}
+
+StyleRef BoxBuilder::anonymousBlockStyle(const ComputedStyle& parent)
+{
+    auto entry = m_anonymousBlocks.add(&parent, StyleRef());
+    if (entry.isNew)
+        *entry.value = anonymousStyle(parent, Keyword::Block);
+    return *entry.value;
 }
 
 void BoxBuilder::setFlags(Box* box, const ComputedStyle& style)
@@ -123,8 +129,24 @@ void BoxBuilder::setFlags(Box* box, const ComputedStyle& style)
         if (overflowX != Keyword::Clip && overflowY != Keyword::Clip)
             box->flags |= kBoxFormattingRoot;
     }
-    if (supportsSizeContainment(*box) && (style.box().containerType == Keyword::Size
-        || style.box().containerType == Keyword::InlineSize))
+    if ((supportsSizeContainment(*box) && (style.box().containerType == Keyword::Size
+            || style.box().containerType == Keyword::InlineSize)) || (box->kind == BoxKind::Block && containsLayout(style.box())))
+        box->flags |= kBoxFormattingRoot;
+    if (box->node && dom::isElement(box->node) && dom::isHtml(dom::asElement(box->node))) {
+        const u32 tag = dom::tagId(dom::asElement(box->node));
+        if (tag == LXB_TAG_BUTTON)
+            box->flags |= kBoxButton;
+        else if (tag == LXB_TAG_FIELDSET && box->kind == BoxKind::Block)
+            box->flags |= kBoxFieldset;
+        if (box->kind == BoxKind::Block && box->has(kBoxButton | kBoxFieldset))
+            box->flags |= kBoxFormattingRoot;
+    }
+    if (box->kind == BoxKind::Block && (style.layout().columnCount > 0 || !style.layout().columnWidth.isAuto())
+        && style.text().writingMode == Keyword::HorizontalTb && !lineClampOf(style))
+        box->flags |= kBoxFormattingRoot | kBoxMultiColumn;
+    if (style.layout().columnSpan == Keyword::All && box->isInFlow() && box->kind != BoxKind::Inline)
+        box->flags |= kBoxFormattingRoot | kBoxColumnSpan;
+    if (box->node && box->node->parent && box->node->parent->type == LXB_DOM_NODE_TYPE_DOCUMENT)
         box->flags |= kBoxFormattingRoot;
     if (style.rightToLeft())
         box->flags |= kBoxRtl;
@@ -165,12 +187,12 @@ Box* BoxBuilder::createElementBox(dom::Element* element, StyleRef style)
         break;
     case Keyword::Flex:
     case Keyword::WebkitBox:
-        kind = BoxKind::Flex;
+        kind = lineClampOf(*style) ? BoxKind::Block : BoxKind::Flex;
         flags |= kBoxFormattingRoot;
         break;
     case Keyword::InlineFlex:
     case Keyword::WebkitInlineBox:
-        kind = BoxKind::Flex;
+        kind = lineClampOf(*style) ? BoxKind::Block : BoxKind::Flex;
         inlineLevel = true;
         flags |= kBoxFormattingRoot;
         break;
@@ -216,8 +238,19 @@ Box* BoxBuilder::createElementBox(dom::Element* element, StyleRef style)
         kind = BoxKind::Block;
         break;
     }
-    if (html && tag == LXB_TAG_BR && kind == BoxKind::Inline) {
+    const bool flexItem = (style->flags & style::kStyleBlockified) && style->box().floating == Keyword::None
+        && style->box().position != Keyword::Absolute && style->box().position != Keyword::Fixed;
+    if (html && tag == LXB_TAG_BR && (kind == BoxKind::Inline || (kind == BoxKind::Block && flexItem))) {
         kind = BoxKind::LineBreak;
+        flags |= kBoxInlineLevel;
+    } else if (html && drawsNoControl(element, *style)) {
+        if (kind == BoxKind::Inline) {
+            kind = BoxKind::Block;
+            flags |= kBoxFormattingRoot;
+        }
+    } else if (html && dom::isFileInput(element)) {
+        kind = BoxKind::Block;
+        flags = (flags | kBoxFormattingRoot) & ~kBoxListItem;
     } else if (html && isReplacedTag(tag)) {
         if (!(tag == LXB_TAG_INPUT && dom::attribute(element, StringView::fromCString("type")).equalsIgnoringAsciiCase(StringView::fromCString("hidden")))) {
             kind = BoxKind::Replaced;
@@ -249,8 +282,9 @@ Box* BoxBuilder::createElementBox(dom::Element* element, StyleRef style)
         }
         const image::Image* picture = m_replaced ? m_replaced->imageFor(element) : nullptr;
         if (tag != LXB_TAG_CANVAS && picture && picture->hasInfo()) {
-            replaced->intrinsicWidth = LayoutUnit(static_cast<i32>(picture->info().width));
-            replaced->intrinsicHeight = LayoutUnit(static_cast<i32>(picture->info().height));
+            const float density = m_replaced->imageDensity(element);
+            replaced->intrinsicWidth = LayoutUnit::fromFloat(static_cast<float>(picture->info().width) / density);
+            replaced->intrinsicHeight = LayoutUnit::fromFloat(static_cast<float>(picture->info().height) / density);
             replaced->hasIntrinsicWidth = replaced->hasIntrinsicHeight = true;
         } else if (tag == LXB_TAG_CANVAS || tag == LXB_TAG_VIDEO || tag == LXB_TAG_IMG) {
             if (dimension("width", replaced->intrinsicWidth))
@@ -258,10 +292,18 @@ Box* BoxBuilder::createElementBox(dom::Element* element, StyleRef style)
             if (dimension("height", replaced->intrinsicHeight))
                 replaced->hasIntrinsicHeight = true;
         }
-        if (tag == LXB_TAG_SVG && !html)
-            replaced->intrinsicRatio = paint::svgAspectRatio(element);
-        else if (replaced->hasIntrinsicWidth && replaced->hasIntrinsicHeight && replaced->intrinsicHeight > LayoutUnit())
+        if (tag == LXB_TAG_SVG && !html) {
+            float width = 0, height = 0;
+            replaced->hasIntrinsicWidth = m_resolver.resolveAttributeLength(dom::attribute(element, "width").trimmedAsciiWhitespace(), box->computed(), width);
+            replaced->hasIntrinsicHeight = m_resolver.resolveAttributeLength(dom::attribute(element, "height").trimmedAsciiWhitespace(), box->computed(), height);
+            replaced->intrinsicWidth = LayoutUnit::fromFloatFloor(width);
+            replaced->intrinsicHeight = LayoutUnit::fromFloatFloor(height);
+            replaced->intrinsicRatio = replaced->hasIntrinsicWidth && replaced->hasIntrinsicHeight
+                ? (width > 0 && height > 0 ? width / height : 0) : paint::svgAspectRatio(element);
+        } else if (!(tag == LXB_TAG_IFRAME || ((tag == LXB_TAG_EMBED || tag == LXB_TAG_OBJECT) && !picture))
+            && replaced->hasIntrinsicWidth && replaced->hasIntrinsicHeight && replaced->intrinsicHeight > LayoutUnit()) {
             replaced->intrinsicRatio = replaced->intrinsicWidth.toFloat() / replaced->intrinsicHeight.toFloat();
+        }
     }
     return box;
 }
@@ -300,7 +342,7 @@ void BoxBuilder::applyCounters(dom::Element* element, const ComputedStyle& style
     const StringView listItemName = StringView::fromCString("list-item");
     auto declares = [](const Value* value) { return value && value->kind == ValueKind::List; };
     if (listItem || declares(rare.counterReset.get()) || declares(rare.counterIncrement.get()) || declares(rare.counterSet.get()))
-        ++m_counterUses;
+        ++m_counterWrites;
     bool incrementsListItem = false;
     if (const Value* reset = rare.counterReset.get(); reset && reset->kind == ValueKind::List) {
         for (u32 index = 0; index < reset->count; ++index) {
@@ -384,17 +426,51 @@ void BoxBuilder::appendText(Box* parent, const ComputedStyle& style, StringView 
         return;
     Box* box = createBox(BoxKind::Text, StyleRef::retain(const_cast<ComputedStyle*>(&style)), parent->node);
     box->flags |= kBoxGenerated | kBoxInlineLevel;
-    TextBox* textBox = asText(box);
-    char* copy = static_cast<char*>(memory::allocate(Pool::Layout, text.length()));
-    memcpy(copy, text.data(), text.length());
-    textBox->text = copy;
-    textBox->length = static_cast<u32>(text.length());
-    textBox->owned = true;
+    setText(*asText(box), text);
     parent->appendChild(box);
 }
 
-void BoxBuilder::addContent(dom::Element* element, const Value& content, Box* parent, const ComputedStyle& style)
+void BoxBuilder::appendImage(Box* parent, const ComputedStyle& style, const GeneratedImage& image, const style::TreeRef& tree, u32 index, bool marker)
 {
+    const bool gradient = image.value->kind == ValueKind::Gradient;
+    StyleRef imageStyle = anonymousStyle(style, Keyword::Inline);
+    if (gradient && !marker) {
+        style::StyleBuilder builder(*imageStyle, &style);
+        builder.mutableBox().width = style::Length::percent(100);
+        builder.mutableBox().height = style::Length::percent(100);
+        imageStyle = builder.finish(m_resolver.cache());
+    }
+    Box* box = createBox(BoxKind::Replaced, move(imageStyle), nullptr);
+    box->flags |= kBoxGenerated | kBoxInlineLevel;
+    ReplacedBox* replaced = asReplaced(box);
+    replaced->generatedTree = tree;
+    replaced->generatedImage = image.value;
+    replaced->generatedIndex = index;
+    const auto resize = [&](float width, float height) {
+        replaced->intrinsicWidth = LayoutUnit::fromFloat(width);
+        replaced->intrinsicHeight = LayoutUnit::fromFloat(height);
+        replaced->intrinsicRatio = image.picture && height > 0 ? width / height : 0;
+    };
+    replaced->hasIntrinsicWidth = replaced->hasIntrinsicHeight = true;
+    const image::ImageInfo* info = image.picture ? &image.picture->info() : nullptr;
+    if (info) {
+        replaced->picture = Ref<image::Image>::retain(image.picture);
+        const float scale = style.effectiveZoom / image.density;
+        resize(static_cast<float>(info->width) * scale, static_cast<float>(info->height) * scale);
+    }
+    if (marker && (!info || !info->hasNaturalSize)) {
+        const text::Font* font = m_context.primaryFont(style);
+        const float side = font ? static_cast<float>(font->metrics().roundedAscent / 2) : style.fontSize() / 2;
+        resize(side, side);
+    } else if (info && !info->hasNaturalSize && info->hasNaturalRatio) {
+        replaced->hasIntrinsicWidth = replaced->hasIntrinsicHeight = false;
+    }
+    parent->appendChild(box);
+}
+
+void BoxBuilder::addContent(dom::Element* element, const style::TreeRef& tree, Box* parent, const ComputedStyle& style)
+{
+    const Value& content = tree.value();
     const Value* items = &content;
     u32 count = 1;
     if (content.kind == ValueKind::List && content.separator() == css::ListSeparator::Slash)
@@ -411,8 +487,14 @@ void BoxBuilder::addContent(dom::Element* element, const Value& content, Box* pa
         case ValueKind::String:
             appendText(parent, style, item.text());
             break;
+        case ValueKind::Url:
+        case ValueKind::Gradient:
+        case ValueKind::ImageSet:
+            if (const GeneratedImage image = m_replaced ? m_replaced->generatedImage(element, item) : GeneratedImage {}; image.value)
+                appendImage(parent, style, image, tree, index, false);
+            break;
         case ValueKind::Keyword: {
-            ++m_counterUses;
+            ++m_counterReads;
             Keyword keyword = item.keywordValue();
             bool open = keyword == Keyword::OpenQuote || keyword == Keyword::NoOpenQuote;
             bool emit = keyword == Keyword::OpenQuote || keyword == Keyword::CloseQuote;
@@ -439,7 +521,7 @@ void BoxBuilder::addContent(dom::Element* element, const Value& content, Box* pa
         case ValueKind::Function: {
             Keyword function = item.functionName();
             if (function != Keyword::Attr)
-                ++m_counterUses;
+                ++m_counterReads;
             if (function == Keyword::Attr && element && item.count) {
                 appendText(parent, style, dom::attribute(element, item.items()[0].text()));
             } else if (function == Keyword::Counter && item.count) {
@@ -464,45 +546,108 @@ void BoxBuilder::addPseudo(dom::Element* element, const ComputedStyle& style, Ps
     StyleRef pseudoStyle = m_resolver.generatedPseudoElement(element, pseudo, style);
     if (!pseudoStyle)
         return;
-    const Value* content = pseudoStyle->rare().content.get();
+    const style::TreeRef tree = pseudoStyle->rare().content;
+    const Value* content = tree.get();
     if (!content || content->isKeyword(Keyword::None) || content->isKeyword(Keyword::Normal) || pseudoStyle->display() == Keyword::None)
         return;
     ++m_depth;
     applyCounters(nullptr, *pseudoStyle, false);
     Box* box = createElementBox(element, pseudoStyle);
-    box->flags |= kBoxGenerated;
+    box->flags = (box->flags | kBoxGenerated) & ~(kBoxButton | kBoxFieldset);
     if (box->kind == BoxKind::Replaced || box->kind == BoxKind::LineBreak) {
         destroyBox(box);
         box = createBox(BoxKind::Inline, pseudoStyle, dom::asNode(element));
         box->flags |= kBoxGenerated | kBoxInlineLevel;
     }
     parent->appendChild(box);
-    addContent(element, *content, box, box->computed());
+    addContent(element, tree, box, box->computed());
     fixup(box);
     --m_depth;
     popCounters();
 }
 
+void BoxBuilder::addFieldText(dom::Element* element, const ComputedStyle& style, Box* parent)
+{
+    StyleRef linesStyle = anonymousStyle(style, Keyword::Block);
+    if (style.box().unicodeBidi == Keyword::Plaintext) {
+        style::StyleBuilder builder(*linesStyle, &style);
+        builder.mutableBox().unicodeBidi = Keyword::Plaintext;
+        linesStyle = builder.finish(m_resolver.cache());
+    }
+    Box* lines = createBox(BoxKind::Block, move(linesStyle), dom::asNode(element));
+    lines->flags |= kBoxGenerated | kBoxFormattingRoot | kBoxChildrenInline;
+    if (style.rightToLeft())
+        lines->flags |= kBoxRtl;
+    parent->appendChild(lines);
+    Vector<char> value;
+    dom::fieldLines(element, value);
+    const StringView placeholder = dom::attribute(element, "placeholder");
+    if (!value.isEmpty() || placeholder.isEmpty()) {
+        Box* text = createBox(BoxKind::Text, StyleRef::retain(const_cast<ComputedStyle*>(&style)), dom::asNode(element));
+        text->flags |= kBoxGenerated | kBoxInlineLevel;
+        setText(*asText(text), StringView(value.data(), value.size()));
+        lines->appendChild(text);
+        return;
+    }
+    StyleRef hint = m_resolver.resolvePseudoElement(element, PseudoElement::Placeholder, style);
+    if (!hint || hint->display() == Keyword::None)
+        return;
+    Box* box = createBox(BoxKind::Inline, hint, dom::asNode(element));
+    box->flags |= kBoxGenerated | kBoxInlineLevel;
+    lines->appendChild(box);
+    appendText(box, *hint, placeholder);
+}
+
+void BoxBuilder::addFileSelector(dom::Element* element, const ComputedStyle& style, Box* parent)
+{
+    style::StyleBuilder container(style, &style);
+    container.mutableBox().display = Keyword::Block;
+    const StyleRef containerStyle = container.finish(m_resolver.cache());
+    StyleRef buttonStyle = m_resolver.resolvePseudoElement(element, PseudoElement::FileSelectorButton, *containerStyle);
+    if (buttonStyle && buttonStyle->display() != Keyword::None) {
+        Box* button = createElementBox(element, buttonStyle);
+        button->flags = (button->flags | kBoxGenerated) & ~(kBoxButton | kBoxFieldset);
+        parent->appendChild(button);
+        appendText(button, button->computed(), dom::fileButtonLabel(element));
+        fixup(button);
+    }
+    Vector<char> label;
+    dom::fileLabel(element, label);
+    appendText(parent, style, StringView(label.data(), label.size()));
+}
+
 void BoxBuilder::addMarker(dom::Element* element, const ComputedStyle& style, Box* parent)
 {
-    StyleRef markerStyle = m_resolver.resolvePseudoElement(element, PseudoElement::Marker, style);
+    const Value* type = style.text().listStyleType.get();
+    const style::TreeRef pictureTree = style.text().listStyleImage;
+    const Value* pictureValue = pictureTree.get();
+    GeneratedImage picture;
+    if (m_replaced && pictureValue && !pictureValue->isKeyword())
+        picture = m_replaced->generatedImage(element, *pictureValue);
+    const bool pictured = picture.isAvailable();
+    const bool hidden = !pictured && (!type || type->isKeyword(Keyword::None));
+    StyleRef markerStyle = m_resolver.resolvePseudoElement(element, PseudoElement::Marker, style, hidden);
+    if (!markerStyle && hidden)
+        return;
     if (!markerStyle)
         markerStyle = anonymousStyle(style, Keyword::Inline);
-    const Value* content = markerStyle->rare().content.get();
+    const style::TreeRef tree = markerStyle->rare().content;
+    const Value* content = tree.get();
     bool customContent = content && !content->isKeyword(Keyword::Normal);
     if (customContent && content->isKeyword(Keyword::None))
         return;
     char buffer[256];
     usize length = 0;
-    if (!customContent) {
-        const Value* type = style.text().listStyleType.get();
-        if (!type || type->isKeyword(Keyword::None))
+    if (!customContent && !pictured) {
+        if (hidden)
             return;
         if (type->kind == ValueKind::String) {
             length = type->count < sizeof(buffer) ? type->count : sizeof(buffer) - 1;
             memcpy(buffer, type->text().data(), length);
         } else {
             Keyword keyword = type->isKeyword() ? type->keywordValue() : Keyword::Decimal;
+            if (!isBulletStyle(keyword))
+                ++m_counterReads;
             length = formatCounter(counterValue(StringView::fromCString("list-item")), keyword, buffer, sizeof(buffer));
             length += counterSuffix(keyword, buffer + length, sizeof(buffer) - length);
         }
@@ -515,7 +660,9 @@ void BoxBuilder::addMarker(dom::Element* element, const ComputedStyle& style, Bo
         box->flags |= kBoxRtl;
     parent->appendChild(box);
     if (customContent)
-        addContent(element, *content, box, box->computed());
+        addContent(element, tree, box, box->computed());
+    else if (pictured)
+        appendImage(box, box->computed(), picture, pictureTree, 0, true);
     else
         appendText(box, box->computed(), StringView(buffer, length));
 }
@@ -535,9 +682,30 @@ void BoxBuilder::buildText(dom::Node* node, Box* parent, const ComputedStyle& pa
     parent->appendChild(box);
 }
 
-void BoxBuilder::buildChildren(dom::Node* node, Box* parent, const ComputedStyle& parentStyle)
+void BoxBuilder::buildDetails(dom::Element* element, Box* parent, const ComputedStyle& style)
+{
+    const bool open = dom::hasAttribute(element, "open");
+    dom::Element* summary = dom::detailsSummary(element);
+    if (summary) {
+        buildElement(summary, parent);
+    } else {
+        Box* box = createBox(BoxKind::Block, anonymousBlockStyle(style), dom::asNode(element));
+        box->flags |= kBoxGenerated | kBoxChildrenInline;
+        char label[32];
+        const usize marker = formatCounter(0, open ? Keyword::DisclosureOpen : Keyword::DisclosureClosed, label, sizeof(label));
+        appendText(box, box->computed(), StringView(label, marker));
+        appendText(box, box->computed(), " Details");
+        parent->appendChild(box);
+    }
+    if (open)
+        buildChildren(dom::asNode(element), parent, style, dom::asNode(summary));
+}
+
+void BoxBuilder::buildChildren(dom::Node* node, Box* parent, const ComputedStyle& parentStyle, const dom::Node* placed)
 {
     for (dom::Node* child = dom::firstRenderedChild(node); child; child = dom::nextRenderedChild(node, child)) {
+        if (placed && child == placed)
+            continue;
         if (dom::isElement(child))
             buildElement(dom::asElement(child), parent);
         else if (child->type == LXB_DOM_NODE_TYPE_TEXT)
@@ -545,11 +713,40 @@ void BoxBuilder::buildChildren(dom::Node* node, Box* parent, const ComputedStyle
     }
 }
 
+void BoxBuilder::buildContents(dom::Element* element, Box* parent, const ComputedStyle& style)
+{
+    dom::Node* shadow = dom::shadowRoot(element);
+    const bool changedShadow = shadow && m_reuseBoxes
+        && (dom::data(element)->layoutEpoch == m_layoutEpoch || insideChangedShadowTree(element)) && containsSlot(shadow);
+    if (changedShadow)
+        m_changedShadowTrees.push(shadow);
+    addPseudo(element, style, PseudoElement::Before, parent);
+    if (dom::isHtml(element) && dom::tagId(element) == LXB_TAG_DETAILS)
+        buildDetails(element, parent, style);
+    else
+        buildChildren(dom::asNode(element), parent, style);
+    addPseudo(element, style, PseudoElement::After, parent);
+    if (changedShadow)
+        m_changedShadowTrees.pop();
+}
+
+bool BoxBuilder::insideChangedShadowTree(dom::Element* element) const
+{
+    if (m_changedShadowTrees.isEmpty())
+        return false;
+    const dom::Node* root = dom::treeRoot(dom::asNode(element));
+    for (const dom::Node* changed : m_changedShadowTrees) {
+        if (changed == root)
+            return true;
+    }
+    return false;
+}
+
 Box* BoxBuilder::takeUnchangedBox(dom::Element* element, const dom::ElementData& data, const Box& parent)
 {
     auto* box = static_cast<Box*>(data.box);
     if (!m_reuseBoxes || !box || data.layoutEpoch == m_layoutEpoch || box->style.get() != data.style
-        || box->has(kBoxTopLayer | kBoxCounterScope) || parent.kind == BoxKind::Viewport
+        || box->has(kBoxTopLayer | kBoxCounterReader) || (m_countersVisible && box->has(kBoxCounterScope)) || parent.kind == BoxKind::Viewport
         || (dom::isHtml(element) && dom::tagId(element) == LXB_TAG_BODY))
         return nullptr;
     if (box->kind != BoxKind::Block && box->kind != BoxKind::Flex && box->kind != BoxKind::Grid
@@ -559,8 +756,10 @@ Box* BoxBuilder::takeUnchangedBox(dom::Element* element, const dom::ElementData&
     while (previousParent && previousParent->has(kBoxAnonymous))
         previousParent = previousParent->parent;
     if (!previousParent || previousParent->node != parent.node || previousParent->kind != parent.kind
-        || previousParent->has(kBoxGenerated))
+        || previousParent->has(kBoxGenerated) || insideChangedShadowTree(element))
         return nullptr;
+    if (box->has(kBoxCounterScope))
+        ++m_reusedCounterWriters;
     box->parent->removeChild(box);
     ++m_reusedBoxes;
     return box;
@@ -569,9 +768,9 @@ Box* BoxBuilder::takeUnchangedBox(dom::Element* element, const dom::ElementData&
 void BoxBuilder::buildElement(dom::Element* element, Box* parent)
 {
     dom::ElementData* data = dom::data(element);
-    if (!data || !data->style || m_depth >= kMaxBoxDepth)
+    if (!data || !data->style || m_depth >= kMaxBoxDepth || platform::awaitsRelease())
         return;
-    if ((data->state & dom::kStateModal) && element != m_buildingTopLayer)
+    if ((data->state & (dom::kStateModal | dom::kStatePopoverOpen | dom::kStateFullscreen)) && element != m_buildingTopLayer && parent->kind != BoxKind::Viewport)
         return;
     const ComputedStyle& style = *static_cast<const ComputedStyle*>(data->style);
     Keyword display = style.display();
@@ -584,13 +783,12 @@ void BoxBuilder::buildElement(dom::Element* element, Box* parent)
         --m_depth;
         return;
     }
-    const u32 counterUses = m_counterUses;
+    const u32 counterWrites = m_counterWrites + m_reusedCounterWriters;
+    const u32 counterReads = m_counterReads;
     bool listItem = display == Keyword::ListItem || display == Keyword::InlineListItem;
     applyCounters(element, style, listItem);
     if (display == Keyword::Contents) {
-        addPseudo(element, style, PseudoElement::Before, parent);
-        buildChildren(dom::asNode(element), parent, style);
-        addPseudo(element, style, PseudoElement::After, parent);
+        buildContents(element, parent, style);
         --m_depth;
         return;
     }
@@ -603,16 +801,29 @@ void BoxBuilder::buildElement(dom::Element* element, Box* parent)
             box->flags |= kBoxFixed;
     }
     parent->appendChild(box);
-    if (box->kind != BoxKind::Replaced && box->kind != BoxKind::LineBreak) {
+    if (box->kind == BoxKind::Replaced && data->shadowRoot && (data->shadowFlags & dom::kShadowCaptions)) {
+        box->flags |= kBoxPositionedContainer;
+        buildChildren(data->shadowRoot, box, style);
+    } else if (box->kind == BoxKind::Replaced && dom::isHtml(element) && dom::tagId(element) == LXB_TAG_TEXTAREA) {
+        addFieldText(element, style, box);
+    } else if (box->kind != BoxKind::Replaced && box->kind != BoxKind::LineBreak) {
         if (listItem && box->has(kBoxListItem))
             addMarker(element, style, box);
-        addPseudo(element, style, PseudoElement::Before, box);
-        buildChildren(dom::asNode(element), box, style);
-        addPseudo(element, style, PseudoElement::After, box);
+        if (dom::isHtml(element) && dom::isFileInput(element))
+            addFileSelector(element, style, box);
+        else
+            buildContents(element, box, style);
+        if (Box* legend = renderedLegend(*box); legend && legend != box->firstChild) {
+            Box* first = box->firstChild;
+            box->removeChild(legend);
+            box->insertBefore(legend, first);
+        }
         fixup(box);
     }
-    if (counterUses != m_counterUses)
+    if (counterWrites != m_counterWrites + m_reusedCounterWriters || counterReads != m_counterReads)
         box->flags |= kBoxCounterScope;
+    if (counterReads != m_counterReads)
+        box->flags |= kBoxCounterReader;
     --m_depth;
 }
 
@@ -676,7 +887,7 @@ void BoxBuilder::fixupBlockChildren(Box* box)
             child = runEnd;
             continue;
         }
-        Box* wrapper = createBox(BoxKind::Block, anonymousStyle(box->computed(), Keyword::Block), box->node);
+        Box* wrapper = createBox(BoxKind::Block, anonymousBlockStyle(box->computed()), box->node);
         wrapper->flags |= kBoxAnonymous | kBoxChildrenInline;
         if (box->has(kBoxRtl))
             wrapper->flags |= kBoxRtl;
@@ -700,11 +911,17 @@ void BoxBuilder::fixupFlexChildren(Box* box)
                 item->flags &= ~kBoxFloating;
         }
     }
+    const Keyword display = box->computed().display();
+    const bool legacy = display == Keyword::WebkitBox || display == Keyword::WebkitInlineBox;
+    const auto isInlineContent = [&](const Box* item) {
+        return item->kind == BoxKind::Text || item->kind == BoxKind::Inline || item->kind == BoxKind::LineBreak
+            || (legacy && item->isInFlow() && item->isInlineLevel());
+    };
     Box* child = box->firstChild;
     while (child) {
         if (!child->isOutOfFlow())
             child->flags |= kBoxFormattingRoot;
-        bool inlineContent = child->kind == BoxKind::Text || child->kind == BoxKind::Inline || child->kind == BoxKind::LineBreak;
+        bool inlineContent = isInlineContent(child);
         if (!inlineContent) {
             child->flags &= ~kBoxInlineLevel;
             child = child->next;
@@ -713,7 +930,7 @@ void BoxBuilder::fixupFlexChildren(Box* box)
         Box* runStart = child;
         Box* runEnd = child;
         bool meaningful = false;
-        while (runEnd && (runEnd->kind == BoxKind::Text || runEnd->kind == BoxKind::Inline || runEnd->kind == BoxKind::LineBreak)) {
+        while (runEnd && isInlineContent(runEnd)) {
             if (!isCollapsibleWhitespace(runEnd))
                 meaningful = true;
             runEnd = runEnd->next;
@@ -729,7 +946,7 @@ void BoxBuilder::fixupFlexChildren(Box* box)
             child = runEnd;
             continue;
         }
-        Box* wrapper = createBox(BoxKind::Block, anonymousStyle(box->computed(), Keyword::Block), box->node);
+        Box* wrapper = createBox(BoxKind::Block, anonymousBlockStyle(box->computed()), box->node);
         wrapper->flags |= kBoxAnonymous | kBoxChildrenInline | kBoxFormattingRoot;
         box->insertBefore(wrapper, runStart);
         Box* current = runStart;
@@ -840,22 +1057,26 @@ void BoxBuilder::fixup(Box* box)
     }
 }
 
-dom::Node* BoxBuilder::viewportOverflowSource(dom::Element* root) const
+dom::Element* viewportOverflowSource(dom::Element* root)
 {
-    auto clips = [](dom::Element* element) {
+    const auto styleOf = [](dom::Element* element) {
         const dom::ElementData* data = dom::data(element);
-        if (!data || !data->style)
-            return false;
-        const ComputedStyle& style = *static_cast<const ComputedStyle*>(data->style);
-        return style.box().overflowX != Keyword::Visible || style.box().overflowY != Keyword::Visible;
+        return data ? static_cast<const ComputedStyle*>(data->style) : nullptr;
     };
-    if (clips(root))
-        return dom::asNode(root);
-    if (!dom::isHtml(root) || dom::tagId(root) != LXB_TAG_HTML)
+    const auto clips = [](const ComputedStyle* style) {
+        return style && (style->box().overflowX != Keyword::Visible || style->box().overflowY != Keyword::Visible);
+    };
+    const auto contained = [](const ComputedStyle& style) { return hasContainValue(style.box()) || containsLayout(style.box()); };
+    const ComputedStyle* style = root ? styleOf(root) : nullptr;
+    if (clips(style))
+        return root;
+    if (!style || contained(*style) || !dom::isHtml(root) || dom::tagId(root) != LXB_TAG_HTML)
         return nullptr;
     for (dom::Element* child = dom::firstElementChild(dom::asNode(root)); child; child = dom::nextElementSibling(child)) {
-        if (dom::isHtml(child) && dom::tagId(child) == LXB_TAG_BODY)
-            return clips(child) ? dom::asNode(child) : nullptr;
+        if (!dom::isHtml(child) || dom::tagId(child) != LXB_TAG_BODY)
+            continue;
+        const ComputedStyle* body = styleOf(child);
+        return clips(body) && body->display() != Keyword::Contents && body->display() != Keyword::None && !contained(*body) ? child : nullptr;
     }
     return nullptr;
 }
@@ -865,7 +1086,9 @@ Box* BoxBuilder::build(dom::Document& document, bool reuseBoxes)
     m_reuseBoxes = reuseBoxes;
     m_layoutEpoch = document.layoutEpoch();
     m_reusedBoxes = 0;
-    m_counterUses = 0;
+    m_counterWrites = 0;
+    m_counterReads = 0;
+    m_reusedCounterWriters = 0;
     m_counters.clear();
     m_quoteDepth = 0;
     m_depth = 0;
@@ -873,7 +1096,8 @@ Box* BoxBuilder::build(dom::Document& document, bool reuseBoxes)
     Box* viewport = createBox(BoxKind::Viewport, StyleRef::retain(const_cast<ComputedStyle*>(&initial)), document.root());
     viewport->flags |= kBoxFormattingRoot | kBoxPositionedContainer;
     if (dom::Element* root = document.documentElement()) {
-        m_overflowSource = viewportOverflowSource(root);
+        dom::Element* source = viewportOverflowSource(root);
+        m_overflowSource = source ? dom::asNode(source) : nullptr;
         buildElement(root, viewport);
     }
     m_overflowSource = nullptr;

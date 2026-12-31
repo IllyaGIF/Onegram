@@ -21,29 +21,43 @@ void BlobUrlEntry::destroy(BlobUrlEntry* entry)
     memory::deallocate(Pool::Network, entry, sizeof(BlobUrlEntry));
 }
 
-Ref<BlobUrlEntry> BlobUrlStore::create(const void* owner, const Url& origin, StringView type, const u8* body, usize length)
+bool BlobUrlStore::createAddress(StringView origin, Vector<char, Pool::Network>& address)
+{
+    u8 token[16];
+    if (!platform::fillRandom(token, sizeof(token)))
+        return false;
+    token[6] = (token[6] & 0x0f) | 0x40;
+    token[8] = (token[8] & 0x3f) | 0x80;
+    address.append("blob:", 5);
+    address.append(origin.data(), origin.length());
+    address.push('/');
+    constexpr char hex[] = "0123456789abcdef";
+    for (usize index = 0; index < sizeof(token); ++index) {
+        if (index == 4 || index == 6 || index == 8 || index == 10)
+            address.push('-');
+        address.push(hex[token[index] >> 4]);
+        address.push(hex[token[index] & 15]);
+    }
+    return true;
+}
+
+Ref<BlobUrlEntry> BlobUrlStore::create(const void* owner, const Url& origin, StringView type, const u8* body, usize length, StringView address)
 {
     if (type.length() > 8192 || length > maximumBlobSize || length > kMaximumLiveBytes - m_liveBytes || m_liveEntries >= kMaximumLiveEntries)
         return {};
     if (origin.scheme() != "http" && origin.scheme() != "https")
         return {};
-    u8 token[16];
-    if (!platform::fillRandom(token, sizeof(token)))
-        return {};
-    token[6] = (token[6] & 0x0f) | 0x40;
-    token[8] = (token[8] & 0x3f) | 0x80;
     Vector<char, Pool::Network> serializedOrigin;
     serializeOrigin(origin, serializedOrigin);
+    const StringView originText(serializedOrigin.data(), serializedOrigin.size());
     Vector<char, Pool::Network> key;
-    key.append("blob:", 5);
-    key.append(serializedOrigin.data(), serializedOrigin.size());
-    key.push('/');
-    constexpr char hex[] = "0123456789abcdef";
-    for (usize index = 0; index < sizeof(token); ++index) {
-        if (index == 4 || index == 6 || index == 8 || index == 10)
-            key.push('-');
-        key.push(hex[token[index] >> 4]);
-        key.push(hex[token[index] & 15]);
+    if (address.isEmpty()) {
+        if (!createAddress(originText, key))
+            return {};
+    } else {
+        if (!address.startsWith("blob:") || !address.substring(5).startsWith(originText) || address.length() != originText.length() + 42)
+            return {};
+        key.append(address.data(), address.length());
     }
     if (m_entries.contains(StringView(key.data(), key.size())))
         return {};

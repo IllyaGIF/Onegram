@@ -1,8 +1,15 @@
 #include "media/media_source.h"
 
+#include "platform/clock.h"
+
 #include <math.h>
 #include <pthread.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace mh::media {
 
@@ -212,7 +219,31 @@ bool timestampMicroseconds(i64 ticks, u32 timescale, i64 offset, i64& result)
 }
 
 constexpr usize maxPending = 24u << 20;
-constexpr usize quota = 48u << 20;
+constexpr u64 minimumQuota = 16u << 20;
+constexpr u64 maximumQuota = 48u << 20;
+
+usize deviceQuota()
+{
+    u64 memory = 0;
+#ifdef __APPLE__
+    int name[] = { CTL_HW, HW_MEMSIZE };
+    size_t size = sizeof(memory);
+    sysctl(name, 2, &memory, &size, nullptr, 0);
+#else
+    memory = static_cast<u64>(sysconf(_SC_PHYS_PAGES)) * static_cast<u64>(sysconf(_SC_PAGESIZE));
+#endif
+    const u64 share = memory / 20;
+    return static_cast<usize>(share < minimumQuota ? minimumQuota : share > maximumQuota ? maximumQuota : share);
+}
+
+const usize quota = deviceQuota();
+const usize parsingLimit = quota + quota / 4;
+constexpr u64 shortageTime = 60000;
+constexpr i64 playedTime = 30 * 1000000;
+constexpr i64 shortagePlayedTime = 3 * 1000000;
+constexpr i64 upcomingTime = 500000;
+constexpr i64 approachTime = 10 * 1000000;
+u64 shortageEnd = 0;
 constexpr usize maxSessions = 32;
 constexpr i64 infinity = 0x7fffffffffffffffll;
 pthread_mutex_t registryMutex = PTHREAD_MUTEX_INITIALIZER;
@@ -561,6 +592,12 @@ MseResult parseFragment(const u8* chunk, usize chunkLen, usize moofOffset, const
                         + ((flags & 0x400u) != 0) + ((flags & 0x800u) != 0);
                     if (sampleCount > 65536 || static_cast<usize>(sampleCount) * fields * 4 > tbLen - q)
                         return MseResult::Invalid;
+                    if (!fields && !defSize) {
+                        if (__builtin_add_overflow(decodeTime, static_cast<u64>(sampleCount) * defDur, &decodeTime))
+                            return MseResult::Invalid;
+                        tp += tSize;
+                        continue;
+                    }
                     for (u32 s = 0; s < sampleCount; ++s) {
                         u32 sDur = defDur;
                         u32 sSize = defSize;
@@ -762,7 +799,7 @@ MseResult demux(MseSession& session, MseSourceBuffer& buffer, i64 start, i64 end
         CodedFrames video;
         CodedFrames audio;
         const usize stored = usage(session) - size;
-        usize budget = stored + (size - scan) < quota ? quota - stored - (size - scan) : 0;
+        usize budget = stored + (size - scan) < parsingLimit ? parsingLimit - stored - (size - scan) : 0;
         const auto result = parseFragment(bytes, scan, pos, box, buffer, payloads, budget, video, audio);
         if (result == MseResult::Pending && !nextSegment)
             break;
@@ -973,6 +1010,23 @@ void MseSession::destroy(MseSession* session)
     memory::deallocate(Pool::Image, session, sizeof(MseSession));
 }
 
+u32 mseSessionOf(StringView url)
+{
+    constexpr StringView marker = "/matterhorn-mse-";
+    const auto offset = url.find(marker);
+    if (!url.startsWith("blob:") || offset == StringView::kNotFound)
+        return 0;
+    usize cursor = offset + marker.length();
+    u32 session = 0;
+    while (cursor < url.length() && isAsciiDigit(url[cursor])) {
+        const auto digit = static_cast<u32>(url[cursor++] - '0');
+        if (session > (0xffffffffu - digit) / 10u)
+            return 0;
+        session = session * 10 + digit;
+    }
+    return cursor == url.length() || url[cursor] == '-' ? session : 0;
+}
+
 Ref<MseSession> findMseSession(u32 id, const void* owner)
 {
     if (!id || !owner)
@@ -1039,6 +1093,68 @@ void destroyMseSession(u32 id, const void* owner)
     }
 }
 
+static bool memoryIsShort()
+{
+    return platform::monotonicMilliseconds() < __atomic_load_n(&shortageEnd, __ATOMIC_RELAXED);
+}
+
+static void removePlayed(MseSession& session, i64 keep)
+{
+    if (session.playbackUs <= keep)
+        return;
+    const i64 target = session.playbackUs - keep;
+    for (auto& item : session.buffers) {
+        MseTrackStream* tracks[] { &item.video, &item.audio };
+        for (auto* track : tracks) {
+            if (!track->samples.isEmpty())
+                track->remove(0, track->samples[track->seek(target)].ptsUs);
+        }
+    }
+}
+
+static bool isNearby(const BufferedRange& range, i64 time)
+{
+    return range.start - upcomingTime <= time && range.end + approachTime >= time;
+}
+
+static void removeDistant(MseSession& session, usize limit)
+{
+    for (auto& item : session.buffers) {
+        MseTrackStream* tracks[] { &item.video, &item.audio };
+        for (auto* track : tracks) {
+            const auto ranges = track->ranges();
+            bool reached = false;
+            for (const auto& range : ranges)
+                reached = reached || isNearby(range, session.playbackUs);
+            for (usize index = ranges.size(); index && usage(session) > limit; --index) {
+                const auto& range = ranges[index - 1];
+                const bool growing = reached && track->hasLastDecode && isNearby(range, track->lastPresentation);
+                if (!growing && !isNearby(range, session.playbackUs))
+                    track->remove(range.start, range.end);
+            }
+        }
+    }
+}
+
+void relieveMseMemory()
+{
+    __atomic_store_n(&shortageEnd, platform::monotonicMilliseconds() + shortageTime, __ATOMIC_RELAXED);
+    Ref<MseSession> found[maxSessions];
+    pthread_mutex_lock(&registryMutex);
+    for (usize index = 0; index < maxSessions; ++index) {
+        if (sessions[index])
+            found[index] = Ref<MseSession>::retain(sessions[index]);
+    }
+    pthread_mutex_unlock(&registryMutex);
+    for (auto& session : found) {
+        if (!session)
+            continue;
+        platform::MutexLocker lock(session->mutex);
+        removePlayed(*session, shortagePlayedTime);
+        removeDistant(*session, quota / 2);
+    }
+}
+
 void destroyMseSessions(const void* owner)
 {
     u32 ids[maxSessions] {};
@@ -1092,20 +1208,15 @@ bool prepareMseAppend(u32 id, const void* owner, u32 buffer, usize bytes)
     if (!source || source->reserved || bytes > maxPending - source->pending.size())
         return false;
     usize used = usage(*session);
-    if (used > quota || bytes > quota - used) {
-        constexpr i64 keep = 30 * 1000000;
-        if (session->playbackUs <= keep)
-            return false;
-        const i64 target = session->playbackUs - keep;
-        for (auto& item : session->buffers) {
-            MseTrackStream* tracks[] { &item.video, &item.audio };
-            for (auto* track : tracks) {
-                if (!track->samples.isEmpty())
-                    track->remove(0, track->samples[track->seek(target)].ptsUs);
-            }
-        }
+    const bool isShort = memoryIsShort();
+    const usize allowed = isShort ? quota / 2 : quota;
+    if (bytes > allowed)
+        return false;
+    if (used > allowed - bytes) {
+        removePlayed(*session, isShort ? shortagePlayedTime : playedTime);
+        removeDistant(*session, allowed - bytes);
         used = usage(*session);
-        if (used > quota || bytes > quota - used)
+        if (used > allowed - bytes)
             return false;
     }
     source->reserved = bytes;
@@ -1138,7 +1249,7 @@ MseResult appendMseBuffer(u32 id, const void* owner, u32 buffer, const u8* bytes
         return MseResult::Invalid;
     source->reserved = 0;
     const usize used = usage(*session);
-    if (length > maxPending - source->pending.size() || used > quota || length > quota - used)
+    if (length > maxPending - source->pending.size() || used > parsingLimit || length > parsingLimit - used)
         return MseResult::Quota;
     source->pending.append(bytes, length);
     const auto result = demux(*session, *source, startUs, endUs);

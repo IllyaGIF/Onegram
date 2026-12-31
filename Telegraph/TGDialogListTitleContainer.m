@@ -15,9 +15,18 @@
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)__unused event
 {
-    if (CGRectContainsPoint(CGRectInset(self.bounds, -70.0f, -44.0f), point))
+    CGRect area = CGRectInset(self.bounds, -70.0f, -44.0f);
+    if (_materialArea.size.width > 0.0f)
+        area = _materialArea;
+    if (CGRectContainsPoint(area, point))
         return self;
     return nil;
+}
+
+- (void)layoutMaterialTitleWithLeading:(CGFloat)leading trailing:(CGFloat)trailing
+{
+    if (_materialLayoutChanged != nil)
+        _materialLayoutChanged(leading, trailing);
 }
 
 - (CGSize)intrinsicContentSize

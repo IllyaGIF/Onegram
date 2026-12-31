@@ -7,7 +7,8 @@ typedef enum {
     OGMusicPlayerGlyphPause,
     OGMusicPlayerGlyphClose,
     OGMusicPlayerGlyphMusic,
-    OGMusicPlayerGlyphChevron
+    OGMusicPlayerGlyphChevron,
+    OGMusicPlayerGlyphNext
 } OGMusicPlayerGlyph;
 
 @interface OGMusicPlayerAppearance : NSObject

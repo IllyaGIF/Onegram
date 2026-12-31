@@ -9,6 +9,7 @@
 @class TLPeer;
 @class OGTLPollValue;
 @class OGTLPollAnswerValue;
+@class TGTLDynamicObject;
 
 @interface TGMessageReplyFragment : NSObject
 
@@ -49,6 +50,7 @@ void TGSerializeMessageReplyFragment(NSOutputStream *stream, int32_t flags, int3
 @property (retain, nonatomic) NSString *message;
 @property (assign, nonatomic) int64_t random_id;
 @property (retain, nonatomic) NSArray *entities;
+@property (retain, nonatomic) NSData *serializedRichMessage;
 
 @end
 
@@ -142,6 +144,14 @@ void TGSerializeMessageReplyFragment(NSOutputStream *stream, int32_t flags, int3
 @property (retain, nonatomic) NSString *solution;
 @property (retain, nonatomic) NSArray *solution_entities;
 @property (retain, nonatomic) TLInputMedia *solution_media;
+
+@end
+
+@interface TLInputMedia$inputMediaDynamic_manual : TLInputMedia
+
+@property (retain, nonatomic) TGTLDynamicObject *object;
+
++ (instancetype)inputMediaWithObject:(TGTLDynamicObject *)object;
 
 @end
 

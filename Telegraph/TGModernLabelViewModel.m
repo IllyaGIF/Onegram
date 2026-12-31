@@ -2,6 +2,7 @@
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 #import "../OnegramPlatform/OGPlatformText.h"
+#import "TGEmojiText.h"
 
 @interface TGModernLabelViewModel ()
 {
@@ -70,7 +71,7 @@
 
 - (NSAttributedString *)attributedStringWithText:(NSString *)text font:(CTFontRef)font
 {
-    return [[NSAttributedString alloc] initWithString:text attributes:[[NSDictionary alloc] initWithObjectsAndKeys:(__bridge id)font, (__bridge id)kCTFontAttributeName, kCFBooleanTrue, (__bridge id)kCTForegroundColorFromContextAttributeName, nil]];
+    return TGEmojiTextCoreTextString([[NSAttributedString alloc] initWithString:text attributes:[[NSDictionary alloc] initWithObjectsAndKeys:(__bridge id)font, (__bridge id)kCTFontAttributeName, kCFBooleanTrue, (__bridge id)kCTForegroundColorFromContextAttributeName, nil]]);
 }
 
 - (void)setText:(NSString *)text maxWidth:(CGFloat)maxWidth
@@ -159,7 +160,7 @@ static void TGModernLabelViewModelDrawOperation(CGContextRef context, TGModernDr
     
     CTLineRef line = (__bridge CTLineRef)operation.object;
     if (line != NULL)
-        CTLineDraw(line, context);
+        TGEmojiTextDrawLine(line, context);
     
     CGContextSetTextMatrix(context, CGAffineTransformIdentity);
 }
@@ -188,7 +189,7 @@ static void TGModernLabelViewModelDrawOperation(CGContextRef context, TGModernDr
         CGContextSetFillColorWithColor(context, _textColor.CGColor);
     
     if (_line != NULL)
-        CTLineDraw(_line, context);
+        TGEmojiTextDrawLine(_line, context);
     
     CGContextSetTextMatrix(context, CGAffineTransformIdentity);
 }

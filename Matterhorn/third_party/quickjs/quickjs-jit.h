@@ -19,7 +19,8 @@
 #define JIT_CHUNK_SIZE (256 * 1024)
 #define JIT_PENDING_MAX 4
 #define JIT_OPEN_LITERALS 16
-#define JS_JIT_COLLECT_INTERVAL 16
+#define JS_JIT_COLLECT_INTERVAL 4
+#define JIT_NATIVE_PADDED_ARGS 4
 #define JIT_OBJECT_TAG 0xff
 #define JIT_CALL_METHOD 0x10000
 
@@ -65,12 +66,13 @@ enum {
     JIT_JOB_CANCELLED,
 };
 
-#define JIT_IC_WAYS 4
+#define JIT_IC_WAYS 8
 #define JIT_IC_ABSENT UINT32_MAX
 #define JIT_IC_GETTER 0x80000000u
 #define JIT_IC_TRANSITION 0xfffffffeu
 #define JIT_TRANSITION_MAX_PROPERTIES 64
 #define JIT_TRANSITION_MAX_UPDATES 32
+#define JIT_UNHASHED_MAX_UPDATES 8
 
 typedef struct JSJitICEntry {
     JSShape *shape;
@@ -92,6 +94,12 @@ typedef struct JSJitIC {
     uint8_t size;
     uint8_t next;
     uint8_t transition_updates;
+    uint8_t unhashed_updates;
+    uint32_t own_epoch;
+    JSObject *object;
+    struct JSJitIC *literal;
+    uint8_t literal_index;
+    uint8_t literal_length;
     JSJitICEntry e[JIT_IC_WAYS];
 } JSJitIC;
 
@@ -99,12 +107,27 @@ typedef struct JSJitCode {
     JSJitChunk *chunk;
     uint8_t *code;
     const void *entry;
+    const void *start;
+    uint32_t locals_size;
+    uint16_t arg_count;
+    uint16_t var_count;
+    uint16_t var_ref_count;
+    uint16_t var_refs_index;
+    uint8_t is_strict;
     uint32_t size;
     uint32_t entry_count;
     JSJitIC *ics;
     uint32_t ic_count;
     JSJitEntry entries[];
 } JSJitCode;
+
+#if defined(JS_JIT_A32)
+typedef struct JSJitCall {
+    int32_t at;
+    int32_t veneer;
+    uint32_t function;
+} JSJitCall;
+#endif
 
 struct JSJitCompileJob {
     struct list_head link;
@@ -121,6 +144,11 @@ struct JSJitCompileJob {
     uint32_t code_capacity;
     JSJitEntry *entries;
     uint32_t entry_count;
+#if defined(JS_JIT_A32)
+    JSJitCall *calls;
+    int call_count;
+    int call_capacity;
+#endif
     JSJitCode *installed;
     bool finished;
     int state;
@@ -139,6 +167,7 @@ typedef enum {
     JSTUB_FREE_TMP,
     JSTUB_BRANCH_BOOL,
     JSTUB_PROBE,
+    JSTUB_TYPED,
 } JitStubKind;
 
 typedef JSValue *JitOpHelper(JSJitFrame *f, JSValue *sp, const uint8_t *pc);
@@ -161,6 +190,15 @@ typedef struct JitOperand {
     intptr_t value;
 } JitOperand;
 
+typedef enum {
+    JROUTINE_VALUE,
+    JROUTINE_LOCAL,
+    JROUTINE_BRANCH,
+    JROUTINE_BOOL,
+    JROUTINE_ELEMENT,
+    JROUTINE_STORE,
+} JitRoutineResult;
+
 typedef struct JitStub {
     JitStubKind kind;
     JitOpHelper *helper;
@@ -173,7 +211,21 @@ typedef struct JitStub {
     uint8_t tag_reg;
     uint8_t operand_count;
     JitOperand operands[3];
+    const void *routine;
+    JitOperand routine_operands[2];
+    uint8_t routine_result;
+    uint8_t condition;
+    uint8_t stacked;
+    int32_t result_offset;
 } JitStub;
+
+#if defined(JS_JIT_A32)
+typedef struct JitLiteral {
+    int32_t at;
+    int32_t place;
+    uint32_t value;
+} JitLiteral;
+#endif
 
 typedef struct JitAsm {
     JSRuntime *rt;
@@ -191,6 +243,14 @@ typedef struct JitAsm {
     JitStub *stubs;
     int stub_count;
     int stub_cap;
+#if defined(JS_JIT_A32)
+    JitLiteral *literals;
+    int literal_count;
+    int literal_cap;
+    JSJitCall *calls;
+    int call_count;
+    int call_cap;
+#endif
     bool error;
 } JitAsm;
 
@@ -232,8 +292,11 @@ static void ja_u16(JitAsm *a, uint16_t v)
 
 static void ja_u32(JitAsm *a, uint32_t v)
 {
-    ja_u16(a, v);
-    ja_u16(a, v >> 16);
+    ja_grow(a, sizeof(v));
+    if (a->error)
+        return;
+    memcpy(a->buf + a->len, &v, sizeof(v));
+    a->len += sizeof(v);
 }
 
 static void ja_put32(JitAsm *a, int32_t at, uint32_t v)
@@ -682,7 +745,8 @@ static bool ja_resolve(JitAsm *a)
 #define JR_T2 2
 #define JR_T3 3
 #define JR_T4 14
-#define JR_T5 11
+#define JR_T5 9
+#define JR_FLOAT_BIAS 11
 #define JR_F 4
 #define JR_SP 5
 #define JR_VARS 6
@@ -690,6 +754,11 @@ static bool ja_resolve(JitAsm *a)
 #define JR_CTX 10
 #define JR_SCRATCH 12
 #define JIT_SP_BIAS 64
+#if defined(__APPLE__)
+#define JIT_SAVED_HIGH ((1 << 8) | (1 << 10) | (1 << 11))
+#else
+#define JIT_SAVED_HIGH ((1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12))
+#endif
 
 static void t_w(JitAsm *a, uint16_t hw1, uint16_t hw2)
 {
@@ -955,19 +1024,20 @@ static void ja_prologue(JitAsm *a)
 {
     ja_u16(a, 0xb5f0);
     ja_u16(a, 0xaf03);
-    t_w(a, 0xe92d, (1 << 8) | (1 << 10) | (1 << 11));
+    t_w(a, 0xe92d, JIT_SAVED_HIGH);
     ja_movw(a, JR_F, 0);
     ja_ldw(a, JR_SP, JR_F, JIT_F(sp));
     ja_addwi(a, JR_SP, -JIT_SP_BIAS);
     ja_ldw(a, JR_VARS, JR_F, JIT_F(var_buf));
     ja_ldw(a, JR_ARGS, JR_F, JIT_F(arg_buf));
     ja_ldw(a, JR_CTX, JR_F, JIT_F(ctx));
+    ja_movi(a, JR_FLOAT_BIAS, JS_FLOAT64_TAG_ADDEND);
     ja_u16(a, 0x4700 | (1 << 3));
 }
 
 static void ja_epilogue(JitAsm *a)
 {
-    t_w(a, 0xe8bd, (1 << 8) | (1 << 10) | (1 << 11));
+    t_w(a, 0xe8bd, JIT_SAVED_HIGH);
     ja_u16(a, 0xbdf0);
 }
 
@@ -1028,9 +1098,481 @@ static bool ja_resolve(JitAsm *a)
 
 #define JIT_ENTRY_BIT 1
 
+static bool ja_pair(JitAsm *a, bool load, int r1, int r2, int base, int32_t off)
+{
+    if (base == JR_SP)
+        off += JIT_SP_BIAS;
+    if ((off & 3) || off < -1020 || off > 1020)
+        return false;
+    t_w(a, (load ? 0xe950 : 0xe940) | (off >= 0 ? 0x80 : 0) | base, (r1 << 12) | (r2 << 8) | ((off < 0 ? -off : off) >> 2));
+    return true;
+}
+
+static void ja_jcc_float(JitAsm *a, int cond, bool sense, int label)
+{
+    static const uint8_t ordered[] = {
+        [JC_EQ] = 0, [JC_NE] = 1, [JC_LT] = 4, [JC_GE] = 10, [JC_LE] = 9, [JC_GT] = 12,
+    };
+    ja_fixup(a, a->len, label, JFIX_JCC, sense ? ordered[cond] : ordered[cond] ^ 1);
+    t_w(a, 0xf000, 0x8000);
+}
+
+#elif defined(JS_JIT_A32)
+
+#define JR_RET 0
+#define JR_A0 0
+#define JR_A1 1
+#define JR_A2 2
+#define JR_A3 3
+#define JR_T0 0
+#define JR_T1 1
+#define JR_T2 2
+#define JR_T3 3
+#define JR_T4 14
+#define JR_FLOAT_BIAS 11
+#define JR_F 4
+#define JR_SP 5
+#define JR_VARS 6
+#define JR_ARGS 8
+#define JR_CTX 10
+#define JR_SCRATCH 12
+#define JIT_SAVED_LOW ((1 << 4) | (1 << 5) | (1 << 6) | (1 << 7))
+#define JIT_SAVED_HIGH ((1 << 8) | (1 << 10) | (1 << 11))
+#define JIT_LITERAL_REACH 4000
+
+enum {
+    A32_AND, A32_EOR, A32_SUB, A32_RSB, A32_ADD, A32_ADC, A32_SBC, A32_RSC,
+    A32_TST, A32_TEQ, A32_CMP, A32_CMN, A32_ORR, A32_MOV, A32_BIC, A32_MVN,
+};
+
+static void a_place_literals(JitAsm *a, bool reachable)
+{
+    int i, j, count = a->literal_count;
+    if (!count || a->error)
+        return;
+    if (reachable)
+        ja_u32(a, 0xea000000);
+    int32_t start = a->len;
+    for (i = 0; i < count && !a->error; i++) {
+        JitLiteral *literal = &a->literals[i];
+        for (j = 0; j < i && a->literals[j].value != literal->value; j++)
+            continue;
+        if (j < i) {
+            literal->place = a->literals[j].place;
+        } else {
+            literal->place = a->len;
+            ja_u32(a, literal->value);
+        }
+        if (!a->error) {
+            uint32_t distance = literal->place - (literal->at + 8);
+            a->buf[literal->at] = distance;
+            a->buf[literal->at + 1] |= distance >> 8;
+        }
+    }
+    if (reachable && !a->error)
+        ja_put32(a, start - 4, 0xea000000 | ((((int32_t)a->len - (start + 4)) >> 2) & 0xffffff));
+    a->literal_count = 0;
+}
+
+static void a_need(JitAsm *a, int bytes)
+{
+    if (a->literal_count &&
+        (int32_t)a->len + bytes + 4 * a->literal_count - a->literals[0].at > JIT_LITERAL_REACH)
+        a_place_literals(a, true);
+}
+
+static void a_w(JitAsm *a, uint32_t instruction)
+{
+    a_need(a, 4);
+    ja_u32(a, instruction);
+}
+
+static int a_immediate(uint32_t value)
+{
+    int rotation;
+    for (rotation = 0; rotation < 32; rotation += 2) {
+        uint32_t base = rotation ? (value << rotation) | (value >> (32 - rotation)) : value;
+        if (base <= 255)
+            return (rotation << 7) | base;
+    }
+    return -1;
+}
+
+static void a_op(JitAsm *a, int op, bool flags, int d, int n, int m)
+{
+    a_w(a, 0xe0000000 | (op << 21) | (flags << 20) | (n << 16) | (d << 12) | m);
+}
+
+static void a_op_imm(JitAsm *a, int op, bool flags, int d, int n, int encoded)
+{
+    a_op(a, op, flags, d, n, (1 << 25) | encoded);
+}
+
+static uint32_t a_low_part(uint32_t value)
+{
+    return value ? value & (0xffu << (__builtin_ctz(value) & ~1)) : 0;
+}
+
+static void a_literal(JitAsm *a, int d, uint32_t value)
+{
+    a_need(a, 8);
+    if (a->error)
+        return;
+    if (a->literal_count >= a->literal_cap) {
+        int cap = max_int(64, a->literal_cap * 2);
+        JitLiteral *literals = ja_resize(a, a->literals, sizeof(*literals) * a->literal_cap,
+                                         sizeof(*literals) * cap);
+        if (!literals) {
+            a->error = true;
+            return;
+        }
+        a->literals = literals;
+        a->literal_cap = cap;
+    }
+    a->literals[a->literal_count].at = a->len;
+    a->literals[a->literal_count].value = value;
+    a->literal_count++;
+    ja_u32(a, 0xe59f0000 | (d << 12));
+}
+
+static void ja_movi(JitAsm *a, int d, intptr_t imm)
+{
+    uint32_t v = (uint32_t)imm, low = a_low_part(v), inverted_low = a_low_part(~v);
+    if (a_immediate(v) >= 0) {
+        a_op_imm(a, A32_MOV, false, d, 0, a_immediate(v));
+    } else if (a_immediate(~v) >= 0) {
+        a_op_imm(a, A32_MVN, false, d, 0, a_immediate(~v));
+    } else if (a_immediate(v & ~low) >= 0) {
+        a_op_imm(a, A32_MOV, false, d, 0, a_immediate(v & ~low));
+        a_op_imm(a, A32_ORR, false, d, d, a_immediate(low));
+    } else if (a_immediate(~v & ~inverted_low) >= 0) {
+        a_op_imm(a, A32_MVN, false, d, 0, a_immediate(~v & ~inverted_low));
+        a_op_imm(a, A32_BIC, false, d, d, a_immediate(inverted_low));
+    } else {
+        a_literal(a, d, v);
+    }
+}
+
+static void a_index_offset(JitAsm *a, int r, int32_t off)
+{
+    if (r == JR_SCRATCH)
+        a->error = true;
+    ja_movi(a, JR_SCRATCH, off);
+}
+
+static void a_word_or_byte(JitAsm *a, uint32_t op, int r, int base, int32_t off)
+{
+    uint32_t registers = (base << 16) | (r << 12);
+    if (off > -4096 && off < 4096) {
+        a_w(a, 0xe5000000 | op | registers | (off < 0 ? 0 : 1 << 23) | abs(off));
+    } else {
+        a_index_offset(a, r, off);
+        a_w(a, 0xe7800000 | op | registers | JR_SCRATCH);
+    }
+}
+
+static void ja_ldw(JitAsm *a, int r, int base, int32_t off)
+{
+    a_word_or_byte(a, 1 << 20, r, base, off);
+}
+
+static void ja_stw(JitAsm *a, int r, int base, int32_t off)
+{
+    a_word_or_byte(a, 0, r, base, off);
+}
+
+#define ja_ld32 ja_ldw
+#define ja_st32 ja_stw
+
+static void ja_ld16u(JitAsm *a, int r, int base, int32_t off)
+{
+    uint32_t registers = (base << 16) | (r << 12);
+    if (off > -256 && off < 256) {
+        uint32_t distance = abs(off);
+        a_w(a, 0xe15000b0 | registers | (off < 0 ? 0 : 1 << 23) | ((distance >> 4) << 8) | (distance & 15));
+    } else {
+        a_index_offset(a, r, off);
+        a_w(a, 0xe19000b0 | registers | JR_SCRATCH);
+    }
+}
+
+static void ja_ld8u(JitAsm *a, int r, int base, int32_t off)
+{
+    a_word_or_byte(a, (1 << 20) | (1 << 22), r, base, off);
+}
+
+static void ja_movw(JitAsm *a, int d, int s)
+{
+    if (d != s)
+        a_op(a, A32_MOV, false, d, 0, s);
+}
+
+static void ja_alu32i(JitAsm *a, int op, int d, int32_t imm);
+
+static void ja_testw(JitAsm *a, int r)
+{
+    ja_alu32i(a, JA_CMP, r, 0);
+}
+
+static void ja_leaw(JitAsm *a, int d, int base, int32_t off)
+{
+    int op = off < 0 ? A32_SUB : A32_ADD;
+    uint32_t distance = off < 0 ? -(uint32_t)off : (uint32_t)off, low = a_low_part(distance);
+    if (a_immediate(distance) >= 0) {
+        a_op_imm(a, op, false, d, base, a_immediate(distance));
+    } else if (a_immediate(distance & ~low) >= 0) {
+        a_op_imm(a, op, false, d, base, a_immediate(distance & ~low));
+        a_op_imm(a, op, false, d, d, a_immediate(low));
+    } else {
+        ja_movi(a, JR_SCRATCH, off);
+        a_op(a, A32_ADD, false, d, base, JR_SCRATCH);
+    }
+}
+
+static void ja_addwi(JitAsm *a, int r, int32_t imm)
+{
+    ja_leaw(a, r, r, imm);
+}
+
+static void ja_get_sp(JitAsm *a, int d)
+{
+    ja_movw(a, d, JR_SP);
+}
+
+static void ja_set_sp(JitAsm *a, int s)
+{
+    ja_movw(a, JR_SP, s);
+}
+
+static void ja_stwi(JitAsm *a, int base, int32_t off, int32_t imm)
+{
+    ja_movi(a, JR_SCRATCH, imm);
+    ja_stw(a, JR_SCRATCH, base, off);
+}
+
+#define ja_st32i ja_stwi
+
+static void ja_alu32(JitAsm *a, int op, int d, int s)
+{
+    static const uint8_t opc[] = { A32_ADD, A32_SUB, A32_AND, A32_ORR, A32_EOR, A32_CMP };
+    a_op(a, opc[op], true, op == JA_CMP ? 0 : d, d, s);
+}
+
+static void ja_alu32i(JitAsm *a, int op, int d, int32_t imm)
+{
+    static const uint8_t opc[] = { A32_ADD, A32_SUB, A32_AND, A32_ORR, A32_EOR, A32_CMP };
+    int result = op == JA_CMP ? 0 : d;
+    int negated = a_immediate(-(uint32_t)imm);
+    if (a_immediate(imm) >= 0) {
+        a_op_imm(a, opc[op], true, result, d, a_immediate(imm));
+    } else if (negated >= 0 && (op == JA_ADD || op == JA_SUB || op == JA_CMP)) {
+        a_op_imm(a, op == JA_ADD ? A32_SUB : op == JA_SUB ? A32_ADD : A32_CMN, true, result, d, negated);
+    } else if (op == JA_AND && a_immediate(~(uint32_t)imm) >= 0) {
+        a_op_imm(a, A32_BIC, true, d, d, a_immediate(~(uint32_t)imm));
+    } else {
+        ja_movi(a, JR_SCRATCH, imm);
+        ja_alu32(a, op, d, JR_SCRATCH);
+    }
+}
+
+static void ja_cmpw(JitAsm *a, int r1, int r2)
+{
+    ja_alu32(a, JA_CMP, r1, r2);
+}
+
+static void ja_shift32(JitAsm *a, int op, int d, int cnt)
+{
+    static const uint8_t type[] = { 0, 2, 1 };
+    a_op_imm(a, A32_AND, false, JR_SCRATCH, cnt, 31);
+    a_op(a, A32_MOV, false, d, 0, (JR_SCRATCH << 8) | (type[op] << 5) | (1 << 4) | d);
+}
+
+static void ja_index(JitAsm *a, int base, int idx, int shift)
+{
+    a_op(a, A32_ADD, false, base, base, (shift << 7) | idx);
+}
+
+static void a_only_when(JitAsm *a, int condition)
+{
+    if (!a->error)
+        a->buf[a->len - 1] = (condition << 4) | (a->buf[a->len - 1] & 15);
+}
+
+static void ja_inc32m(JitAsm *a, int base, int32_t off)
+{
+    ja_ldw(a, JR_SCRATCH, base, off);
+    a_op_imm(a, A32_ADD, false, JR_SCRATCH, JR_SCRATCH, 1);
+    ja_stw(a, JR_SCRATCH, base, off);
+}
+
+static void a_branch(JitAsm *a, int condition, int label, int kind)
+{
+    a_need(a, 4);
+    ja_fixup(a, a->len, label, kind, condition);
+    ja_u32(a, 0);
+}
+
+static const uint8_t a_cc[] = {
+    [JC_EQ] = 0, [JC_NE] = 1, [JC_LT] = 11, [JC_GE] = 10,
+    [JC_LE] = 13, [JC_GT] = 12, [JC_ULT] = 3, [JC_UGE] = 2,
+    [JC_ULE] = 9, [JC_UGT] = 8, [JC_OV] = 6, [JC_NOV] = 7,
+};
+
+static void ja_jcc(JitAsm *a, int cond, int label)
+{
+    a_branch(a, a_cc[cond], label, JFIX_JCC);
+}
+
+static void ja_jmp(JitAsm *a, int label)
+{
+    a_branch(a, 14, label, JFIX_JMP);
+}
+
+#define ja_jcc_short ja_jcc
+#define ja_jmp_short ja_jmp
+
+static void ja_call_label(JitAsm *a, int label)
+{
+    a_branch(a, 14, label, JFIX_CALL);
+}
+
+static void ja_ret(JitAsm *a)
+{
+    a_w(a, 0xe12fff1e);
+}
+
+static void ja_mul32_ov(JitAsm *a, int d, int s, int label)
+{
+    a_w(a, 0xe0c00090 | (JR_SCRATCH << 16) | (d << 12) | (s << 8) | d);
+    a_op(a, A32_CMP, true, 0, JR_SCRATCH, (31 << 7) | (2 << 5) | d);
+    ja_jcc(a, JC_NE, label);
+}
+
+static void a_call_when(JitAsm *a, const void *fn, int condition)
+{
+    a_need(a, 8);
+    if (a->error)
+        return;
+    if (a->call_count >= a->call_cap) {
+        int cap = max_int(64, a->call_cap * 2);
+        JSJitCall *calls = ja_resize(a, a->calls, sizeof(*calls) * a->call_cap, sizeof(*calls) * cap);
+        if (!calls) {
+            a->error = true;
+            return;
+        }
+        a->calls = calls;
+        a->call_cap = cap;
+    }
+    a->calls[a->call_count].at = a->len;
+    a->calls[a->call_count].function = (uint32_t)(uintptr_t)fn;
+    a->call_count++;
+    ja_u32(a, (uint32_t)condition << 28);
+}
+
+static void ja_call(JitAsm *a, const void *fn)
+{
+    a_call_when(a, fn, 14);
+}
+
+static void ja_prologue(JitAsm *a)
+{
+    a_w(a, 0xe92d0000 | JIT_SAVED_LOW | (1 << 14));
+    a_op_imm(a, A32_ADD, false, 7, 13, 12);
+    a_w(a, 0xe92d0000 | JIT_SAVED_HIGH);
+    ja_movw(a, JR_F, 0);
+    ja_ldw(a, JR_SP, JR_F, JIT_F(sp));
+    ja_ldw(a, JR_VARS, JR_F, JIT_F(var_buf));
+    ja_ldw(a, JR_ARGS, JR_F, JIT_F(arg_buf));
+    ja_ldw(a, JR_CTX, JR_F, JIT_F(ctx));
+    ja_movi(a, JR_FLOAT_BIAS, JS_FLOAT64_TAG_ADDEND);
+    a_w(a, 0xe12fff10 | 1);
+}
+
+static uint32_t a_branch_offset(int32_t from, int32_t to)
+{
+    return ((to - (from + 8)) >> 2) & 0xffffff;
+}
+
+static void ja_epilogue(JitAsm *a)
+{
+    int i, j;
+    a_w(a, 0xe8bd0000 | JIT_SAVED_HIGH);
+    a_w(a, 0xe8bd0000 | JIT_SAVED_LOW | (1 << 15));
+    a_place_literals(a, false);
+    for (i = 0; i < a->call_count; i++) {
+        JSJitCall *call = &a->calls[i];
+        for (j = 0; j < i && a->calls[j].function != call->function; j++)
+            continue;
+        if (j < i) {
+            call->veneer = a->calls[j].veneer;
+        } else {
+            call->veneer = a->len;
+            ja_u32(a, 0xe51ff004);
+            ja_u32(a, call->function);
+        }
+        if (a->error)
+            return;
+        ja_put32(a, call->at, ((uint32_t)a->buf[call->at + 3] << 24) | 0x0b000000 |
+                 a_branch_offset(call->at, call->veneer));
+    }
+}
+
+static bool ja_resolve(JitAsm *a)
+{
+    int i;
+    for (i = 0; i < a->fixup_count; i++) {
+        JitFixup *f = &a->fixups[i];
+        int32_t target = a->labels[f->label];
+        if (target < 0 || a->len >= 1 << 25)
+            return false;
+        ja_put32(a, f->at, ((uint32_t)f->cond << 28) | (f->kind == JFIX_CALL ? 0x0b000000 : 0x0a000000) |
+                 a_branch_offset(f->at, target));
+    }
+    return true;
+}
+
+static void a_link_calls(uint8_t *code, const JSJitCall *calls, int count)
+{
+    int i;
+    for (i = 0; i < count; i++) {
+        uint32_t *place = (uint32_t *)(void *)(code + calls[i].at);
+        int64_t distance = (int64_t)calls[i].function - ((int64_t)(uintptr_t)place + 8);
+        if (distance >= -(1 << 25) && distance < 1 << 25 && !(calls[i].function & 3))
+            *place = (*place & 0xff000000) | ((uint32_t)(distance >> 2) & 0xffffff);
+    }
+}
+
+#define JIT_ENTRY_BIT 0
+
+static bool ja_pair(JitAsm *a, bool load, int r1, int r2, int base, int32_t off)
+{
+    uint32_t distance = abs(off);
+    if ((r1 & 1) || r2 != r1 + 1 || r1 == JR_T4 || (off & 3) || distance > 255)
+        return false;
+    a_w(a, 0xe14000d0 | (load ? 0 : 1 << 5) | (off < 0 ? 0 : 1 << 23) | (base << 16) | (r1 << 12) |
+        ((distance >> 4) << 8) | (distance & 15));
+    return true;
+}
+
+static void ja_jcc_float(JitAsm *a, int cond, bool sense, int label)
+{
+    static const uint8_t ordered[] = {
+        [JC_EQ] = 0, [JC_NE] = 1, [JC_LT] = 4, [JC_GE] = 10, [JC_LE] = 9, [JC_GT] = 12,
+    };
+    a_branch(a, sense ? ordered[cond] : ordered[cond] ^ 1, label, JFIX_JCC);
+}
+
 #endif
 
-static void js_jit_free_value(JSContext *ctx, JSValue *pv)
+#include "quickjs-jit-arm.h"
+
+#if defined(JS_JIT_ARM)
+#define JIT_CALL_HELPER js_jit_call_direct
+#else
+#define JIT_CALL_HELPER js_jit_call
+#endif
+
+static __attribute__((used)) void js_jit_free_value(JSContext *ctx, JSValue *pv)
 {
     js_free_value_rt(ctx->rt, *pv);
 }
@@ -1061,7 +1603,7 @@ static int js_jit_poll(JSContext *ctx)
     return __js_poll_interrupts(ctx);
 }
 
-static JSValue *js_jit_exception(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
+static __attribute__((used)) JSValue *js_jit_exception(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
     f->sp = sp;
     f->pc = (uint8_t *)pc;
@@ -1069,9 +1611,33 @@ static JSValue *js_jit_exception(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
     return NULL;
 }
 
-static bool js_jit_ordinary_for_atom(JSObject *p, JSAtom atom)
+static bool js_jit_may_be_numeric_index(JSRuntime *rt, JSAtom atom)
 {
-    return !p->is_exotic || (p->class_id == JS_CLASS_ARRAY && !__JS_AtomIsTaggedInt(atom));
+    const JSAtomStruct *name = rt->atom_array[atom];
+    int first;
+
+    if (name->atom_type != JS_ATOM_TYPE_STRING || name->len == 0)
+        return false;
+    if (name->is_wide_char)
+        return true;
+    first = str8((JSString *)name)[0];
+    return is_num(first) || first == '-' || first == 'I' || first == 'N';
+}
+
+static bool js_jit_ordinary_for_atom(JSRuntime *rt, JSObject *p, JSAtom atom)
+{
+    if (!p->is_exotic)
+        return true;
+    if (__JS_AtomIsTaggedInt(atom))
+        return false;
+    return p->class_id == JS_CLASS_ARRAY
+        || (is_typed_array(p->class_id) && !js_jit_may_be_numeric_index(rt, atom));
+}
+
+static bool js_jit_readable_for_atom(JSRuntime *rt, JSObject *p, JSAtom atom)
+{
+    return js_jit_ordinary_for_atom(rt, p, atom)
+        || (p->class_id == JS_CLASS_STRING && !__JS_AtomIsTaggedInt(atom));
 }
 
 static void js_jit_ic_release(JSRuntime *rt, const JSJitICEntry *e)
@@ -1112,8 +1678,11 @@ static void js_jit_ic_set(JSRuntime *rt, JSJitIC *ic, JSObject *receiver, JSObje
 {
     JSShape *sh = receiver->shape;
 
-    if (!sh->is_hashed && (receiver->extensible || receiver->class_id != JS_CLASS_OBJECT))
-        return;
+    if (!sh->is_hashed && (receiver->extensible || receiver->class_id != JS_CLASS_OBJECT)) {
+        if (ic->unhashed_updates >= JIT_UNHASHED_MAX_UPDATES)
+            return;
+        ic->unhashed_updates++;
+    }
     js_jit_ic_store(rt, ic, (JSJitICEntry) {
         .shape = js_dup_shape(sh),
         .holder = holder,
@@ -1137,7 +1706,7 @@ static JSJitICEntry *js_jit_find_transition(JSJitIC *ic, const JSObject *p)
     return NULL;
 }
 
-static bool js_jit_inherits_plain_write(JSObject *p, JSAtom atom)
+static bool js_jit_inherits_plain_write(JSRuntime *rt, JSObject *p, JSAtom atom)
 {
     JSProperty *pr;
     JSShapeProperty *prs;
@@ -1146,17 +1715,17 @@ static bool js_jit_inherits_plain_write(JSObject *p, JSAtom atom)
         prs = find_own_property(&pr, p, atom);
         if (prs)
             return (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE;
-        if (!js_jit_ordinary_for_atom(p, atom))
+        if (!js_jit_ordinary_for_atom(rt, p, atom))
             return false;
     }
     return true;
 }
 
-static bool js_jit_can_add_field(JSObject *p, JSAtom atom, bool uses_prototype)
+static bool js_jit_can_add_field(JSRuntime *rt, JSObject *p, JSAtom atom, bool uses_prototype)
 {
     return !p->is_exotic && p->extensible && !p->is_prototype && p->shape->is_hashed
         && p->shape->prop_count < JIT_TRANSITION_MAX_PROPERTIES
-        && (!uses_prototype || js_jit_inherits_plain_write(p, atom));
+        && (!uses_prototype || js_jit_inherits_plain_write(rt, p, atom));
 }
 
 static JSProperty *js_jit_add_cached_field(JSContext *ctx, JSObject *p, JSShape *next)
@@ -1204,16 +1773,93 @@ static JSProperty *js_jit_add_field(JSContext *ctx, JSJitIC *ic, JSObject *p, JS
     return pr;
 }
 
+static bool js_jit_is_native_accessor(const JSObject *function)
+{
+    const int cproto = function->u.cfunc.cproto;
+
+    return function->class_id == JS_CLASS_C_FUNCTION
+        && (cproto == JS_CFUNC_getter || cproto == JS_CFUNC_getter_magic
+            || cproto == JS_CFUNC_setter || cproto == JS_CFUNC_setter_magic);
+}
+
+static JSValue js_jit_call_native_accessor(JSContext *ctx, JSObject *function, JSValueConst this_obj,
+                                           JSValueConst argument)
+{
+    JSRuntime *rt = ctx->rt;
+    JSContext *realm = function->u.cfunc.realm;
+    const JSCFunctionType native = function->u.cfunc.c_function;
+    const int magic = function->u.cfunc.magic;
+    JSStackFrame frame;
+    JSValue result;
+
+    if (js_poll_interrupts(ctx))
+        return JS_EXCEPTION;
+    if (js_check_stack_overflow(rt, 0))
+        return JS_ThrowStackOverflow(ctx);
+    frame.prev_frame = rt->current_stack_frame;
+    frame.cur_func = JS_MKPTR(JS_TAG_OBJECT, function);
+    frame.arg_buf = (JSValue *)&argument;
+    frame.arg_count = 1;
+    frame.is_strict_mode = false;
+    frame.is_constructor = false;
+    rt->current_stack_frame = &frame;
+    switch (function->u.cfunc.cproto) {
+    case JS_CFUNC_getter:
+        result = native.getter(realm, this_obj);
+        break;
+    case JS_CFUNC_getter_magic:
+        result = native.getter_magic(realm, this_obj, magic);
+        break;
+    case JS_CFUNC_setter:
+        result = native.setter(realm, this_obj, argument);
+        break;
+    default:
+        result = native.setter_magic(realm, this_obj, argument, magic);
+        break;
+    }
+    rt->current_stack_frame = frame.prev_frame;
+    return result;
+}
+
+static JSValue js_jit_call_accessor(JSContext *ctx, JSObject *function, JSValueConst this_obj,
+                                    int argc, JSValueConst *argv)
+{
+    JSValue held = js_dup(JS_MKPTR(JS_TAG_OBJECT, function));
+    JSValue result;
+
+    if (js_jit_is_native_accessor(function))
+        result = js_jit_call_native_accessor(ctx, function, this_obj, argc ? argv[0] : JS_UNDEFINED);
+    else
+        result = js_dispatch_call(ctx, held, this_obj, argc, argv, 0);
+    JS_FreeValue(ctx, held);
+    return result;
+}
+
 static JSValue js_jit_call_getter(JSJitFrame *f, JSProperty *pr, JSValueConst obj,
                                   const uint8_t *next)
 {
     if (!pr->u.getset.getter)
         return JS_UNDEFINED;
     f->sf->cur_pc = (uint8_t *)next;
-    return JS_CallFree(f->ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter)), obj, 0, NULL);
+    return js_jit_call_accessor(f->ctx, pr->u.getset.getter, obj, 0, NULL);
 }
 
-static JSProperty *js_jit_cached_getter(JSRuntime *rt, JSJitIC *ic, JSValueConst obj, JSAtom atom)
+static int js_jit_call_setter(JSContext *ctx, JSProperty *pr, JSValueConst obj, JSValue value)
+{
+    JSObject *setter = pr->u.getset.setter;
+    JSValue result;
+
+    if (!setter)
+        return call_setter(ctx, NULL, obj, value, JS_PROP_THROW_STRICT);
+    result = js_jit_call_accessor(ctx, setter, obj, 1, vc(&value));
+    JS_FreeValue(ctx, value);
+    if (JS_IsException(result))
+        return -1;
+    JS_FreeValue(ctx, result);
+    return true;
+}
+
+static JSProperty *js_jit_cached_accessor(JSRuntime *rt, JSJitIC *ic, JSValueConst obj, JSAtom atom)
 {
     JSObject *p;
     JSJitICEntry *e;
@@ -1222,13 +1868,16 @@ static JSProperty *js_jit_cached_getter(JSRuntime *rt, JSJitIC *ic, JSValueConst
     if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
         return NULL;
     p = JS_VALUE_GET_OBJ(obj);
-    if (!js_jit_ordinary_for_atom(p, atom))
+    if (!js_jit_ordinary_for_atom(rt, p, atom))
         return NULL;
     for (i = 0; i < JIT_IC_WAYS; i++) {
         e = &ic->e[i];
-        if (e->shape == p->shape && e->holder && e->epoch == *js_prototype_epoch(rt, atom)
-            && e->offset != JIT_IC_ABSENT && (e->offset & JIT_IC_GETTER))
-            return (JSProperty *)((uint8_t *)e->holder->prop + (e->offset & ~JIT_IC_GETTER));
+        if (e->shape != p->shape)
+            continue;
+        if (!(e->offset & JIT_IC_GETTER) || e->offset == JIT_IC_ABSENT || e->offset == JIT_IC_TRANSITION
+            || (e->holder && e->epoch != *js_prototype_epoch(rt, atom)))
+            return NULL;
+        return (JSProperty *)((uint8_t *)(e->holder ? e->holder : p)->prop + (e->offset & ~JIT_IC_GETTER));
     }
     return NULL;
 }
@@ -1238,21 +1887,48 @@ static bool js_jit_is_string(JSValueConst value)
     return JS_VALUE_GET_TAG(value) == JS_TAG_STRING || JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE;
 }
 
-static const JSValue *js_jit_cached_string_method(JSContext *ctx, const JSJitIC *ic, JSValueConst obj)
+static JSObject *js_jit_primitive_prototype(JSContext *ctx, JSValueConst value, JSAtom atom)
 {
-    const JSObject *proto;
+    int tag = JS_VALUE_GET_NORM_TAG(value);
+    JSValueConst proto;
+
+    if (__JS_AtomIsTaggedInt(atom))
+        return NULL;
+    if (js_jit_is_string(value) && atom != JS_ATOM_length)
+        proto = ctx->class_proto[JS_CLASS_STRING];
+    else if (tag == JS_TAG_INT || tag == JS_TAG_FLOAT64)
+        proto = ctx->class_proto[JS_CLASS_NUMBER];
+    else if (tag == JS_TAG_BOOL)
+        proto = ctx->class_proto[JS_CLASS_BOOLEAN];
+    else
+        return NULL;
+    return JS_VALUE_GET_TAG(proto) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(proto) : NULL;
+}
+
+static bool js_jit_cached_primitive_value(JSContext *ctx, const JSJitIC *ic, JSValueConst obj, JSValue *value)
+{
+    const JSObject *proto = js_jit_primitive_prototype(ctx, obj, ic->atom);
     const JSJitICEntry *e;
     int i;
 
-    if (!js_jit_is_string(obj))
-        return NULL;
-    proto = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
+    if (!proto)
+        return false;
     for (i = 0; i < JIT_IC_WAYS; i++) {
         e = &ic->e[i];
-        if (e->shape == proto->shape && !e->holder)
-            return (const JSValue *)((const uint8_t *)proto->prop + e->offset);
+        if (e->shape != proto->shape)
+            continue;
+        if (e->holder && e->epoch != *js_prototype_epoch(ctx->rt, ic->atom))
+            return false;
+        if (e->holder && e->offset == JIT_IC_ABSENT) {
+            *value = JS_UNDEFINED;
+            return true;
+        }
+        if (e->offset > INT32_MAX)
+            return false;
+        *value = js_dup(*(const JSValue *)((const uint8_t *)(e->holder ? e->holder : proto)->prop + e->offset));
+        return true;
     }
-    return NULL;
+    return false;
 }
 
 static JSValue js_jit_get_field_ic_value(JSJitFrame *f, JSValueConst obj, JSAtom atom,
@@ -1264,8 +1940,10 @@ static JSValue js_jit_get_field_ic_value(JSJitFrame *f, JSValueConst obj, JSAtom
     JSShapeProperty *prs;
     uint32_t offset;
 
-    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
-        receiver = p = JS_VALUE_GET_OBJ(obj);
+    receiver = JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(obj)
+        : js_jit_primitive_prototype(f->ctx, obj, atom);
+    if (likely(receiver)) {
+        p = receiver;
         for (;;) {
             prs = find_own_property(&pr, p, atom);
             if (prs) {
@@ -1273,14 +1951,13 @@ static JSValue js_jit_get_field_ic_value(JSJitFrame *f, JSValueConst obj, JSAtom
                 if (unlikely(prs->flags & JS_PROP_TMASK)) {
                     if ((prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
                         break;
-                    if (p != receiver)
-                        js_jit_ic_set(rt, ic, receiver, p, offset | JIT_IC_GETTER, atom);
+                    js_jit_ic_set(rt, ic, receiver, p == receiver ? NULL : p, offset | JIT_IC_GETTER, atom);
                     return js_jit_call_getter(f, pr, obj, next);
                 }
                 js_jit_ic_set(rt, ic, receiver, p == receiver ? NULL : p, offset, atom);
                 return js_dup(pr->u.value);
             }
-            if (unlikely(!js_jit_ordinary_for_atom(p, atom))) {
+            if (unlikely(!js_jit_readable_for_atom(rt, p, atom))) {
                 f->sf->cur_pc = (uint8_t *)next;
                 return JS_GetPropertyInternal(f->ctx, JS_MKPTR(JS_TAG_OBJECT, p), atom, obj, false);
             }
@@ -1292,19 +1969,6 @@ static JSValue js_jit_get_field_ic_value(JSJitFrame *f, JSValueConst obj, JSAtom
             p = p->shape->proto;
         }
     }
-    if (js_jit_is_string(obj) && atom != JS_ATOM_length && !__JS_AtomIsTaggedInt(atom)) {
-        p = JS_VALUE_GET_OBJ(f->ctx->class_proto[JS_CLASS_STRING]);
-        prs = find_own_property(&pr, p, atom);
-        if (prs && !(prs->flags & JS_PROP_TMASK)) {
-            js_jit_ic_store(rt, ic, (JSJitICEntry) {
-                .shape = js_dup_shape(p->shape),
-                .holder = NULL,
-                .offset = (uint8_t *)pr - (uint8_t *)p->prop,
-                .epoch = *js_prototype_epoch(rt, atom),
-            });
-            return js_dup(pr->u.value);
-        }
-    }
     f->sf->cur_pc = (uint8_t *)next;
     return JS_GetPropertyInternal(f->ctx, obj, atom, obj, false);
 }
@@ -1314,15 +1978,13 @@ static JSValue *js_jit_get_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *a
     JSRuntime *rt = f->ctx->rt;
     JSJitIC *ic = (JSJitIC *)arg;
     const uint8_t *next = f->b->byte_code_buf + ic->pc + ic->size;
-    JSProperty *getter = js_jit_cached_getter(rt, ic, sp[-1], ic->atom);
-    const JSValue *method;
+    JSProperty *getter = js_jit_cached_accessor(rt, ic, sp[-1], ic->atom);
     JSValue val;
     if (getter) {
         rt->jit_stats.field_getter_hits++;
         val = js_jit_call_getter(f, getter, sp[-1], next);
-    } else if ((method = js_jit_cached_string_method(f->ctx, ic, sp[-1]))) {
+    } else if (js_jit_cached_primitive_value(f->ctx, ic, sp[-1], &val)) {
         rt->jit_stats.string_method_hits++;
-        val = js_dup(*method);
     } else {
         rt->jit_stats.field_slow_paths++;
         val = js_jit_get_field_ic_value(f, sp[-1], ic->atom, next, ic);
@@ -1338,6 +2000,27 @@ static JSValue *js_jit_get_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *a
     return sp;
 }
 
+static JSProperty *js_jit_find_setter(JSRuntime *rt, JSJitIC *ic, JSObject *receiver, JSAtom atom)
+{
+    JSObject *p;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+
+    for (p = receiver; p; p = p->shape->proto) {
+        prs = find_own_property(&pr, p, atom);
+        if (prs) {
+            if ((prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
+                return NULL;
+            js_jit_ic_set(rt, ic, receiver, p == receiver ? NULL : p,
+                          ((uint8_t *)pr - (uint8_t *)p->prop) | JIT_IC_GETTER, atom);
+            return pr;
+        }
+        if (!js_jit_ordinary_for_atom(rt, p, atom))
+            return NULL;
+    }
+    return NULL;
+}
+
 static JSValue *js_jit_put_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *arg)
 {
     JSContext *ctx = f->ctx;
@@ -1349,6 +2032,8 @@ static JSValue *js_jit_put_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *a
     JSObject *p;
     JSProperty *pr;
     JSShapeProperty *prs;
+    JSProperty *accessor = NULL;
+    int ret;
 
     if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
         const JSJitICEntry *transition;
@@ -1363,9 +2048,12 @@ static JSValue *js_jit_put_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *a
             JS_FreeValue(ctx, obj);
             return sp - 2;
         }
+        accessor = js_jit_cached_accessor(rt, ic, obj, atom);
+        if (accessor)
+            goto call_accessor;
         rt->jit_stats.field_slow_paths++;
         prs = find_own_property(&pr, p, atom);
-        if (!prs && js_jit_can_add_field(p, atom, true)) {
+        if (!prs && js_jit_can_add_field(rt, p, atom, true)) {
             pr = js_jit_add_field(ctx, ic, p, atom);
             if (unlikely(!pr))
                 return js_jit_exception(f, sp, next);
@@ -1380,9 +2068,14 @@ static JSValue *js_jit_put_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *a
             JS_FreeValue(ctx, obj);
             return sp - 2;
         }
+        accessor = js_jit_find_setter(rt, ic, p, atom);
     }
+call_accessor:
     f->sf->cur_pc = (uint8_t *)next;
-    int ret = JS_SetPropertyInternal2(ctx, obj, atom, sp[-1], obj, JS_PROP_THROW_STRICT);
+    if (accessor)
+        ret = js_jit_call_setter(ctx, accessor, obj, sp[-1]);
+    else
+        ret = JS_SetPropertyInternal2(ctx, obj, atom, sp[-1], obj, JS_PROP_THROW_STRICT);
     JS_FreeValue(ctx, obj);
     sp -= 2;
     if (unlikely(ret < 0))
@@ -1390,11 +2083,23 @@ static JSValue *js_jit_put_field_ic(JSJitFrame *f, JSValue *sp, const uint8_t *a
     return sp;
 }
 
+static JSAtom js_jit_interned_key(JSRuntime *rt, JSValueConst key)
+{
+    JSString *str;
+
+    if (JS_VALUE_GET_TAG(key) != JS_TAG_STRING)
+        return JS_ATOM_NULL;
+    str = JS_VALUE_GET_STRING(key);
+    if (str->atom_type == JS_ATOM_TYPE_STRING)
+        return js_get_atom_index(rt, str);
+    return str->atom_type == 0 && str->hash != 0 ? str->hash_next : JS_ATOM_NULL;
+}
+
 static JSValue *js_jit_get_array_el(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
     JSContext *ctx = f->ctx;
     JSValue val;
-    bool keep = pc[0] == OP_get_array_el2;
+    JSAtom atom;
 
     if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_OBJECT &&
         JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT &&
@@ -1402,36 +2107,37 @@ static JSValue *js_jit_get_array_el(JSJitFrame *f, JSValue *sp, const uint8_t *p
                                   JS_VALUE_GET_INT(sp[-1]), &val)) {
     } else {
         f->sf->cur_pc = (uint8_t *)pc + 1;
-        val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
-        if (keep) {
-            sp[-1] = val;
-            if (unlikely(JS_IsException(val)))
-                return js_jit_exception(f, sp, pc + 1);
-            return sp;
+        atom = js_jit_interned_key(ctx->rt, sp[-1]);
+        if (likely(atom != JS_ATOM_NULL)) {
+            val = JS_GetPropertyInternal(ctx, sp[-2], atom, sp[-2], false);
+            JS_FreeValue(ctx, sp[-1]);
+        } else {
+            val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
         }
+    }
+    if (pc[0] != OP_get_array_el2) {
         JS_FreeValue(ctx, sp[-2]);
-        sp[-2] = val;
         sp--;
-        if (unlikely(JS_IsException(val)))
-            return js_jit_exception(f, sp, pc + 1);
-        return sp;
     }
-    if (keep) {
-        sp[-1] = val;
-        return sp;
-    }
-    JS_FreeValue(ctx, sp[-2]);
-    sp[-2] = val;
-    return sp - 1;
+    sp[-1] = val;
+    if (unlikely(JS_IsException(val)))
+        return js_jit_exception(f, sp, pc + 1);
+    return sp;
 }
 
 static JSValue *js_jit_put_array_el(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
     JSContext *ctx = f->ctx;
+    JSAtom atom = js_jit_interned_key(ctx->rt, sp[-2]);
     int ret;
 
     f->sf->cur_pc = (uint8_t *)pc + 1;
-    ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
+    if (atom != JS_ATOM_NULL) {
+        ret = JS_SetPropertyInternal2(ctx, sp[-3], atom, sp[-1], sp[-3], JS_PROP_THROW_STRICT);
+        JS_FreeValue(ctx, sp[-2]);
+    } else {
+        ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
+    }
     JS_FreeValue(ctx, sp[-3]);
     sp -= 3;
     if (unlikely(ret < 0))
@@ -1620,6 +2326,8 @@ static JSValue *js_jit_for_of_start(JSJitFrame *f, JSValue *sp, const uint8_t *p
 
 static JSValue *js_jit_for_of_next(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
+    if (likely(js_step_standard_array_iteration(f->ctx, sp, -3 - pc[1])))
+        return sp + 2;
     f->sf->cur_pc = (uint8_t *)pc + 2;
     if (unlikely(js_for_of_next(f->ctx, sp, -3 - pc[1])))
         return js_jit_exception(f, sp, pc + 2);
@@ -1634,14 +2342,123 @@ static JSValue *js_jit_iterator_close(JSJitFrame *f, JSValue *sp, const uint8_t 
     sp -= 2;
     if (!JS_IsUndefined(sp[-1])) {
         f->sf->cur_pc = (uint8_t *)pc + 1;
-        if (unlikely(JS_IteratorClose(ctx, sp[-1], false)))
+        if (!js_array_iterator_lacks_return(ctx, sp[-1]) && unlikely(JS_IteratorClose(ctx, sp[-1], false)))
             return js_jit_exception(f, sp, pc + 1);
         JS_FreeValue(ctx, sp[-1]);
     }
     return sp - 1;
 }
 
-static JSValue *js_jit_call(JSJitFrame *f, JSValue *sp, const uint8_t *next, uint32_t size)
+static bool js_jit_whole_number(const JSObject *function, double value, double *result)
+{
+    double (*native)(double) = function->u.cfunc.c_function.f_f;
+    int32_t whole;
+
+    if (!(value > INT32_MIN && value < INT32_MAX))
+        return false;
+    whole = (int32_t)value;
+    if (native == js_math_floor)
+        whole -= whole > value;
+    else if (native == js_math_ceil)
+        whole += whole < value;
+    else if (native != js_math_trunc)
+        return false;
+    if (whole == 0)
+        return false;
+    *result = whole;
+    return true;
+}
+
+static bool js_jit_call_math(const JSObject *function, int argc, const JSValue *argv, JSValue *result)
+{
+    double left, right;
+
+    if (argc < 1 || !js_arith_to_float64(argv[0], &left))
+        return false;
+    if (function->u.cfunc.cproto == JS_CFUNC_f_f) {
+        double (*native)(double) = function->u.cfunc.c_function.f_f;
+        if (native == js_math_fabs)
+            *result = js_number(fabs(left));
+        else if (native == js_math_sqrt)
+            *result = js_number(sqrt(left));
+        else if (js_jit_whole_number(function, left, &right))
+            *result = js_int32((int32_t)right);
+        else
+            *result = js_number(native(left));
+        return true;
+    }
+    if (argc != 2 || !js_arith_to_float64(argv[1], &right))
+        return false;
+    if (function->u.cfunc.cproto == JS_CFUNC_f_f_f) {
+        *result = js_number(function->u.cfunc.c_function.f_f_f(left, right));
+        return true;
+    }
+    if (left == right || isnan(left) || isnan(right))
+        return false;
+    if (JS_VALUE_IS_BOTH_INT(argv[0], argv[1]))
+        *result = argv[(left < right) == (function->u.cfunc.magic != 0)];
+    else
+        *result = js_number((left < right) == (function->u.cfunc.magic != 0) ? right : left);
+    return true;
+}
+
+static bool js_jit_is_math(const JSObject *function)
+{
+    int kind = function->u.cfunc.cproto;
+    return kind == JS_CFUNC_f_f || kind == JS_CFUNC_f_f_f
+        || (kind == JS_CFUNC_generic_magic
+            && function->u.cfunc.c_function.generic_magic == js_math_min_max);
+}
+
+static bool js_jit_is_script_function(JSValueConst value)
+{
+    return JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT
+        && JS_VALUE_GET_OBJ(value)->class_id == JS_CLASS_BYTECODE_FUNCTION;
+}
+
+static JSValue js_jit_call_native(JSContext *ctx, JSObject *p, JSValueConst func_obj,
+                                  JSValueConst this_obj, int argc, JSValueConst *argv)
+{
+    JSRuntime *rt = ctx->rt;
+    JSStackFrame frame;
+    JSValueConst padded[JIT_NATIVE_PADDED_ARGS];
+    const int cproto = p->u.cfunc.cproto, length = p->u.cfunc.length;
+    int i;
+    JSValue result;
+
+    if (js_poll_interrupts(ctx))
+        return JS_EXCEPTION;
+    if ((cproto != JS_CFUNC_generic && cproto != JS_CFUNC_generic_magic)
+        || (argc < length && length > JIT_NATIVE_PADDED_ARGS)
+        || js_check_stack_overflow(rt, 0))
+        return js_call_c_function(ctx, func_obj, this_obj, argc, argv, 0);
+    if (cproto == JS_CFUNC_generic && p->u.cfunc.c_function.generic == js_function_call && argc > 0
+        && js_jit_is_script_function(this_obj))
+        return js_jit_call_value(ctx, this_obj, argv[0], argc - 1, argv + 1);
+    frame.arg_count = argc;
+    if (argc < length) {
+        for (i = 0; i < argc; i++)
+            padded[i] = argv[i];
+        for (; i < length; i++)
+            padded[i] = JS_UNDEFINED;
+        argv = padded;
+        frame.arg_count = length;
+    }
+    frame.prev_frame = rt->current_stack_frame;
+    frame.cur_func = unsafe_unconst(func_obj);
+    frame.arg_buf = (JSValue *)argv;
+    frame.is_strict_mode = false;
+    frame.is_constructor = false;
+    rt->current_stack_frame = &frame;
+    if (cproto == JS_CFUNC_generic)
+        result = p->u.cfunc.c_function.generic(p->u.cfunc.realm, this_obj, argc, argv);
+    else
+        result = p->u.cfunc.c_function.generic_magic(p->u.cfunc.realm, this_obj, argc, argv, p->u.cfunc.magic);
+    rt->current_stack_frame = frame.prev_frame;
+    return result;
+}
+
+static __attribute__((used)) JSValue *js_jit_call(JSJitFrame *f, JSValue *sp, const uint8_t *next, uint32_t size)
 {
     JSContext *ctx = f->ctx;
     int argc = size & 0xffff;
@@ -1649,7 +2466,15 @@ static JSValue *js_jit_call(JSJitFrame *f, JSValue *sp, const uint8_t *next, uin
     JSValue *argv = sp - argc, *base = argv - 1 - method, ret;
 
     f->sf->cur_pc = (uint8_t *)next;
-    ret = js_jit_call_value(ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED, argc, vc(argv));
+    if (JS_VALUE_GET_TAG(argv[-1]) == JS_TAG_OBJECT
+        && JS_VALUE_GET_OBJ(argv[-1])->class_id == JS_CLASS_C_FUNCTION) {
+        JSObject *function = JS_VALUE_GET_OBJ(argv[-1]);
+        if (!js_jit_is_math(function) || !js_jit_call_math(function, argc, argv, &ret))
+            ret = js_jit_call_native(ctx, function, argv[-1], method ? argv[-2] : JS_UNDEFINED,
+                                     argc, vc(argv));
+    } else {
+        ret = js_jit_call_value(ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED, argc, vc(argv));
+    }
     if (unlikely(JS_IsException(ret)))
         return js_jit_exception(f, sp, next);
     while (sp > base) {
@@ -1659,6 +2484,51 @@ static JSValue *js_jit_call(JSJitFrame *f, JSValue *sp, const uint8_t *next, uin
     }
     *sp++ = ret;
     return sp;
+}
+
+static bool js_jit_is_plain_literal(const JSObject *p, uint32_t length)
+{
+    const JSShapeProperty *prs = get_shape_prop(p->shape);
+    uint32_t i;
+
+    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || !p->extensible || p->is_prototype
+        || !p->shape->is_hashed || p->shape->prop_count != length)
+        return false;
+    for (i = 0; i < length; i++) {
+        if (prs[i].flags != JS_PROP_C_W_E)
+            return false;
+    }
+    return true;
+}
+
+static void js_jit_learn_literal(JSJitIC *literal, const JSObject *p, uint32_t length)
+{
+    if (!literal->e[0].shape && js_jit_is_plain_literal(p, length))
+        literal->e[0].shape = js_dup_shape(p->shape);
+}
+
+static JSValue *js_jit_literal(JSJitFrame *f, JSValue *sp, const uint8_t *arg, uint32_t capacity)
+{
+    JSContext *ctx = f->ctx;
+    const JSJitIC *ic = (const JSJitIC *)arg;
+    JSShape *shape = ic->e[0].shape;
+    JSObject *p;
+    int i;
+
+    if (shape && shape->prop_size <= JS_INLINE_CAPACITY_MAX)
+        *sp = js_allocate_object(ctx, js_dup_shape(shape), JS_CLASS_OBJECT, 0, capacity);
+    else if (shape)
+        *sp = JS_NewObjectFromShapeInline(ctx, js_dup_shape(shape), JS_CLASS_OBJECT, NULL, 0, capacity);
+    else
+        *sp = js_new_object_sized(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT, capacity);
+    if (unlikely(JS_IsException(*sp)))
+        return js_jit_exception(f, sp + 1, f->b->byte_code_buf + ic->pc + ic->size);
+    if (shape) {
+        p = JS_VALUE_GET_OBJ(*sp);
+        for (i = 0; i < shape->prop_count; i++)
+            p->prop[i].u.value = JS_UNDEFINED;
+    }
+    return sp + 1;
 }
 
 static JSValue *js_jit_define_field(JSJitFrame *f, JSValue *sp, const uint8_t *arg)
@@ -1676,7 +2546,7 @@ static JSValue *js_jit_define_field(JSJitFrame *f, JSValue *sp, const uint8_t *a
         if (transition) {
             ctx->rt->jit_stats.field_transitions++;
             pr = js_jit_add_cached_field(ctx, p, transition->next_shape);
-        } else if (!find_own_property(&pr, p, atom) && js_jit_can_add_field(p, atom, false)) {
+        } else if (!find_own_property(&pr, p, atom) && js_jit_can_add_field(ctx->rt, p, atom, false)) {
             pr = js_jit_add_field(ctx, ic, p, atom);
         } else {
             goto generic;
@@ -1684,6 +2554,8 @@ static JSValue *js_jit_define_field(JSJitFrame *f, JSValue *sp, const uint8_t *a
         if (unlikely(!pr))
             return js_jit_exception(f, sp, next);
         pr->u.value = sp[-1];
+        if (ic->literal_length)
+            js_jit_learn_literal(ic->literal, p, ic->literal_length);
         return sp - 1;
     }
  generic:
@@ -1751,10 +2623,45 @@ static bool js_jit_is_float_op(int op)
     }
 }
 
+static bool js_jit_is_bitwise_op(int op)
+{
+    return op == OP_and || op == OP_or || op == OP_xor || op == OP_shl || op == OP_sar || op == OP_shr;
+}
+
+static bool js_jit_number_to_int32(JSValueConst value, int32_t *result)
+{
+    if (JS_VALUE_GET_TAG(value) == JS_TAG_INT)
+        *result = JS_VALUE_GET_INT(value);
+    else if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(value)))
+        *result = js_float64_to_int32(JS_VALUE_GET_FLOAT64(value));
+    else
+        return false;
+    return true;
+}
+
+static JSValue js_jit_bitwise(int op, int32_t left, int32_t right)
+{
+    switch (op) {
+    case OP_and:
+        return js_int32(left & right);
+    case OP_or:
+        return js_int32(left | right);
+    case OP_xor:
+        return js_int32(left ^ right);
+    case OP_shl:
+        return js_int32((uint32_t)left << (right & 0x1f));
+    case OP_sar:
+        return js_int32(left >> (right & 0x1f));
+    default:
+        return js_uint32((uint32_t)left >> (right & 0x1f));
+    }
+}
+
 static JSValue *js_jit_binary(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
     JSContext *ctx = f->ctx;
     int op = pc[0], ret;
+    int32_t bits1, bits2;
     JSValue op1 = sp[-2], op2 = sp[-1];
     double d1, d2, d;
 
@@ -1867,6 +2774,10 @@ static JSValue *js_jit_binary(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
     float_res:
         sp[-2] = js_float64(d);
         return sp - 1;
+    } else if (js_jit_is_bitwise_op(op) && js_jit_number_to_int32(op1, &bits1)
+               && js_jit_number_to_int32(op2, &bits2)) {
+        sp[-2] = js_jit_bitwise(op, bits1, bits2);
+        return sp - 1;
     } else if (op == OP_strict_eq || op == OP_strict_neq || op == OP_eq || op == OP_neq) {
         bool equal;
         if (js_jit_exact_equality(op1, op2, op == OP_strict_eq || op == OP_strict_neq, &equal)) {
@@ -1916,12 +2827,43 @@ static JSValue *js_jit_binary(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
         return js_jit_exception(f, sp, pc + 1);
     return sp - 1;
 }
+static inline void js_jit_release_operand(JSContext *ctx, JSValue value)
+{
+    if (JS_VALUE_HAS_REF_COUNT(value) && --JS_REF_COUNT(JS_VALUE_GET_PTR(value)) <= 0)
+        js_free_value_rt(ctx->rt, value);
+}
+
+static JSValue *js_jit_equality(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
+{
+    const bool strict = pc[0] == OP_strict_eq || pc[0] == OP_strict_neq;
+    const bool negated = pc[0] == OP_neq || pc[0] == OP_strict_neq;
+    JSValue left = sp[-2], right = sp[-1];
+    const int tag = JS_VALUE_GET_TAG(left), other = JS_VALUE_GET_TAG(right);
+    bool equal;
+
+    if (tag == JS_TAG_STRING && other == JS_TAG_STRING) {
+        JSString *a = JS_VALUE_GET_STRING(left), *b = JS_VALUE_GET_STRING(right);
+        equal = a == b || (!(a->atom_type == JS_ATOM_TYPE_STRING && b->atom_type == JS_ATOM_TYPE_STRING)
+                           && js_string_eq(a, b));
+    } else if (tag == JS_TAG_OBJECT && other == JS_TAG_OBJECT) {
+        equal = JS_VALUE_GET_PTR(left) == JS_VALUE_GET_PTR(right);
+    } else if (strict && tag != other && js_jit_has_exact_type(tag) && js_jit_has_exact_type(other)) {
+        equal = false;
+    } else {
+        return js_jit_binary(f, sp, pc);
+    }
+    js_jit_release_operand(f->ctx, left);
+    js_jit_release_operand(f->ctx, right);
+    sp[-2] = js_bool(equal != negated);
+    return sp - 1;
+}
 
 static JSValue *js_jit_unary(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
     JSContext *ctx = f->ctx;
     JSValue op1;
     uint32_t tag;
+    int32_t bits;
     int ret;
 
     switch (pc[0]) {
@@ -1946,8 +2888,8 @@ static JSValue *js_jit_unary(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
         sp[-1] = js_bool(!ret);
         return sp;
     case OP_not:
-        if (JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT) {
-            sp[-1] = js_int32(~JS_VALUE_GET_INT(sp[-1]));
+        if (js_jit_number_to_int32(sp[-1], &bits)) {
+            sp[-1] = js_int32(~bits);
             return sp;
         }
         f->sf->cur_pc = (uint8_t *)pc + 1;
@@ -2012,13 +2954,37 @@ static JSValue *js_jit_push_this(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
     return sp;
 }
 
-static JSValue *js_jit_get_var(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
+static void js_jit_cache_global(JSContext *ctx, JSJitIC *ic)
 {
+    JSObject *lexical = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+    JSObject *global = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSObject *holder = lexical;
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, lexical, ic->atom);
+
+    if (!prs) {
+        holder = global;
+        prs = find_own_property(&pr, global, ic->atom);
+    }
+    if (!prs || (prs->flags & JS_PROP_TMASK))
+        return;
+    lexical->is_prototype = 1;
+    global->is_prototype = 1;
+    ic->object = holder;
+    ic->own_offset = (uint8_t *)pr - (uint8_t *)holder->prop;
+    ic->own_epoch = *ic->current_epoch;
+}
+
+static JSValue *js_jit_get_var(JSJitFrame *f, JSValue *sp, const uint8_t *arg)
+{
+    JSJitIC *ic = (JSJitIC *)arg;
+    const uint8_t *next = f->b->byte_code_buf + ic->pc + ic->size;
     JSValue val;
-    f->sf->cur_pc = (uint8_t *)pc + 5;
-    val = JS_GetGlobalVar(f->ctx, get_u32(pc + 1), pc[0] - OP_get_var_undef);
+    f->sf->cur_pc = (uint8_t *)next;
+    js_jit_cache_global(f->ctx, ic);
+    val = JS_GetGlobalVar(f->ctx, ic->atom, ic->op - OP_get_var_undef);
     if (unlikely(JS_IsException(val)))
-        return js_jit_exception(f, sp, pc + 5);
+        return js_jit_exception(f, sp, next);
     *sp++ = val;
     return sp;
 }
@@ -2102,15 +3068,6 @@ static JSValue *js_jit_special_object(JSJitFrame *f, JSValue *sp, const uint8_t 
     return sp;
 }
 
-static JSValue *js_jit_object(JSJitFrame *f, JSValue *sp, const uint8_t *pc, uint32_t capacity)
-{
-    JSContext *ctx = f->ctx;
-    *sp++ = js_new_object_sized(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT, capacity);
-    if (unlikely(JS_IsException(sp[-1])))
-        return js_jit_exception(f, sp, pc + 1);
-    return sp;
-}
-
 static JSValue *js_jit_array_from(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
 {
     int argc = get_u16(pc + 1);
@@ -2132,6 +3089,40 @@ static JSValue *js_jit_fclosure(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
         return js_jit_exception(f, sp, pc + size);
     return sp;
 }
+static JSValue *js_jit_named_fclosure(JSJitFrame *f, JSValue *sp, const uint8_t *pc)
+{
+    JSContext *ctx = f->ctx;
+    int idx = pc[0] == OP_fclosure8 ? pc[1] : (int)get_u32(pc + 1);
+    int size = short_opcode_info(pc[0]).size;
+    JSAtom name = get_u32(pc + size + 1);
+    JSValue bytecode = f->b->cpool[idx], closure;
+    JSFunctionBytecode *b = JS_VALUE_GET_PTR(bytecode);
+
+    if (b->func_kind != JS_FUNC_NORMAL || b->func_name != JS_ATOM_NULL) {
+        sp = js_jit_fclosure(f, sp, pc);
+        if (unlikely(!sp))
+            return sp;
+        if (unlikely(JS_DefineObjectName(ctx, sp[-1], name, JS_PROP_CONFIGURABLE) < 0))
+            return js_jit_exception(f, sp, pc + size);
+        return sp;
+    }
+    js_dup(bytecode);
+    closure = js_new_plain_function(ctx, b, name);
+    if (JS_IsException(closure))
+        JS_FreeValue(ctx, bytecode);
+    else
+        closure = js_closure2(ctx, closure, b, f->var_refs, f->sf);
+    *sp++ = closure;
+    if (unlikely(JS_IsException(closure)))
+        return js_jit_exception(f, sp, pc + size);
+    return sp;
+}
+
+typedef struct JitLiteralField {
+    int32_t object_pc;
+    uint8_t index;
+    uint8_t length;
+} JitLiteralField;
 
 typedef struct JitCompiler {
     JitAsm a;
@@ -2144,6 +3135,8 @@ typedef struct JitCompiler {
     uint8_t *is_target;
     uint8_t *is_entry;
     uint8_t *field_count;
+    JitLiteralField *literal_fields;
+    const uint8_t *named_closure;
     int exit_status_label;
     int epilogue_label;
     int probe_label;
@@ -2162,32 +3155,86 @@ typedef struct JitBranch {
     bool backward;
 } JitBranch;
 
+#if !defined(JS_JIT_A32)
 static const JSValue js_jit_undefined = JS_UNDEFINED;
+#endif
 
 static void jv_load(JitAsm *a, int rp, int rt, int base, int32_t off)
 {
+#if defined(JS_JIT_ARM)
+    if (ja_pair(a, true, rp, rt, base, off))
+        return;
+#endif
     ja_ldw(a, rp, base, off);
     ja_ldw(a, rt, base, off + JIT_TO);
 }
 
 static void jv_store(JitAsm *a, int rp, int rt, int base, int32_t off)
 {
+#if defined(JS_JIT_ARM)
+    if (ja_pair(a, false, rp, rt, base, off))
+        return;
+#endif
     ja_stw(a, rp, base, off);
     ja_stw(a, rt, base, off + JIT_TO);
 }
 
 static void jv_dup(JitAsm *a, int rp, int rt)
 {
-    int skip = ja_label(a);
     ja_alu32i(a, JA_CMP, rt, JS_TAG_FIRST);
+#if defined(JS_JIT_A32)
+    ja_ldw(a, JR_SCRATCH, rp, JIT_RC_OFF);
+    a_only_when(a, a_cc[JC_UGE]);
+    a_op_imm(a, A32_ADD, false, JR_SCRATCH, JR_SCRATCH, 1);
+    a_only_when(a, a_cc[JC_UGE]);
+    ja_stw(a, JR_SCRATCH, rp, JIT_RC_OFF);
+    a_only_when(a, a_cc[JC_UGE]);
+#else
+    int skip = ja_label(a);
     ja_jcc_short(a, JC_ULT, skip);
     ja_inc32m(a, rp, JIT_RC_OFF);
     ja_bind(a, skip);
+#endif
 }
+
+#if defined(JS_JIT_A32)
+static const void *a_release_routine(int rp, int rt)
+{
+    if (rp == JR_T0 && rt == JR_T1)
+        return (const void *)js_jit_release_first;
+    if (rp == JR_T2 && rt == JR_T3)
+        return (const void *)js_jit_release_second;
+    if (rp == JR_T3 && rt == JR_T2)
+        return (const void *)js_jit_release_swapped;
+    if (rp == JR_T0 && rt == JIT_OBJECT_TAG)
+        return (const void *)js_jit_release_object;
+    return NULL;
+}
+
+static void a_release(JitAsm *a, int rp, int rt, int condition)
+{
+    const void *routine = a_release_routine(rp, rt);
+    if (!routine) {
+        a->error = true;
+        return;
+    }
+    ja_ldw(a, JR_SCRATCH, rp, JIT_RC_OFF);
+    a_only_when(a, condition);
+    a_op_imm(a, A32_SUB, true, JR_SCRATCH, JR_SCRATCH, 1);
+    a_only_when(a, condition);
+    ja_stw(a, JR_SCRATCH, rp, JIT_RC_OFF);
+    a_only_when(a, condition);
+    a_call_when(a, routine, a_cc[JC_EQ]);
+}
+#endif
 
 static void jv_release_ref(JitCompiler *c, int rp, int rt, int done)
 {
     JitAsm *a = &c->a;
+#if defined(JS_JIT_A32)
+    a_release(a, rp, rt, 14);
+    ja_bind(a, done);
+#else
     JitStub *s = ja_stub(a, JSTUB_FREE_TMP, NULL);
     if (!s)
         return;
@@ -2197,6 +3244,7 @@ static void jv_release_ref(JitCompiler *c, int rp, int rt, int done)
     ja_dec32m(a, rp, JIT_RC_OFF);
     ja_jcc(a, JC_LE, s->label);
     ja_bind(a, done);
+#endif
 }
 
 static void jv_release_object(JitCompiler *c, int rp)
@@ -2207,10 +3255,14 @@ static void jv_release_object(JitCompiler *c, int rp)
 static void jv_free_regs(JitCompiler *c, int rp, int rt)
 {
     JitAsm *a = &c->a;
-    int done = ja_label(a);
     ja_alu32i(a, JA_CMP, rt, JS_TAG_FIRST);
+#if defined(JS_JIT_A32)
+    a_release(a, rp, rt, a_cc[JC_UGE]);
+#else
+    int done = ja_label(a);
     ja_jcc_short(a, JC_ULT, done);
     jv_release_ref(c, rp, rt, done);
+#endif
 }
 
 static void jv_free_mem(JitCompiler *c, int base, int32_t off)
@@ -2347,9 +3399,66 @@ static void jit_move_sp(JitAsm *a, int values)
         ja_addwi(a, JR_SP, values * JIT_VS);
 }
 
+#if defined(JS_JIT_A32)
+#define JIT_HELPERS(each) \
+    each(js_jit_step) each(js_jit_binary) each(js_jit_unary) \
+    each(js_jit_equality) each(js_jit_get_field_ic) each(js_jit_put_field_ic) \
+    each(js_jit_get_array_el) each(js_jit_put_array_el) each(js_jit_define_field) \
+    each(js_jit_get_var) each(js_jit_put_var) each(js_jit_construct) \
+    each(js_jit_instanceof) each(js_jit_for_in) each(js_jit_for_of_start) \
+    each(js_jit_for_of_next) each(js_jit_iterator_close) each(js_jit_literal) \
+    each(js_jit_set_name) each(js_jit_push_this) each(js_jit_throw_uninitialized) \
+    each(js_jit_typeof_is) each(js_jit_close_loc) each(js_jit_rest) \
+    each(js_jit_special_object) each(js_jit_array_from) each(js_jit_fclosure) \
+    each(js_jit_named_fclosure) each(js_jit_call_direct)
+
+#define JIT_HELPER_ENTRY(name) \
+JIT_NAKED void name##_entry(void) \
+{ \
+    __asm__ volatile( \
+        "str lr, [sp, #-8]!\n" \
+        "mov r0, r4\n" \
+        "mov r1, r5\n" \
+        "bl %c[helper]\n" \
+        "cmp r0, #0\n" \
+        "movne r5, r0\n" \
+        "ldrne pc, [sp], #8\n" \
+        "ldr r0, [r4, #%c[status]]\n" \
+        "add sp, sp, #8\n" \
+        "pop {r8, r10, r11}\n" \
+        "pop {r4, r5, r6, r7, pc}\n" \
+        : : [helper] "i" (name), JIT_OFF(status, JSJitFrame, status)); \
+}
+
+JIT_HELPERS(JIT_HELPER_ENTRY)
+
+static const void *a_helper_entry(const void *helper)
+{
+#define JIT_HELPER_PAIR(name) { (const void *)name, (const void *)name##_entry },
+    static const struct {
+        const void *helper;
+        const void *entry;
+    } entries[] = { JIT_HELPERS(JIT_HELPER_PAIR) };
+    size_t i;
+    for (i = 0; i < countof(entries); i++) {
+        if (entries[i].helper == helper)
+            return entries[i].entry;
+    }
+    return NULL;
+}
+#endif
+
 static void jit_call_helper(JitCompiler *c, const void *fn, const void *arg)
 {
     JitAsm *a = &c->a;
+#if defined(JS_JIT_A32)
+    const void *entry = a_helper_entry(fn);
+    if (entry) {
+        ja_movi(a, JR_A2, (intptr_t)arg);
+        ja_call(a, entry);
+        return;
+    }
+#endif
     ja_movw(a, JR_A0, JR_F);
     ja_get_sp(a, JR_A1);
     ja_movi(a, JR_A2, (intptr_t)arg);
@@ -2391,6 +3500,121 @@ static int jit_slow_operands(JitCompiler *c, JitOpHelper *fn, const void *arg, i
     }
     return s->label;
 }
+
+#if defined(JS_JIT_ARM)
+static const void *jit_number_routine(int op)
+{
+    switch (op) {
+    case OP_add:
+    case OP_add_loc:
+    case OP_inc: return (const void *)js_jit_number_add;
+    case OP_sub:
+    case OP_dec: return (const void *)js_jit_number_sub;
+    case OP_mul: return (const void *)js_jit_number_mul;
+    case OP_div: return (const void *)js_jit_number_div;
+    case OP_mod: return (const void *)js_jit_number_mod;
+    case OP_neg: return (const void *)js_jit_number_neg;
+    case OP_and: return (const void *)js_jit_number_and;
+    case OP_or: return (const void *)js_jit_number_or;
+    case OP_xor:
+    case OP_not: return (const void *)js_jit_number_xor;
+    case OP_shl: return (const void *)js_jit_number_shl;
+    case OP_sar: return (const void *)js_jit_number_sar;
+    case OP_shr: return (const void *)js_jit_number_shr;
+    default: return NULL;
+    }
+}
+
+static JitStub *jit_routine(JitCompiler *c, const void *routine, JitRoutineResult result,
+                            const JitOperand *left, const JitOperand *right, int stacked)
+{
+    JitStub *s;
+    if (c->a.error || !c->a.stub_count)
+        return NULL;
+    s = &c->a.stubs[c->a.stub_count - 1];
+    s->routine = routine;
+    s->routine_result = result;
+    s->routine_operands[0] = *left;
+    s->routine_operands[1] = *right;
+    s->stacked = stacked;
+    return s;
+}
+
+static int jit_emit_routine(JitCompiler *c, const JitStub *s)
+{
+    JitAsm *a = &c->a;
+    int done = ja_label(a);
+    if (s->routine_result == JROUTINE_STORE) {
+        jo_load(a, &s->routine_operands[1], JR_T1, JR_T3);
+    } else if (s->routine_result != JROUTINE_ELEMENT) {
+        jo_load(a, &s->routine_operands[0], JR_T0, JR_T1);
+        jo_load(a, &s->routine_operands[1], JR_T2, JR_T3);
+    }
+    ja_call(a, s->routine);
+    ja_jmp(a, done);
+    return done;
+}
+
+static void jit_emit_routine_result(JitCompiler *c, const JitStub *s)
+{
+    JitAsm *a = &c->a;
+    int is_true, stored;
+    switch (s->routine_result) {
+    case JROUTINE_VALUE:
+        jv_store(a, JR_T0, JR_T1, JR_SP, -s->stacked * JIT_VS);
+        jit_move_sp(a, 1 - s->stacked);
+        break;
+    case JROUTINE_LOCAL:
+        jv_store(a, JR_T0, JR_T1, JR_VARS, s->result_offset);
+        jit_move_sp(a, -s->stacked);
+        break;
+    case JROUTINE_BRANCH:
+        if (s->stacked)
+            ja_leaw(a, JR_SP, JR_SP, -s->stacked * JIT_VS);
+        ja_jcc_float(a, s->condition, s->sense, s->target);
+        break;
+    case JROUTINE_BOOL:
+        if (s->stacked)
+            ja_leaw(a, JR_SP, JR_SP, -s->stacked * JIT_VS);
+        is_true = ja_label(a);
+        stored = ja_label(a);
+        ja_jcc_float(a, s->condition, true, is_true);
+        ja_movi(a, JR_T0, 0);
+        ja_jmp_short(a, stored);
+        ja_bind(a, is_true);
+        ja_movi(a, JR_T0, 1);
+        ja_bind(a, stored);
+        ja_movi(a, JR_T1, JS_TAG_BOOL);
+        jv_store(a, JR_T0, JR_T1, JR_SP, 0);
+        jit_move_sp(a, 1);
+        break;
+    case JROUTINE_ELEMENT:
+        ja_jmp(a, s->result_offset);
+        return;
+    case JROUTINE_STORE:
+        jit_move_sp(a, -s->stacked);
+        if (s->routine_operands[0].owned) {
+            ja_ldw(a, JR_T0, JR_SP, 0);
+            jv_release_object(c, JR_T0);
+        }
+        break;
+    }
+    ja_jmp(a, s->resume);
+}
+
+static int jit_typed_element(JitCompiler *c, const void *routine, JitRoutineResult result, int slow,
+                             int resume, const JitOperand *object, const JitOperand *value, int stacked)
+{
+    JitStub *s = ja_stub(&c->a, JSTUB_TYPED, NULL);
+    if (!s)
+        return 0;
+    s->target = slow;
+    s->resume = resume;
+    s->result_offset = resume;
+    jit_routine(c, routine, result, object, value, stacked);
+    return s->label;
+}
+#endif
 
 static int jit_slow_helper(JitCompiler *c, JitOpHelper *fn, const uint8_t *pc, int resume)
 {
@@ -2696,6 +3920,52 @@ static bool jit_compare_nullish(JitCompiler *c, int op, const JitOperand *ops, i
     return true;
 }
 
+static bool jo_may_be_number(const JitOperand *o)
+{
+    return o->kind != JOP_STRING && (o->kind != JOP_IMM || o->tag == JS_TAG_INT);
+}
+
+static void jit_number_result(JitCompiler *c, int op, const JitOperand *ops, int stacked)
+{
+#if defined(JS_JIT_ARM)
+    if (jo_may_be_number(&ops[0]) && jo_may_be_number(&ops[1]))
+        jit_routine(c, jit_number_routine(op), JROUTINE_VALUE, &ops[0], &ops[1], stacked);
+#endif
+}
+
+static void jit_number_unary(JitCompiler *c, int op, const JitOperand *o, int32_t operand, int stacked)
+{
+    JitOperand ops[2] = { *o, jo_immediate(JS_TAG_INT, operand) };
+    jit_number_result(c, op, ops, stacked);
+}
+
+static void jit_number_local(JitCompiler *c, int op, int32_t local, const JitOperand *o, int stacked)
+{
+#if defined(JS_JIT_ARM)
+    JitOperand slot = jo_slot(JR_VARS, local);
+    JitStub *s;
+    if (!jo_may_be_number(o))
+        return;
+    s = jit_routine(c, jit_number_routine(op), JROUTINE_LOCAL, &slot, o, stacked);
+    if (s)
+        s->result_offset = local;
+#endif
+}
+
+static void jit_number_compare(JitCompiler *c, const JitOperand *ops, int stacked, int cond,
+                               const JitBranch *br)
+{
+#if defined(JS_JIT_ARM)
+    JitStub *s;
+    if (!jo_may_be_number(&ops[0]) || !jo_may_be_number(&ops[1]))
+        return;
+    s = jit_routine(c, (const void *)js_jit_number_compare, br ? JROUTINE_BRANCH : JROUTINE_BOOL,
+                    &ops[0], &ops[1], stacked);
+    if (s)
+        s->condition = cond;
+#endif
+}
+
 static void jit_compare(JitCompiler *c, const uint8_t *pc, int op, const JitBranch *br)
 {
     JitAsm *a = &c->a;
@@ -2705,7 +3975,8 @@ static void jit_compare(JitCompiler *c, const uint8_t *pc, int op, const JitBran
     if (br && br->backward)
         jit_poll(c, br->pc);
     stacked = jit_take(c, ops, 2);
-    slow = jit_slow_operands(c, js_jit_binary, pc, resume, ops, 2, br);
+    slow = jit_slow_operands(c, equality ? js_jit_equality : js_jit_binary, pc, resume, ops, 2, br);
+    jit_number_compare(c, ops, stacked, cond, br);
     if (equality && jit_compare_nullish(c, op, ops, slow, br)) {
         ja_bind(a, resume);
         return;
@@ -2759,6 +4030,7 @@ static void jit_int_binary(JitCompiler *c, const uint8_t *pc, int op)
     JitOperand ops[2];
     int resume = ja_label(a), stacked = jit_take(c, ops, 2);
     int slow = jit_slow_operands(c, js_jit_binary, pc, resume, ops, 2, NULL);
+    jit_number_result(c, op, ops, stacked);
     bool immediate = jo_is_int(&ops[1]);
     int32_t value = immediate ? ops[1].value : 0;
     jo_load(a, &ops[0], JR_T0, JR_T1);
@@ -2820,12 +4092,39 @@ static void jit_int_binary(JitCompiler *c, const uint8_t *pc, int op)
     ja_bind(a, resume);
 }
 
+static bool jit_is_power_of_two(int32_t value)
+{
+    return value > 0 && !(value & (value - 1));
+}
+
+static void jit_divide(JitCompiler *c, const uint8_t *pc, int op)
+{
+    JitAsm *a = &c->a;
+    JitOperand ops[2];
+    int resume = ja_label(a), stacked = jit_take(c, ops, 2);
+    int slow = jit_slow_operands(c, js_jit_binary, pc, resume, ops, 2, NULL);
+    jit_number_result(c, op, ops, stacked);
+    if (op == OP_mod && jo_is_int(&ops[1]) && jit_is_power_of_two(ops[1].value)) {
+        jo_load(a, &ops[0], JR_T0, JR_T1);
+        ja_alu32i(a, JA_CMP, JR_T1, JS_TAG_INT);
+        ja_jcc(a, JC_NE, slow);
+        ja_alu32i(a, JA_CMP, JR_T0, 0);
+        ja_jcc(a, JC_LT, slow);
+        ja_alu32i(a, JA_AND, JR_T0, ops[1].value - 1);
+        jit_push_int(c, JR_T0, stacked);
+    } else {
+        ja_jmp(a, slow);
+    }
+    ja_bind(a, resume);
+}
+
 static void jit_increment(JitCompiler *c, const uint8_t *pc, int delta)
 {
     JitAsm *a = &c->a;
     JitOperand o;
     int resume = ja_label(a), stacked = jit_take(c, &o, 1);
     int slow = jit_slow_operands(c, js_jit_unary, pc, resume, &o, 1, NULL);
+    jit_number_unary(c, delta > 0 ? OP_inc : OP_dec, &o, 1, stacked);
     jo_load(a, &o, JR_T0, JR_T1);
     ja_alu32i(a, JA_CMP, JR_T1, JS_TAG_INT);
     ja_jcc(a, JC_NE, slow);
@@ -2840,6 +4139,8 @@ static void jit_inc_slot(JitCompiler *c, const uint8_t *pc, int base, int32_t of
     JitAsm *a = &c->a;
     int resume = ja_label(a);
     int slow = jit_slow(c, pc, resume);
+    JitOperand one = jo_immediate(JS_TAG_INT, 1);
+    jit_number_local(c, delta > 0 ? OP_inc : OP_dec, off, &one, 0);
     jv_load(a, JR_T0, JR_T1, base, off);
     ja_alu32i(a, JA_CMP, JR_T1, JS_TAG_INT);
     ja_jcc(a, JC_NE, slow);
@@ -2849,16 +4150,17 @@ static void jit_inc_slot(JitCompiler *c, const uint8_t *pc, int base, int32_t of
     ja_bind(a, resume);
 }
 
-static void jit_element_address(JitAsm *a, int d, int object, int index, int slow)
+static void jit_element_address(JitAsm *a, int d, int object, int index, int slow, int not_array)
 {
     ja_ld16u(a, JR_T1, object, (int32_t)offsetof(JSObject, class_id));
     ja_alu32i(a, JA_CMP, JR_T1, JS_CLASS_ARRAY);
-    ja_jcc(a, JC_NE, slow);
+    ja_jcc(a, JC_NE, not_array);
     ja_ld32(a, JR_T1, object, (int32_t)offsetof(JSObject, u.array.count));
     ja_alu32(a, JA_CMP, index, JR_T1);
     ja_jcc(a, JC_UGE, slow);
     ja_ldw(a, d, object, (int32_t)offsetof(JSObject, u.array.u.values));
 #if defined(JS_JIT_X64)
+    x_op_rr(a, 0, 0x89, index, index);
     ja_index(a, d, index, 3);
 #endif
     ja_index(a, d, index, 3);
@@ -2883,15 +4185,20 @@ static void jit_array_get(JitCompiler *c, const uint8_t *pc, bool keep_obj)
 {
     JitAsm *a = &c->a;
     JitOperand ops[2];
-    int resume = ja_label(a), stacked, slow;
+    int resume = ja_label(a), stacked, slow, not_array, loaded = ja_label(a);
     if (keep_obj)
         jit_flush(c);
     stacked = jit_take(c, ops, 2);
-    slow = jit_slow_operands(c, js_jit_get_array_el, pc, resume, ops, 2, NULL);
+    slow = not_array = jit_slow_operands(c, js_jit_get_array_el, pc, resume, ops, 2, NULL);
+#if defined(JS_JIT_ARM)
+    not_array = jit_typed_element(c, (const void *)js_jit_typed_get, JROUTINE_ELEMENT, slow, loaded,
+                                  &ops[0], &ops[1], stacked);
+#endif
     jit_load_element_operands(c, ops, slow);
-    jit_element_address(a, JR_T3, JR_T0, JR_T2, slow);
+    jit_element_address(a, JR_T3, JR_T0, JR_T2, slow, not_array);
     jv_load(a, JR_T2, JR_T3, JR_T3, 0);
     jv_dup(a, JR_T2, JR_T3);
+    ja_bind(a, loaded);
     if (keep_obj) {
         jv_store(a, JR_T2, JR_T3, JR_SP, -JIT_VS);
     } else {
@@ -2927,8 +4234,14 @@ static void jit_array_put(JitCompiler *c, const uint8_t *pc)
     JitOperand ops[3];
     int resume = ja_label(a), stacked = jit_take(c, ops, 3);
     int slow = jit_slow_operands(c, js_jit_put_array_el, pc, resume, ops, 3, NULL);
+    int not_array = slow;
+#if defined(JS_JIT_ARM)
+    if (jo_may_be_number(&ops[2]))
+        not_array = jit_typed_element(c, (const void *)js_jit_typed_put, JROUTINE_STORE, slow, resume,
+                                      &ops[0], &ops[2], stacked);
+#endif
     jit_load_element_operands(c, ops, slow);
-    jit_element_address(a, JR_T4, JR_T0, JR_T2, slow);
+    jit_element_address(a, JR_T4, JR_T0, JR_T2, slow, not_array);
     jit_store_property(c, &ops[0], &ops[2], stacked);
     ja_bind(a, resume);
 }
@@ -2956,6 +4269,8 @@ static JSJitIC *jit_new_ic(JitCompiler *c, const uint8_t *pc)
     ic->pc = pc - c->b->byte_code_buf;
     ic->op = pc[0];
     ic->size = short_opcode_info(pc[0]).size;
+    if (pc[0] == OP_object)
+        return ic;
     ic->atom = pc[0] == OP_get_length ? JS_ATOM_length : get_u32(pc + 1);
     ic->current_epoch = js_prototype_epoch(c->a.rt, ic->atom);
     return ic;
@@ -2987,6 +4302,7 @@ static void jit_ic_lookup(JitCompiler *c, const JSJitIC *ic, int slow)
     ja_bind(a, found);
 }
 
+#if !defined(JS_JIT_A32)
 static void jit_emit_probe(JitCompiler *c)
 {
     JitAsm *a = &c->a;
@@ -3047,6 +4363,7 @@ static void jit_emit_probe(JitCompiler *c)
     ja_index(a, JR_T1, JR_T2, 0);
     ja_ret(a);
 }
+#endif
 
 static void jit_get_field_ic(JitCompiler *c, const uint8_t *pc)
 {
@@ -3131,6 +4448,76 @@ static void jit_put_field_ic(JitCompiler *c, const uint8_t *pc)
     jit_ic_lookup(c, ic, slow);
     ja_movw(a, JR_T4, JR_T3);
     jit_store_property(c, &ops[0], &ops[1], stacked);
+    ja_bind(a, resume);
+}
+
+static JSJitIC *jit_literal_ic(JitCompiler *c, int32_t object_pc)
+{
+    int i;
+
+    for (i = c->ic_count - 1; i >= 0; i--) {
+        if (c->ics[i].pc == (uint32_t)object_pc && c->ics[i].op == OP_object)
+            return &c->ics[i];
+    }
+    return NULL;
+}
+
+static void jit_define_field(JitCompiler *c, const uint8_t *pc)
+{
+    const JitLiteralField *field = &c->literal_fields[pc - c->b->byte_code_buf];
+    JitAsm *a = &c->a;
+    JSJitIC *ic = jit_new_ic(c, pc);
+    int slow, resume;
+
+    ic->literal = field->object_pc >= 0 ? jit_literal_ic(c, field->object_pc) : NULL;
+    if (!ic->literal) {
+        jit_call_op(c, js_jit_define_field, (const uint8_t *)ic);
+        return;
+    }
+    ic->literal_index = field->index;
+    ic->literal_length = field->length;
+    jit_flush(c);
+    resume = ja_label(a);
+    slow = jit_slow_helper(c, js_jit_define_field, (const uint8_t *)ic, resume);
+    ja_ldw(a, JR_T0, JR_SP, -2 * JIT_VS);
+    ja_movi(a, JR_T3, (intptr_t)&ic->literal->e[0].shape);
+    ja_ldw(a, JR_T2, JR_T0, (int32_t)offsetof(JSObject, shape));
+    ja_ldw(a, JR_T3, JR_T3, 0);
+    ja_cmpw(a, JR_T2, JR_T3);
+    ja_jcc(a, JC_NE, slow);
+    ja_ldw(a, JR_T0, JR_T0, (int32_t)offsetof(JSObject, prop));
+    jv_load(a, JR_T2, JR_T3, JR_SP, -JIT_VS);
+    jv_store(a, JR_T2, JR_T3, JR_T0, (int32_t)(ic->literal_index * sizeof(JSProperty)));
+    jit_move_sp(a, -1);
+    ja_bind(a, resume);
+}
+
+static void jit_get_var(JitCompiler *c, const uint8_t *pc)
+{
+    JitAsm *a = &c->a;
+    JSJitIC *ic = jit_new_ic(c, pc);
+    int resume, slow;
+
+    ic->own_epoch = *ic->current_epoch - 1;
+    jit_flush(c);
+    resume = ja_label(a);
+    slow = jit_slow_operands(c, js_jit_get_var, (const uint8_t *)ic, resume, NULL, 0, NULL);
+    ja_movi(a, JR_T3, (intptr_t)ic);
+    ja_ldw(a, JR_T0, JR_T3, (int32_t)offsetof(JSJitIC, current_epoch));
+    ja_ld32(a, JR_T0, JR_T0, 0);
+    ja_ld32(a, JR_T1, JR_T3, (int32_t)offsetof(JSJitIC, own_epoch));
+    ja_alu32(a, JA_CMP, JR_T0, JR_T1);
+    ja_jcc(a, JC_NE, slow);
+    ja_ldw(a, JR_T0, JR_T3, (int32_t)offsetof(JSJitIC, object));
+    ja_ld32(a, JR_T1, JR_T3, (int32_t)offsetof(JSJitIC, own_offset));
+    ja_ldw(a, JR_T3, JR_T0, (int32_t)offsetof(JSObject, prop));
+    ja_index(a, JR_T3, JR_T1, 0);
+    jv_load(a, JR_T0, JR_T1, JR_T3, 0);
+    ja_alu32i(a, JA_CMP, JR_T1, JS_TAG_UNINITIALIZED);
+    ja_jcc(a, JC_EQ, slow);
+    jv_store(a, JR_T0, JR_T1, JR_SP, 0);
+    ja_addwi(a, JR_SP, JIT_VS);
+    jv_dup(a, JR_T0, JR_T1);
     ja_bind(a, resume);
 }
 
@@ -3565,6 +4952,7 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
             stacked = jit_take(c, &o, 1);
             resume = ja_label(a);
             slow = jit_slow_operands(c, js_jit_step, pc, resume, &o, 1, NULL);
+            jit_number_local(c, op, idx * JIT_VS, &o, stacked);
             jo_load(a, &o, JR_T2, JR_T3);
             jv_load(a, JR_T0, JR_T1, JR_VARS, idx * JIT_VS);
             ja_alu32(a, JA_OR, JR_T1, JR_T3);
@@ -3602,6 +4990,8 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
         jit_flush(c);
         resume = ja_label(a);
         slow = jit_slow_helper(c, js_jit_unary, pc, resume);
+        o = jo_slot(JR_SP, -JIT_VS);
+        jit_number_unary(c, op, &o, -1, 1);
         jv_load(a, JR_T0, JR_T1, JR_SP, -JIT_VS);
         ja_alu32i(a, JA_CMP, JR_T1, JS_TAG_INT);
         ja_jcc(a, JC_NE, slow);
@@ -3613,6 +5003,8 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
         jit_flush(c);
         resume = ja_label(a);
         slow = jit_slow_helper(c, js_jit_unary, pc, resume);
+        o = jo_slot(JR_SP, -JIT_VS);
+        jit_number_unary(c, op, &o, -1, 1);
         jv_load(a, JR_T0, JR_T1, JR_SP, -JIT_VS);
         ja_alu32i(a, JA_CMP, JR_T1, JS_TAG_INT);
         ja_jcc(a, JC_NE, slow);
@@ -3638,6 +5030,8 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
         jit_call_op(c, js_jit_unary, pc);
         break;
     case OP_set_name:
+        if (pc == c->named_closure)
+            break;
         jit_call_op(c, js_jit_set_name, pc);
         break;
     case OP_push_this:
@@ -3726,18 +5120,18 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
         break;
     case OP_div:
     case OP_mod:
-        jit_call_op(c, js_jit_binary, pc);
+        jit_divide(c, pc, op);
         break;
     case OP_get_var:
     case OP_get_var_undef:
-        jit_call_op(c, js_jit_get_var, pc);
+        jit_get_var(c, pc);
         break;
     case OP_put_var:
     case OP_put_var_init:
         jit_call_op(c, js_jit_put_var, pc);
         break;
     case OP_object:
-        jit_call_sized(c, js_jit_object, pc,
+        jit_call_sized(c, js_jit_literal, (const uint8_t *)jit_new_ic(c, pc),
                        js_property_capacity(c->field_count[pc - b->byte_code_buf]));
         break;
     case OP_array_from:
@@ -3752,23 +5146,29 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
         jit_assign(c, &o, JR_VARS, idx * JIT_VS, false);
         break;
     case OP_define_field:
-        jit_call_op(c, js_jit_define_field, jit_new_ic(c, pc));
+        jit_define_field(c, pc);
         break;
     case OP_fclosure:
     case OP_fclosure8:
-        jit_call_op(c, js_jit_fclosure, pc);
+        if (next[0] == OP_set_name && !c->is_target[next - b->byte_code_buf]
+            && !c->is_entry[next - b->byte_code_buf]) {
+            c->named_closure = next;
+            jit_call_op(c, js_jit_named_fclosure, pc);
+        } else {
+            jit_call_op(c, js_jit_fclosure, pc);
+        }
         break;
     case OP_call0:
     case OP_call1:
     case OP_call2:
     case OP_call3:
-        jit_call_sized(c, js_jit_call, next, op - OP_call0);
+        jit_call_sized(c, JIT_CALL_HELPER, next, op - OP_call0);
         break;
     case OP_call:
-        jit_call_sized(c, js_jit_call, next, get_u16(pc + 1));
+        jit_call_sized(c, JIT_CALL_HELPER, next, get_u16(pc + 1));
         break;
     case OP_call_method:
-        jit_call_sized(c, js_jit_call, next, get_u16(pc + 1) | JIT_CALL_METHOD);
+        jit_call_sized(c, JIT_CALL_HELPER, next, get_u16(pc + 1) | JIT_CALL_METHOD);
         break;
     case OP_call_constructor:
         jit_call_op(c, js_jit_construct, pc);
@@ -3790,11 +5190,11 @@ static const uint8_t *jit_compile_op(JitCompiler *c, const uint8_t *pc, const ui
         jit_call_op(c, js_jit_iterator_close, pc);
         break;
     case OP_tail_call:
-        jit_call_sized(c, js_jit_call, next, get_u16(pc + 1));
+        jit_call_sized(c, JIT_CALL_HELPER, next, get_u16(pc + 1));
         jit_emit_return(c, false);
         break;
     case OP_tail_call_method:
-        jit_call_sized(c, js_jit_call, next, get_u16(pc + 1) | JIT_CALL_METHOD);
+        jit_call_sized(c, JIT_CALL_HELPER, next, get_u16(pc + 1) | JIT_CALL_METHOD);
         jit_emit_return(c, false);
         break;
     case OP_return:
@@ -3840,12 +5240,25 @@ static void jit_emit_bool_stub(JitCompiler *c, const JitStub *s)
 static void jit_emit_stubs(JitCompiler *c)
 {
     JitAsm *a = &c->a;
-    int i, j;
+    int i, j, done;
     for (i = 0; i < a->stub_count && !a->error; i++) {
         JitStub s = a->stubs[i];
         ja_bind(a, s.label);
         switch (s.kind) {
+        case JSTUB_TYPED:
+#if defined(JS_JIT_ARM)
+            done = jit_emit_routine(c, &s);
+            ja_jmp(a, s.target);
+            ja_bind(a, done);
+            jit_emit_routine_result(c, &s);
+#endif
+            break;
         case JSTUB_STEP:
+            done = -1;
+#if defined(JS_JIT_ARM)
+            if (s.routine)
+                done = jit_emit_routine(c, &s);
+#endif
             for (j = 0; j < s.operand_count; j++)
                 jo_push(a, &s.operands[j]);
             jit_call_helper(c, (const void *)s.helper, s.pc);
@@ -3857,9 +5270,19 @@ static void jit_emit_stubs(JitCompiler *c)
             }
             if (s.resume >= 0)
                 ja_jmp(a, s.resume);
+#if defined(JS_JIT_ARM)
+            if (done >= 0) {
+                ja_bind(a, done);
+                jit_emit_routine_result(c, &s);
+            }
+#endif
             break;
         case JSTUB_PROBE:
+#if defined(JS_JIT_A32)
+            ja_call(a, (const void *)js_jit_probe);
+#else
             ja_call_label(a, c->probe_label);
+#endif
             ja_testw(a, JR_T1);
             ja_jcc(a, JC_EQ, s.target);
             ja_movw(a, JR_T3, JR_T1);
@@ -3893,8 +5316,28 @@ static void jit_emit_stubs(JitCompiler *c)
             break;
         }
     }
+#if !defined(JS_JIT_A32)
     if (c->probe_used)
         jit_emit_probe(c);
+#endif
+}
+
+static bool jit_ends_block(int op)
+{
+    return op == OP_goto || op == OP_goto8 || op == OP_goto16 || op == OP_return || op == OP_return_undef
+        || op == OP_throw || op == OP_throw_error || op == OP_tail_call || op == OP_tail_call_method
+        || op == OP_ret;
+}
+
+static void jit_finish_literals(JitCompiler *c, int end, int begin, const int *run_last, int *run_length)
+{
+    int i;
+
+    for (i = begin; i < end; i++) {
+        if (run_length[i] > 0)
+            c->literal_fields[run_last[i]].length = run_length[i];
+        run_length[i] = -1;
+    }
 }
 
 static void jit_count_fields(JitCompiler *c, int16_t *depth_at)
@@ -3902,6 +5345,8 @@ static void jit_count_fields(JitCompiler *c, int16_t *depth_at)
     const uint8_t *bc = c->b->byte_code_buf;
     int len = c->b->byte_code_len, pos, size, depth = 0, open = 0, i;
     int open_pos[JIT_OPEN_LITERALS], open_slot[JIT_OPEN_LITERALS];
+    int run_last[JIT_OPEN_LITERALS], run_length[JIT_OPEN_LITERALS];
+    bool terminated = false;
 
     for (i = 0; i < len; i++)
         depth_at[i] = -1;
@@ -3912,6 +5357,9 @@ static void jit_count_fields(JitCompiler *c, int16_t *depth_at)
         size = info->size;
         if (depth_at[pos] >= 0)
             depth = depth_at[pos];
+        else if (terminated)
+            jit_finish_literals(c, open, 0, run_last, run_length);
+        terminated = jit_ends_block(op);
         if ((op == OP_define_field || op == OP_define_method) && open
             && open_slot[open - 1] == depth - 2 && c->field_count[open_pos[open - 1]] < UINT8_MAX)
             c->field_count[open_pos[open - 1]]++;
@@ -3920,12 +5368,25 @@ static void jit_count_fields(JitCompiler *c, int16_t *depth_at)
         else if (info->fmt == OP_FMT_npopx)
             pops += op - OP_call0;
         depth = max_int(depth - pops, 0);
+        for (i = 0; i < open; i++) {
+            if (open_slot[i] < depth)
+                continue;
+            if (op == OP_define_field && open_slot[i] == depth && run_length[i] >= 0
+                && run_length[i] < UINT8_MAX) {
+                c->literal_fields[pos].object_pc = open_pos[i];
+                c->literal_fields[pos].index = run_length[i]++;
+                run_last[i] = pos;
+            } else {
+                jit_finish_literals(c, i + 1, i, run_last, run_length);
+            }
+        }
         while (open && open_slot[open - 1] >= depth + info->n_push)
             open--;
         if (op == OP_object) {
             if (open == JIT_OPEN_LITERALS)
                 return;
             open_pos[open] = pos;
+            run_length[open] = 0;
             open_slot[open++] = depth;
         }
         depth = min_int(depth + info->n_push, INT16_MAX);
@@ -4072,6 +5533,57 @@ static void js_jit_free_function(JSRuntime *rt, JSFunctionBytecode *b)
     }
 }
 
+static size_t js_jit_take_entries(JSFunctionBytecode *b, JSJitICEntry *taken)
+{
+    JSJitCode *jc = b->jit_code;
+    size_t count = 0;
+    uint32_t i, j;
+    if (!jc)
+        return 0;
+    for (i = 0; i < jc->ic_count; i++) {
+        JSJitIC *ic = &jc->ics[i];
+        for (j = 0; j < JIT_IC_WAYS; j++) {
+            if (!ic->e[j].shape)
+                continue;
+            if (taken) {
+                taken[count] = ic->e[j];
+                memset(&ic->e[j], 0, sizeof(ic->e[j]));
+            }
+            count++;
+        }
+        if (taken) {
+            ic->own_shape = NULL;
+            ic->unhashed_updates = 0;
+            ic->transition_updates = 0;
+        }
+    }
+    return count;
+}
+
+static size_t js_jit_take_all_entries(JSRuntime *rt, JSJitICEntry *taken)
+{
+    struct list_head *el;
+    size_t count = 0;
+    list_for_each(el, &rt->gc_obj_list) {
+        JSGCObjectHeader *p = list_entry(el, JSGCObjectHeader, link);
+        if (JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_FUNCTION_BYTECODE)
+            count += js_jit_take_entries((JSFunctionBytecode *)p, taken ? taken + count : NULL);
+    }
+    return count;
+}
+
+static void js_jit_release_caches(JSRuntime *rt)
+{
+    size_t i, count = js_jit_take_all_entries(rt, NULL);
+    JSJitICEntry *taken = count ? js_malloc_rt(rt, sizeof(*taken) * count) : NULL;
+    if (!taken)
+        return;
+    js_jit_take_all_entries(rt, taken);
+    for (i = 0; i < count; i++)
+        js_jit_ic_release(rt, &taken[i]);
+    js_free_rt(rt, taken);
+}
+
 static void js_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func)
 {
     JSJitCode *jc = b->jit_code;
@@ -4122,6 +5634,12 @@ static bool js_jit_generate(JSJitCompileJob *job)
     bool ok = false;
 
     memset(&c, 0, sizeof(c));
+#if defined(JS_JIT_A32)
+    int exotic_offset, exotic_mask;
+    jit_object_flag(true, &exotic_offset, &exotic_mask);
+    if (exotic_offset != JIT_EXOTIC_OFFSET || exotic_mask != JIT_EXOTIC_MASK)
+        return false;
+#endif
     a->rt = job->rt;
     a->reallocate = job->reallocate;
     a->allocator = job->allocator;
@@ -4133,9 +5651,12 @@ static bool js_jit_generate(JSJitCompileJob *job)
     c.is_target = ja_resize(a, NULL, 0, len + 1);
     c.is_entry = ja_resize(a, NULL, 0, len + 1);
     c.field_count = ja_resize(a, NULL, 0, len + 1);
+    c.literal_fields = ja_resize(a, NULL, 0, sizeof(*c.literal_fields) * len);
     depths = ja_resize(a, NULL, 0, sizeof(*depths) * len);
-    if (!c.pc_label || !c.is_target || !c.is_entry || !c.field_count || !depths)
+    if (!c.pc_label || !c.is_target || !c.is_entry || !c.field_count || !c.literal_fields || !depths)
         goto done;
+    for (i = 0; i < len; i++)
+        c.literal_fields[i] = (JitLiteralField) { .object_pc = -1 };
     memset(c.field_count, 0, len + 1);
     memset(c.is_target, 0, len + 1);
     memset(c.is_entry, 0, len + 1);
@@ -4194,17 +5715,29 @@ static bool js_jit_generate(JSJitCompileJob *job)
     job->code_capacity = a->cap;
     a->buf = NULL;
     a->cap = 0;
+#if defined(JS_JIT_A32)
+    job->calls = a->calls;
+    job->call_count = a->call_count;
+    job->call_capacity = a->call_cap;
+    a->calls = NULL;
+    a->call_cap = 0;
+#endif
     ok = true;
  done:
     ja_resize(a, c.pc_label, label_size, 0);
     ja_resize(a, c.is_target, len + 1, 0);
     ja_resize(a, c.is_entry, len + 1, 0);
     ja_resize(a, c.field_count, len + 1, 0);
+    ja_resize(a, c.literal_fields, sizeof(*c.literal_fields) * len, 0);
     ja_resize(a, depths, sizeof(*depths) * len, 0);
     ja_resize(a, a->buf, a->cap, 0);
     ja_resize(a, a->labels, sizeof(*a->labels) * a->label_cap, 0);
     ja_resize(a, a->fixups, sizeof(*a->fixups) * a->fixup_cap, 0);
     ja_resize(a, a->stubs, sizeof(*a->stubs) * a->stub_cap, 0);
+#if defined(JS_JIT_A32)
+    ja_resize(a, a->literals, sizeof(*a->literals) * a->literal_cap, 0);
+    ja_resize(a, a->calls, sizeof(*a->calls) * a->call_cap, 0);
+#endif
     return ok;
 }
 
@@ -4229,7 +5762,7 @@ static JSJitCompileJob *js_jit_prepare(JSRuntime *rt, JSJitState *st, JSFunction
     for (pos = 0; pos < len; pos += short_opcode_info(bc[pos]).size) {
         if (bc[pos] == OP_get_field || bc[pos] == OP_get_field2 ||
             bc[pos] == OP_get_length || bc[pos] == OP_put_field ||
-            bc[pos] == OP_define_field)
+            bc[pos] == OP_define_field || bc[pos] == OP_object || bc[pos] == OP_get_var || bc[pos] == OP_get_var_undef)
             n_ics++;
         else if (bc[pos] == OP_push_atom_value)
             n_atoms++;
@@ -4292,8 +5825,19 @@ static JSJitCode *js_jit_new_code(JSRuntime *rt, JSJitCompileJob *job, JSJitChun
     job->ics = NULL;
     jc->entry_count = job->entry_count;
     jc->entry = jc->code + job->entries[0].offset + JIT_ENTRY_BIT;
+    jc->start = jc->code + JIT_ENTRY_BIT;
+    jc->arg_count = job->b->arg_count;
+    jc->var_count = job->b->var_count;
+    jc->var_ref_count = job->b->var_ref_count;
+    jc->var_refs_index = job->b->var_count + job->b->stack_size;
+    jc->locals_size = (sizeof(JSValue) * (job->b->var_count + job->b->stack_size) +
+                       sizeof(JSVarRef *) * job->b->var_ref_count + 7) & ~7u;
+    jc->is_strict = job->b->is_strict_mode;
     memcpy(jc->entries, job->entries, sizeof(JSJitEntry) * job->entry_count);
     memcpy(jc->code, job->code, job->code_size);
+#if defined(JS_JIT_A32)
+    a_link_calls(jc->code, job->calls, job->call_count);
+#endif
     chunk->used += aligned;
     chunk->live += aligned;
     return jc;
@@ -4317,6 +5861,9 @@ static void js_jit_finish(JSRuntime *rt, JSJitCompileJob *job, bool failed, bool
     }
     job->reallocate(job->allocator, job->code, job->code_capacity, 0);
     job->reallocate(job->allocator, job->entries, sizeof(JSJitEntry) * job->entry_count, 0);
+#if defined(JS_JIT_A32)
+    job->reallocate(job->allocator, job->calls, sizeof(JSJitCall) * job->call_capacity, 0);
+#endif
     js_free_rt(rt, job->ics);
     js_free_rt(rt, job->atoms);
     js_free_rt(rt, job);

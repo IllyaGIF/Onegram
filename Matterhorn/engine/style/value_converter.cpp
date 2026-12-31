@@ -125,12 +125,14 @@ bool linearize(const CalcNode* node, Linear& result)
         return true;
     }
     default: {
+        bool constant = true;
         for (u16 index = 0; index < node->childCount; ++index) {
             Linear part;
             if (!linearize(node->children[index], part) || part.percent != 0)
                 return false;
+            constant = constant && part.constant;
         }
-        result = Linear { evaluateCalcNode(node, 0), 0, false };
+        result = Linear { evaluateCalcNode(node, 0), 0, constant || css::calcYieldsNumber(node->op) };
         return true;
     }
     }
@@ -193,6 +195,17 @@ u32 resolveColorValue(const Value& value, ConversionContext& context)
     return css::resolveColor(value, colorContext, context.scratch);
 }
 
+FontUnits fontUnits(ConversionContext& context, bool root)
+{
+    context.usedFontUnits = true;
+    const StyleFontData* font = root ? context.rootFont : context.font;
+    FontUnits units;
+    if (context.fonts && font && context.fonts->fontUnits(*font, units))
+        return units;
+    const float size = root ? context.rootFontSize : context.fontSize;
+    return { size * 0.5f, size * 0.5f, size * 0.7f, size, size * 1.2f };
+}
+
 }
 
 bool resolveLength(const Value& value, ConversionContext& context, double& pixels)
@@ -217,34 +230,39 @@ bool resolveLength(const Value& value, ConversionContext& context, double& pixel
         pixels = number * context.rootFontSize;
         return true;
     case Unit::Ex:
+        pixels = number * fontUnits(context, false).ex;
+        return true;
     case Unit::Ch:
-        pixels = number * context.fontSize * 0.5;
+        pixels = number * fontUnits(context, false).ch;
         return true;
     case Unit::Rex:
+        context.flags |= kStyleRootUnits;
+        pixels = number * fontUnits(context, true).ex;
+        return true;
     case Unit::Rch:
         context.flags |= kStyleRootUnits;
-        pixels = number * context.rootFontSize * 0.5;
+        pixels = number * fontUnits(context, true).ch;
         return true;
     case Unit::Cap:
-        pixels = number * context.fontSize * 0.7;
+        pixels = number * fontUnits(context, false).cap;
         return true;
     case Unit::Rcap:
         context.flags |= kStyleRootUnits;
-        pixels = number * context.rootFontSize * 0.7;
+        pixels = number * fontUnits(context, true).cap;
         return true;
     case Unit::Ic:
-        pixels = number * context.fontSize;
+        pixels = number * fontUnits(context, false).ic;
         return true;
     case Unit::Ric:
         context.flags |= kStyleRootUnits;
-        pixels = number * context.rootFontSize;
+        pixels = number * fontUnits(context, true).ic;
         return true;
     case Unit::Lh:
-        pixels = number * context.lineHeight;
+        pixels = number * (context.normalLineHeight ? fontUnits(context, false).normalLineHeight : context.lineHeight);
         return true;
     case Unit::Rlh:
         context.flags |= kStyleRootUnits;
-        pixels = number * context.rootLineHeight;
+        pixels = number * (context.rootNormalLineHeight ? fontUnits(context, true).normalLineHeight : context.rootLineHeight);
         return true;
     case Unit::Vw:
     case Unit::Vi:
@@ -254,15 +272,24 @@ bool resolveLength(const Value& value, ConversionContext& context, double& pixel
     case Unit::Vh:
     case Unit::Vb:
         context.flags |= kStyleViewportUnits;
+        pixels = number * context.largeViewportHeight * zoom / 100;
+        return true;
+    case Unit::Svh:
+        context.flags |= kStyleViewportUnits;
         pixels = number * context.viewportHeight * zoom / 100;
+        return true;
+    case Unit::Dvh:
+        context.flags |= kStyleViewportUnits;
+        context.usedDynamicHeight = true;
+        pixels = number * context.dynamicViewportHeight * zoom / 100;
         return true;
     case Unit::Vmin:
         context.flags |= kStyleViewportUnits;
-        pixels = number * (context.viewportWidth < context.viewportHeight ? context.viewportWidth : context.viewportHeight) * zoom / 100;
+        pixels = number * (context.viewportWidth < context.largeViewportHeight ? context.viewportWidth : context.largeViewportHeight) * zoom / 100;
         return true;
     case Unit::Vmax:
         context.flags |= kStyleViewportUnits;
-        pixels = number * (context.viewportWidth > context.viewportHeight ? context.viewportWidth : context.viewportHeight) * zoom / 100;
+        pixels = number * (context.viewportWidth > context.largeViewportHeight ? context.viewportWidth : context.largeViewportHeight) * zoom / 100;
         return true;
     case Unit::Cqw:
     case Unit::Cqh:

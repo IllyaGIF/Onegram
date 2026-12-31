@@ -240,6 +240,27 @@ const NSUInteger TGPaintBrushPreviewSegmentsCount = 100;
     _path.color = [UIColor redColor];
 }
 
+- (void)_renderArrowHeadWithBrush:(TGPaintBrush *)brush
+{
+    const CGFloat length = 13.0f;
+    const CGFloat headAngle = 0.55f;
+    
+    CGPoint tip = [(TGPaintPoint *)_path.points.lastObject CGPoint];
+    CGPoint tail = [(TGPaintPoint *)_path.points[_path.points.count - 2] CGPoint];
+    CGFloat direction = atan2(tail.y - tip.y, tail.x - tip.x);
+    for (NSInteger side = -1; side <= 1; side += 2)
+    {
+        CGFloat angle = direction + side * headAngle;
+        TGPaintPoint *start = [TGPaintPoint pointWithCGPoint:tip z:1.0f];
+        TGPaintPoint *end = [TGPaintPoint pointWithX:tip.x + cos(angle) * length y:tip.y + sin(angle) * length z:1.0f];
+        TGPaintPath *path = [[TGPaintPath alloc] initWithPoints:@[start, end]];
+        path.baseWeight = _path.baseWeight;
+        path.brush = brush;
+        [_renderState reset];
+        [TGPaintRender renderPath:path renderState:_renderState];
+    }
+}
+
 - (void)_setupBrush
 {
     TGPaintShader *shader = _brush.lightSaber ? _brushLightShader : _brushShader;
@@ -292,6 +313,8 @@ const NSUInteger TGPaintBrushPreviewSegmentsCount = 100;
     _path.brush = brush;
     
     [TGPaintRender renderPath:_path renderState:_renderState];
+    if (brush.arrow)
+        [self _renderArrowHeadWithBrush:brush];
     
     if (_brush.lightSaber)
     {

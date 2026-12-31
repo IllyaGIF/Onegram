@@ -5,18 +5,25 @@
 @implementation TGMessageViewCountContentProperty
 
 - (instancetype)initWithViewCount:(int32_t)viewCount {
+    return [self initWithViewCount:viewCount forwardCount:0];
+}
+
+- (instancetype)initWithViewCount:(int32_t)viewCount forwardCount:(int32_t)forwardCount {
     if ((self = [super init]) != nil) {
         _viewCount = viewCount;
+        _forwardCount = forwardCount;
     }
     return self;
 }
 
 - (instancetype)initWithKeyValueCoder:(PSKeyValueCoder *)coder {
-    return [self initWithViewCount:[coder decodeInt32ForCKey:"vc"]];
+    return [self initWithViewCount:[coder decodeInt32ForCKey:"vc"] forwardCount:[coder decodeInt32ForCKey:"fc"]];
 }
 
 - (void)encodeWithKeyValueCoder:(PSKeyValueCoder *)coder {
     [coder encodeInt32:_viewCount forCKey:"vc"];
+    if (_forwardCount != 0)
+        [coder encodeInt32:_forwardCount forCKey:"fc"];
 }
 
 @end
@@ -142,6 +149,20 @@ NSString *const TGMessageFactCheckContentPropertyKey = @"onegramFactCheck";
 - (void)encodeWithKeyValueCoder:(PSKeyValueCoder *)coder {
     [coder encodeString:_country forCKey:"fcc"];
     [coder encodeString:_text forCKey:"fct"];
+}
+
+@end
+
+NSString *const TGMessageMediaSpoilerContentPropertyKey = @"onegramMediaSpoiler";
+
+@implementation TGMessageMediaSpoilerContentProperty
+
+- (instancetype)initWithKeyValueCoder:(PSKeyValueCoder *)__unused coder {
+    return [self init];
+}
+
+- (void)encodeWithKeyValueCoder:(PSKeyValueCoder *)coder {
+    [coder encodeInt32:1 forCKey:"msp"];
 }
 
 @end

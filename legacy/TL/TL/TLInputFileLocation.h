@@ -44,6 +44,8 @@
 
 @end
 
+static const int32_t TLInputPeerPhotoSelfPeerType = 4;
+
 @interface TLInputFileLocation$inputPeerPhotoFileLocation : TLInputFileLocation
 
 @property (assign, nonatomic) int64_t peer_id;

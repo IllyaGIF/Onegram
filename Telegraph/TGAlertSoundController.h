@@ -22,9 +22,12 @@
 
 @property (nonatomic, assign) int64_t peerId;
 @property (nonatomic, weak) id<TGAlertSoundControllerDelegate> delegate;
+@property (nonatomic, strong) NSNumber *currentSoundId;
 
 - (id)initWithTitle:(NSString *)title soundInfoList:(NSArray *)soundInfoList defaultId:(NSNumber *)defaultId;
 
 + (NSString *)soundNameFromId:(int)soundId;
++ (void)presentSaveError:(id)error fileName:(NSString *)fileName;
++ (NSArray *)soundInfoListWithSelectedSoundId:(NSNumber *)selectedSoundId;
 
 @end

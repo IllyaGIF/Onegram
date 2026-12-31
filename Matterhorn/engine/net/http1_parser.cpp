@@ -1,36 +1,12 @@
 #include "net/http1_parser.h"
 
+#include "net/http_headers.h"
+
 #include <string.h>
 
 namespace mh::net {
 
 namespace {
-
-bool isTokenCharacter(char c)
-{
-    if (isAsciiAlpha(c) || isAsciiDigit(c))
-        return true;
-    switch (c) {
-    case '!':
-    case '#':
-    case '$':
-    case '%':
-    case '&':
-    case '\'':
-    case '*':
-    case '+':
-    case '-':
-    case '.':
-    case '^':
-    case '_':
-    case '`':
-    case '|':
-    case '~':
-        return true;
-    default:
-        return false;
-    }
-}
 
 StringView trimOptionalWhitespace(StringView value)
 {
@@ -68,21 +44,6 @@ StringView lastListElement(StringView list)
     return trimOptionalWhitespace(comma == StringView::kNotFound ? list : list.substring(comma + 1));
 }
 
-bool parseDecimal(StringView text, u64& value)
-{
-    if (text.isEmpty())
-        return false;
-    value = 0;
-    for (char c : text) {
-        if (!isAsciiDigit(c))
-            return false;
-        if (value > (0xffffffffffffffffull - 9) / 10)
-            return false;
-        value = value * 10 + static_cast<u64>(c - '0');
-    }
-    return true;
-}
-
 }
 
 Http1ResponseParser::Http1ResponseParser(HttpResponseSink& sink)
@@ -97,10 +58,11 @@ void Http1ResponseParser::reset(bool requestWasHead)
     m_remaining = 0;
     m_contentLength = 0;
     m_headerBytes = 0;
-    m_headerCount = 0;
     m_status = 0;
     m_minorVersion = 1;
     m_hasContentLength = false;
+    m_conflictingLength = false;
+    m_lengthText.clear();
     m_chunked = false;
     m_hasTransferEncoding = false;
     m_connectionClose = false;
@@ -147,6 +109,13 @@ bool Http1ResponseParser::takeLine(const u8* data, usize length, usize& offset, 
 
 bool Http1ResponseParser::handleStatusLine(StringView line)
 {
+    constexpr usize kMaximumLeadingBytes = 4;
+    for (usize skipped = 1; skipped <= kMaximumLeadingBytes && skipped < line.length() && !line.startsWith("HTTP/"); ++skipped) {
+        if (line.substring(skipped).startsWith("HTTP/")) {
+            line = line.substring(skipped);
+            break;
+        }
+    }
     if (line.length() < 12 || !line.startsWith("HTTP/1.") || !isAsciiDigit(line[7]) || line[8] != ' ')
         return false;
     m_minorVersion = static_cast<u8>(line[7] - '0');
@@ -166,18 +135,14 @@ bool Http1ResponseParser::handleStatusLine(StringView line)
 bool Http1ResponseParser::handleHeaderLine(StringView line)
 {
     m_headerBytes += line.length() + 2;
-    if (m_headerBytes > kMaximumHeaderBytes || ++m_headerCount > kMaximumHeaders)
-        return false;
-    if (line[0] == ' ' || line[0] == '\t')
+    if (m_headerBytes > kMaximumHeaderBytes)
         return false;
     usize colon = line.find(':');
-    if (colon == StringView::kNotFound || colon == 0)
-        return false;
+    if (line[0] == ' ' || line[0] == '\t' || colon == StringView::kNotFound)
+        return true;
     StringView name = line.substring(0, colon);
-    for (char c : name) {
-        if (!isTokenCharacter(c))
-            return false;
-    }
+    if (!isHttpToken(name))
+        return true;
     StringView value = trimOptionalWhitespace(line.substring(colon + 1));
     for (char c : value) {
         if (c == '\0' || c == '\r' || c == '\n')
@@ -188,16 +153,15 @@ bool Http1ResponseParser::handleHeaderLine(StringView line)
         return true;
 
     if (name.equalsIgnoringAsciiCase("content-length")) {
-        u64 length;
         usize start = 0;
         while (start <= value.length()) {
             usize comma = value.find(',', start);
             usize end = comma == StringView::kNotFound ? value.length() : comma;
-            if (!parseDecimal(trimOptionalWhitespace(value.substring(start, end - start)), length))
-                return false;
-            if (m_hasContentLength && length != m_contentLength)
-                return false;
-            m_contentLength = length;
+            const StringView text = trimOptionalWhitespace(value.substring(start, end - start));
+            if (!m_hasContentLength)
+                m_lengthText.append(text.data(), text.length());
+            else if (text != StringView(m_lengthText.data(), m_lengthText.size()))
+                m_conflictingLength = true;
             m_hasContentLength = true;
             if (comma == StringView::kNotFound)
                 break;
@@ -225,6 +189,11 @@ bool Http1ResponseParser::beginBody()
         return previous != 0;
     }
 
+    if (m_conflictingLength && !m_hasTransferEncoding)
+        return false;
+    const bool declaresLength = m_hasContentLength;
+    m_hasContentLength = declaresLength && parseDecimal(StringView(m_lengthText.data(), m_lengthText.size()), m_contentLength);
+
     m_keepAlive = m_minorVersion >= 1 ? !m_connectionClose : (m_connectionKeepAlive && !m_connectionClose);
     m_sink.onResponseHeadersComplete();
 
@@ -233,7 +202,7 @@ bool Http1ResponseParser::beginBody()
         return true;
     }
     if (m_hasTransferEncoding) {
-        if (m_hasContentLength)
+        if (declaresLength)
             m_keepAlive = false;
         if (m_chunked) {
             m_state = State::ChunkSize;
@@ -366,10 +335,17 @@ Http1ResponseParser::Result Http1ResponseParser::feed(const u8* data, usize leng
     return m_state == State::Failed ? Result::Failed : Result::NeedMore;
 }
 
-Http1ResponseParser::Result Http1ResponseParser::finishAtEof()
+Http1ResponseParser::Result Http1ResponseParser::finishAtEof(bool acceptsUnfinishedHeaders)
 {
     if (m_aborted)
         return fail();
+    if (m_state == State::HeaderLine && acceptsUnfinishedHeaders && m_status >= 200) {
+        if ((!m_line.isEmpty() && !handleHeaderLine(StringView(m_line.data(), m_line.size()))) || !beginBody() || m_aborted)
+            return fail();
+        m_line.clear();
+        if (!m_hasContentLength && !m_chunked)
+            m_state = State::Complete;
+    }
     if (m_state == State::BodyUntilClose || m_state == State::Complete) {
         m_state = State::Complete;
         m_keepAlive = false;

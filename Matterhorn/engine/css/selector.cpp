@@ -50,24 +50,12 @@ const PseudoClassName kPseudoClasses[] = {
     { "playing", PseudoClass::Playing },
     { "paused", PseudoClass::Paused },
     { "fullscreen", PseudoClass::Fullscreen },
+    { "-webkit-full-screen", PseudoClass::Fullscreen },
+    { "-webkit-full-screen-ancestor", PseudoClass::FullscreenAncestor },
     { "modal", PseudoClass::Modal },
     { "popover-open", PseudoClass::PopoverOpen },
-    { "user-invalid", PseudoClass::Never },
-    { "user-valid", PseudoClass::Never },
-    { "picture-in-picture", PseudoClass::Never },
-    { "blank", PseudoClass::Never },
-    { "current", PseudoClass::Never },
-    { "past", PseudoClass::Never },
-    { "future", PseudoClass::Never },
-    { "target-within", PseudoClass::Never },
-    { "local-link", PseudoClass::Never },
-    { "open", PseudoClass::Never },
-    { "closed", PseudoClass::Never },
-    { "muted", PseudoClass::Never },
-    { "seeking", PseudoClass::Never },
-    { "buffering", PseudoClass::Never },
-    { "stalled", PseudoClass::Never },
-    { "volume-locked", PseudoClass::Never },
+    { "past", PseudoClass::Past },
+    { "future", PseudoClass::Future },
 };
 
 struct PseudoElementName {
@@ -82,9 +70,11 @@ const PseudoElementName kPseudoElements[] = {
     { "first-letter", PseudoElement::FirstLetter },
     { "marker", PseudoElement::Marker },
     { "placeholder", PseudoElement::Placeholder },
+    { "-webkit-input-placeholder", PseudoElement::Placeholder },
     { "selection", PseudoElement::Selection },
     { "backdrop", PseudoElement::Backdrop },
     { "file-selector-button", PseudoElement::FileSelectorButton },
+    { "cue", PseudoElement::Cue },
 };
 
 class Parser {
@@ -103,6 +93,9 @@ private:
         Vector<Compound, Pool::Style> compounds;
         u32 specificity { 0 };
         PseudoElement pseudoElement { PseudoElement::None };
+        const SelectorList* cueList { nullptr };
+        InnerSubject innerSubject { InnerSubject::None };
+        const SelectorList* innerList { nullptr };
     };
 
     bool complex(TokenRange range, bool relative, Selector& out);
@@ -110,6 +103,9 @@ private:
     bool attribute(TokenRange range, SimpleSelector& simple);
     bool namespaceAllowed(const Token& prefix) const;
     bool pseudo(u32& index, u32 end, Building& building);
+    const SelectorList* compoundArgument(TokenRange arguments);
+    const SelectorList* partSubject(TokenRange names, u32& index, u32 end, u32& specificity);
+    bool describesPart(SimpleSelector& simple);
     bool functionalPseudo(TokenRange arguments, PseudoClass kind, SimpleSelector& simple, u32& specificity);
     bool functionalArguments(TokenRange arguments, PseudoClass kind, SimpleSelector& simple, u32& specificity);
     StringView copy(StringView text);
@@ -128,6 +124,19 @@ StringView Parser::copy(StringView text)
     if (text.isEmpty())
         return StringView("", 0);
     return StringView(m_context.arena.copyString(text.data(), text.length()), text.length());
+}
+
+const char* const kCaseInsensitiveAttributes[] = {
+    "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked", "clear", "codetype", "color", "compact", "declare", "defer", "dir", "direction", "disabled", "enctype", "face", "frame", "hreflang", "http-equiv", "lang", "language", "link", "media", "method", "multiple", "nohref", "noresize", "noshade", "nowrap", "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target", "text", "type", "valign", "valuetype", "vlink",
+};
+
+static bool htmlFoldsAttributeValue(StringView name)
+{
+    for (const char* entry : kCaseInsensitiveAttributes) {
+        if (name == StringView::fromCString(entry))
+            return true;
+    }
+    return false;
 }
 
 bool Parser::attribute(TokenRange range, SimpleSelector& simple)
@@ -150,6 +159,7 @@ bool Parser::attribute(TokenRange range, SimpleSelector& simple)
         return false;
     simple.name = lowered(at(index).value);
     simple.atom = m_context.atoms.intern(at(index).value);
+    simple.htmlCaseInsensitive = htmlFoldsAttributeValue(m_context.atoms.string(simple.name));
     ++index;
     while (index < end && at(index).type == TokenType::Whitespace)
         ++index;
@@ -216,12 +226,134 @@ bool Parser::functionalPseudo(TokenRange arguments, PseudoClass kind, SimpleSele
     return ok;
 }
 
+const SelectorList* Parser::compoundArgument(TokenRange arguments)
+{
+    ++m_depth;
+    const SelectorList* inner = list(arguments, false, false);
+    --m_depth;
+    if (!inner || inner->count != 1)
+        return nullptr;
+    const Selector& only = inner->selectors[0];
+    return only.compoundCount == 1 && only.pseudoElement == PseudoElement::None && only.innerSubject == InnerSubject::None ? inner : nullptr;
+}
+
+static bool describesElementAlone(PseudoClass kind)
+{
+    switch (kind) {
+    case PseudoClass::Root:
+    case PseudoClass::Host:
+    case PseudoClass::Empty:
+    case PseudoClass::FirstChild:
+    case PseudoClass::LastChild:
+    case PseudoClass::OnlyChild:
+    case PseudoClass::FirstOfType:
+    case PseudoClass::LastOfType:
+    case PseudoClass::OnlyOfType:
+    case PseudoClass::NthChild:
+    case PseudoClass::NthLastChild:
+    case PseudoClass::NthOfType:
+    case PseudoClass::NthLastOfType:
+    case PseudoClass::Has:
+    case PseudoClass::Scope:
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool Parser::describesPart(SimpleSelector& simple)
+{
+    if (simple.kind != SimpleKind::PseudoClass)
+        return false;
+    const PseudoClass kind = static_cast<PseudoClass>(simple.detail);
+    if (!describesElementAlone(kind))
+        return false;
+    if (kind != PseudoClass::Not && kind != PseudoClass::Is && kind != PseudoClass::Where)
+        return true;
+    Vector<Selector, Pool::Style> allowed;
+    for (u32 index = 0; index < simple.list->count; ++index) {
+        const Selector& selector = simple.list->selectors[index];
+        const Compound& only = selector.compounds[0];
+        SimpleSelector* simples = m_context.arena.makeArray<SimpleSelector>(only.count);
+        bool describes = selector.compoundCount == 1 && selector.pseudoElement == PseudoElement::None && selector.innerSubject == InnerSubject::None;
+        for (u16 offset = 0; offset < only.count && describes; ++offset) {
+            simples[offset] = selector.simples[only.first + offset];
+            describes = describesPart(simples[offset]);
+        }
+        if (!describes) {
+            if (kind == PseudoClass::Not)
+                return false;
+            continue;
+        }
+        Compound* compound = m_context.arena.makeArray<Compound>(1);
+        *compound = Compound { 0, only.count, Combinator::None };
+        Selector kept = selector;
+        kept.compounds = compound;
+        kept.simples = simples;
+        allowed.push(kept);
+    }
+    Selector* selectors = m_context.arena.makeArray<Selector>(allowed.size());
+    for (usize index = 0; index < allowed.size(); ++index)
+        selectors[index] = allowed[index];
+    SelectorList* list = m_context.arena.makeArray<SelectorList>(1);
+    list->selectors = selectors;
+    list->count = static_cast<u32>(allowed.size());
+    simple.list = list;
+    return true;
+}
+
+const SelectorList* Parser::partSubject(TokenRange names, u32& index, u32 end, u32& specificity)
+{
+    Building subject;
+    for (u32 position = names.begin; position < names.end; ++position) {
+        const Token& token = at(position);
+        if (token.type == TokenType::Whitespace)
+            continue;
+        if (token.type != TokenType::Ident)
+            return nullptr;
+        SimpleSelector name {};
+        name.kind = SimpleKind::Part;
+        name.atom = m_context.atoms.intern(token.value);
+        subject.simples.push(name);
+    }
+    if (subject.simples.isEmpty())
+        return nullptr;
+    while (index + 1 < end && at(index).type == TokenType::Colon && at(index + 1).type != TokenType::Colon) {
+        const u32 begin = index;
+        if (!pseudo(index, end, subject))
+            return nullptr;
+        if (subject.pseudoElement != PseudoElement::None) {
+            index = begin;
+            subject.specificity -= specificityC;
+            break;
+        }
+        if (!describesPart(subject.simples.last()))
+            return nullptr;
+    }
+    const usize count = subject.simples.size();
+    SimpleSelector* simples = m_context.arena.makeArray<SimpleSelector>(count);
+    for (usize position = 0; position < count; ++position)
+        simples[position] = subject.simples[position];
+    Compound* compound = m_context.arena.makeArray<Compound>(1);
+    *compound = Compound { 0, static_cast<u16>(count), Combinator::None };
+    specificity += subject.specificity;
+    Selector* selector = m_context.arena.makeArray<Selector>(1);
+    *selector = Selector {};
+    selector->compounds = compound;
+    selector->simples = simples;
+    selector->compoundCount = 1;
+    SelectorList* list = m_context.arena.makeArray<SelectorList>(1);
+    list->selectors = selector;
+    list->count = 1;
+    return list;
+}
+
 bool Parser::functionalArguments(TokenRange arguments, PseudoClass kind, SimpleSelector& simple, u32& specificity)
 {
     switch (kind) {
     case PseudoClass::Host: {
-        const SelectorList* inner = list(arguments, false, false);
-        if (!inner || inner->count != 1 || inner->selectors[0].compoundCount != 1 || inner->selectors[0].pseudoElement != PseudoElement::None)
+        const SelectorList* inner = compoundArgument(arguments);
+        if (!inner)
             return false;
         simple.list = inner;
         specificity += specificityB + inner->selectors[0].specificity;
@@ -271,6 +403,7 @@ bool Parser::functionalArguments(TokenRange arguments, PseudoClass kind, SimpleS
         }
         return true;
     }
+    case PseudoClass::State:
     case PseudoClass::Lang:
     case PseudoClass::Dir: {
         TokenRange trimmed = arguments;
@@ -285,6 +418,11 @@ bool Parser::functionalArguments(TokenRange arguments, PseudoClass kind, SimpleS
             return false;
         if (kind == PseudoClass::Dir && (trimmed.end != trimmed.begin + 1 || value.type != TokenType::Ident || !(value.value.equalsIgnoringAsciiCase("ltr") || value.value.equalsIgnoringAsciiCase("rtl"))))
             return false;
+        if (kind == PseudoClass::State) {
+            if (trimmed.end != trimmed.begin + 1 || value.type != TokenType::Ident)
+                return false;
+            simple.atom = m_context.atoms.intern(value.value);
+        }
         simple.value = copy(value.value);
         specificity += specificityB;
         return true;
@@ -316,13 +454,41 @@ bool Parser::pseudo(u32& index, u32 end, Building& building)
             if (!element)
                 return false;
             StringView fn = name.value;
-            if (!(fn.equalsIgnoringAsciiCase("slotted") || fn.equalsIgnoringAsciiCase("part") || fn.equalsIgnoringAsciiCase("highlight") || fn.equalsIgnoringAsciiCase("cue") || fn.equalsIgnoringAsciiCase("cue-region") || fn.equalsIgnoringAsciiCase("view-transition-group") || fn.equalsIgnoringAsciiCase("view-transition-image-pair") || fn.equalsIgnoringAsciiCase("view-transition-old") || fn.equalsIgnoringAsciiCase("view-transition-new")))
-                return false;
             u32 close = name.match < end ? name.match : end;
-            building.pseudoElement = PseudoElement::ShadowPart;
-            building.specificity += specificityC;
-            index = close < end ? close + 1 : end;
-            return true;
+            if (fn.equalsIgnoringAsciiCase("slotted")) {
+                if (building.innerSubject != InnerSubject::None)
+                    return false;
+                const SelectorList* inner = compoundArgument(TokenRange { index + 1, close });
+                if (!inner)
+                    return false;
+                building.innerSubject = InnerSubject::Slotted;
+                building.innerList = inner;
+                building.specificity += specificityC + inner->selectors[0].specificity;
+                index = close < end ? close + 1 : end;
+                return true;
+            }
+            if (fn.equalsIgnoringAsciiCase("part")) {
+                if (building.innerSubject != InnerSubject::None)
+                    return false;
+                const TokenRange names { index + 1, close };
+                index = close < end ? close + 1 : end;
+                building.specificity += specificityC;
+                building.innerSubject = InnerSubject::Part;
+                building.innerList = partSubject(names, index, end, building.specificity);
+                return building.innerList != nullptr;
+            }
+            if (fn.equalsIgnoringAsciiCase("cue")) {
+                Parser argument(m_tokens, m_context);
+                argument.m_depth = 1;
+                building.cueList = argument.list(TokenRange { index + 1, close }, false, false);
+                if (!building.cueList)
+                    return false;
+                building.pseudoElement = PseudoElement::Cue;
+                building.specificity += specificityC + maximumSpecificity(*building.cueList);
+                index = close < end ? close + 1 : end;
+                return true;
+            }
+            return false;
         }
         for (const PseudoElementName& entry : kPseudoElements) {
             if (name.value.equalsIgnoringAsciiCase(StringView::fromCString(entry.name))) {
@@ -340,6 +506,7 @@ bool Parser::pseudo(u32& index, u32 end, Building& building)
         for (const PseudoClassName& entry : kPseudoClasses) {
             if (name.value.equalsIgnoringAsciiCase(StringView::fromCString(entry.name))) {
                 simple.detail = static_cast<u8>(entry.value);
+                m_sawNesting |= m_context.scoped && entry.value == PseudoClass::Scope;
                 building.specificity += specificityB;
                 building.simples.push(simple);
                 ++index;
@@ -372,6 +539,8 @@ bool Parser::pseudo(u32& index, u32 end, Building& building)
         kind = PseudoClass::Lang;
     else if (fn.equalsIgnoringAsciiCase("dir"))
         kind = PseudoClass::Dir;
+    else if (fn.equalsIgnoringAsciiCase("state"))
+        kind = PseudoClass::State;
     else
         return false;
     u32 close = name.match < end ? name.match : end;
@@ -434,6 +603,8 @@ bool Parser::compound(u32& index, u32 end, Building& building)
     }
     while (index < end) {
         const Token& token = at(index);
+        if (building.innerSubject == InnerSubject::Part && (token.type != TokenType::Colon || building.pseudoElement != PseudoElement::None))
+            return false;
         if (token.type == TokenType::Hash) {
             if (!(token.flags & kTokenIdHash))
                 return false;
@@ -484,7 +655,7 @@ bool Parser::compound(u32& index, u32 end, Building& building)
         }
         break;
     }
-    if (building.simples.size() == before && !sawType && building.pseudoElement == PseudoElement::None)
+    if (building.simples.size() == before && !sawType && building.pseudoElement == PseudoElement::None && building.innerSubject == InnerSubject::None)
         return false;
     if (building.simples.size() == before) {
         SimpleSelector simple {};
@@ -527,7 +698,7 @@ bool Parser::complex(TokenRange range, bool relative, Selector& out)
     Vector<Compound, Pool::Style> leftToRight;
     Vector<Combinator, Pool::Style> combinators;
     while (true) {
-        if (building.pseudoElement != PseudoElement::None)
+        if (building.pseudoElement != PseudoElement::None || building.innerSubject != InnerSubject::None)
             return false;
         Compound current {};
         current.first = static_cast<u16>(building.simples.size());
@@ -592,6 +763,9 @@ bool Parser::complex(TokenRange range, bool relative, Selector& out)
     out.compoundCount = static_cast<u16>(count);
     out.specificity = building.specificity;
     out.pseudoElement = building.pseudoElement;
+    out.cueList = building.cueList;
+    out.innerSubject = building.innerSubject;
+    out.innerList = building.innerList;
     out.relative = relative;
     out.leadingCombinator = relative && leading == Combinator::None ? Combinator::Descendant : leading;
     for (u32& hash : out.ancestorHashes)

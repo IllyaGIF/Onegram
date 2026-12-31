@@ -9,6 +9,8 @@
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGMenuSheetController.h"
 #import "TGStickersCollectionItemView.h"
+#import "TGStickerSetEditController.h"
+#import "TGStickerSetSignals.h"
 
 #import "TGSendMessageSignals.h"
 
@@ -238,12 +240,42 @@ const int64_t TGStickersBultinPackIdentifier = 1842540969984001;
         [TGStickersMenu updateModifyButtonItemView:weakModifyItem installed:installed stickerPack:stickerPack isBuiltin:isBuiltinStickerPack];
 
         shareItem.action = [TGStickersMenu shareButtonActionForController:strongController stickerPack:stickerPack];
+        if (installed && !isBuiltinStickerPack)
+            [TGStickersMenu offerEditingStickerPack:stickerPack itemView:weakModifyItem controller:strongController];
     } error:^(__unused id error)
     {
         [weakCollectionItem setFailed];
     } completed:nil]];
     
     return controller;
+}
+
++ (void)offerEditingStickerPack:(TGStickerPack *)stickerPack itemView:(TGMenuSheetButtonItemView *)itemView controller:(TGMenuSheetController *)controller
+{
+    __weak TGMenuSheetButtonItemView *weakItemView = itemView;
+    __weak TGMenuSheetController *weakController = controller;
+    __weak UIViewController *weakParentController = controller.parentController;
+    [controller.disposables add:[[[TGStickerSetSignals contentForReference:stickerPack.packReference] deliverOn:[SQueue mainQueue]] startWithNext:^(TGStickerSetContent *content)
+    {
+        __strong TGMenuSheetButtonItemView *strongItemView = weakItemView;
+        bool installed = [TGMaskStickersSignals isStickerPackInstalled:content.reference] || [TGStickersSignals isStickerPackInstalled:content.reference];
+        if (strongItemView == nil || !content.isEditable || !installed)
+            return;
+        [strongItemView setTitle:TGLocalized(@"StickerPack.EditStickers")];
+        [strongItemView setButtonType:TGMenuSheetButtonTypeDefault];
+        strongItemView.action = ^
+        {
+            __strong TGMenuSheetController *strongController = weakController;
+            [strongController dismissAnimated:true manual:true completion:^
+            {
+                __strong UIViewController *strongParentController = weakParentController;
+                if (strongParentController != nil)
+                    [TGStickerSetEditController presentWithContent:content fromController:strongParentController];
+            }];
+        };
+    } error:^(__unused id error)
+    {
+    } completed:nil]];
 }
 
 + (void)shareStickerPack:(TGStickerPack *)stickerPack menuController:(TGMenuSheetController *)menuController

@@ -12,6 +12,7 @@
 @property (nonatomic) int64_t senderPeerId;
 @property (nonatomic) int64_t saved_peer_id;
 @property (nonatomic) int64_t effect_id;
+@property (nonatomic) int32_t forwards;
 @property (nonatomic, strong) NSString *factCheckCountry;
 @property (nonatomic, strong) NSString *factCheckText;
 @property (nonatomic) bool factCheckPending;

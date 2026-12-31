@@ -20,6 +20,7 @@
 
 #import "TGAppDelegate.h"
 #import "TGAnimatedStickerFrames.h"
+#import "TGStickerImageDataSource.h"
 
 static bool TGStickerPreviewIsAnimatedFile(NSDictionary *args)
 {
@@ -350,6 +351,10 @@ static NSString *OGCompatStickerDirectory(NSDictionary *args)
         }
     }
     
+    
+    int cornerPermille = [args[@"cornerPermille"] intValue];
+    if (image != nil && cornerPermille > 0)
+        image = OGStickerImageWithRoundedCorners(image, cornerPermille / 1000.0f);
     
     if (image != nil)
     {

@@ -31,6 +31,10 @@ FINISHED = re.compile(r'^(?:Staged|IPA ready:) .*/theos/build/(?:[\d.]+/)?(?:(ar
 MATERIAL = re.compile(r'^Material 3: (.+)$')
 REUSE = re.compile(r'^(reused|rebuilt) .*/(armv6|armv7|arm64)-build')
 NINJA = re.compile(r'^\[(\d+)/(\d+)\] (.+)$')
+V8_STARTED = re.compile(r'^V8 (armv7|arm64): (.+)$')
+V8_FINISHED = re.compile(r'^V8 (armv7|arm64) ready$')
+V8_SOURCES = ROOT / 'Matterhorn' / 'third_party' / 'v8' / 'sources.json'
+V8_HOST = THEOS / 'generated' / 'v8-host'
 BAR = 24
 SMALL = 16
 LARGE = 60
@@ -506,6 +510,124 @@ class Material:
         return text
 
 
+class Moments(dict):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+
+    def __missing__(self, name):
+        try:
+            moment = os.stat(os.path.join(self.directory, name)).st_mtime_ns
+        except OSError:
+            moment = float('inf')
+        self[name] = moment
+        return moment
+
+
+class V8Slice:
+    def __init__(self, architecture, output, began):
+        self.began = began
+        self.done = 0
+        self.total = None
+        groups = json.loads(V8_SOURCES.read_text())
+        replacements = groups.pop('replacements').get(architecture, {})
+        sources = {group: [name for listed in names for name in replacements.get(listed, [listed])] for group, names in groups.items()}
+        tools = {name for group in ('bytecodes', 'torque', 'snapshot') for name in sources[group]}
+        library = {name + '.o' for name in sources['library']} | {'snapshot.o'}
+        self.tools = [str(V8_HOST / architecture / 'objects' / (name + '.o')) for name in tools]
+        self.library = [os.path.join(output, 'objects', name) for name in library]
+        self.stale = {}
+
+    def is_stale(self, path, built, moments):
+        try:
+            with open(path + '.d') as dependencies:
+                names = dependencies.read().replace('\\\n', ' ').split(': ', 1)[1].split()
+        except (OSError, IndexError):
+            return True
+        return not os.path.exists(path + '.json') or max(map(moments.__getitem__, names), default=0) > built
+
+    def count(self, paths, moments):
+        done = pending = 0
+        for path in paths:
+            try:
+                built = os.stat(path).st_mtime_ns
+            except OSError:
+                built = 0
+            if built >= self.began * 1000000000:
+                done += 1
+                continue
+            if self.stale.get(path) != built and self.is_stale(path, built, moments):
+                self.stale[path] = built
+            pending += self.stale.get(path) == built
+        return done, pending
+
+    def update(self):
+        moments = Moments(str(V8_HOST / 'source'))
+        tools, tools_pending = self.count(self.tools, moments)
+        library, library_pending = self.count(self.library, moments)
+        if library:
+            tools_pending = 0
+        self.done = tools + library
+        self.total = self.done + tools_pending + library_pending
+
+    def remaining(self, now):
+        if self.total is None or self.total > self.done and (self.done < 20 or now - self.began < 30):
+            return None
+        return (self.total - self.done) * (now - self.began) / max(1, self.done)
+
+
+class V8:
+    def __init__(self):
+        self.slices = {}
+        self.thread = None
+
+    def observe(self, line, now):
+        match = V8_STARTED.match(line)
+        if match:
+            try:
+                self.slices[match[1]] = V8Slice(match[1], match[2], now)
+            except (OSError, ValueError, KeyError):
+                return None
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self.watch, daemon=True)
+                self.thread.start()
+            return None
+        match = V8_FINISHED.match(line)
+        current = self.slices.pop(match[1], None) if match else None
+        if current is None:
+            return None
+        current.update()
+        if not current.done:
+            return None
+        return 'V8 %s: %d files (%s)' % (match[1], current.done, duration(now - current.began))
+
+    def watch(self):
+        while self.slices:
+            began = time.monotonic()
+            for current in list(self.slices.values()):
+                current.update()
+            time.sleep(max(2.0, 10 * (time.monotonic() - began)))
+
+    def progress(self):
+        current = list(self.slices.values())
+        if any(item.total is None for item in current):
+            return sum(item.done for item in current), None
+        return sum(item.done for item in current), sum(item.total for item in current)
+
+    def remaining(self, now):
+        values = [item.remaining(now) for item in list(self.slices.values())]
+        return None if any(value is None for value in values) else max(values, default=0.0)
+
+    def label(self, now, separator):
+        parts = ['V8']
+        for architecture, item in sorted(self.slices.items()):
+            parts.append(architecture + ' ' + str(item.done) + ('' if item.total is None else '/' + str(item.total)))
+        remaining = self.remaining(now)
+        if remaining is not None:
+            parts.append('~' + duration(remaining) + ' left')
+        return (' ' + separator + ' ').join(parts)
+
+
 class Display:
     def __init__(self):
         self.interactive = sys.stdout.isatty() and os.environ.get('TERM', '') != 'dumb'
@@ -599,7 +721,8 @@ def run(display, started):
     except Exception:
         estimator = None
     material = Material()
-    material_began = started
+    v8 = V8()
+    waiting = None
     activity = Activity()
     steps = 0
     label = ''
@@ -628,25 +751,27 @@ def run(display, started):
                     heard = now
                     if not line[:1].isspace() and not DIAGNOSTIC.search(line):
                         latest = line.replace('==> ', '').strip()
-                building_material = material.stage is not None or MATERIAL.match(line) or line.startswith('Material 3 runs')
-                if estimator is not None and not building_material:
+                foreign = MATERIAL.match(line) or NINJA.match(line) or line.startswith(('Material 3 runs', '-- '))
+                if estimator is not None and not foreign:
                     try:
-                        estimator.observe(line, now - started - estimator.offset)
+                        estimator.observe(line, (waiting or now) - started - estimator.offset)
                     except Exception:
                         estimator = None
-                was_building = material.stage is not None
-                ended = material.observe(line, now)
-                if material.stage is not None and not was_building:
-                    material_began = now
-                elif was_building and material.stage is None and estimator is not None:
-                    estimator.offset += now - material_began
-                if ended is not None:
-                    display.permanent(display.paint('38;5;245', ('✓ ' if display.unicode else '* ') + ended))
+                for ended in (material.observe(line, now), v8.observe(line, now)):
+                    if ended is not None:
+                        display.permanent(display.paint('38;5;245', ('✓ ' if display.unicode else '* ') + ended))
+                busy = material.stage is not None or bool(v8.slices)
+                if busy and waiting is None:
+                    waiting = now
+                elif not busy and waiting is not None:
+                    if estimator is not None:
+                        estimator.offset += now - waiting
+                    waiting = None
                 if MATERIAL.match(line) and not display.interactive:
                     print(line, flush=True)
                 elif material.stage is not None and not display.interactive and NINJA.match(line) and material.done % 500 == 0:
                     print('[%d/%d] %s' % (material.done, material.total, material.target), flush=True)
-                if STEP.search(line) and not building_material:
+                if STEP.search(line) and not foreign:
                     steps += 1
                     label = line
                     stepped = now
@@ -661,7 +786,7 @@ def run(display, started):
             remaining = total = None
             if estimator is not None:
                 try:
-                    remaining = estimator.remaining(now - started - estimator.offset)
+                    remaining = estimator.remaining((waiting or now) - started - estimator.offset)
                     total = estimator.total_steps()
                 except Exception:
                     estimator = None
@@ -681,6 +806,12 @@ def run(display, started):
                 if quiet:
                     head += ' ' + separator + ' ' + text
                 display.status(material.done, material.total or None, 0, now - started, None, head)
+            elif v8.slices:
+                separator = '·' if display.unicode else '-'
+                done, expected = v8.progress()
+                engine = v8.remaining(now)
+                remaining = None if engine is None or remaining is None else engine + remaining
+                display.status(done, expected, 0, now - started, remaining, v8.label(now, separator) + ' ' + separator + ' ' + text)
             else:
                 display.status(steps, total, reuse.total(), now - started, remaining, text)
     total = time.time() - started

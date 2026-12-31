@@ -19,6 +19,8 @@ static const CGFloat OGCurrentFolderTabsLensInset = 3.0f;
 static const CGFloat OGCurrentFolderTabsItemSideInset = 16.0f;
 static const CGFloat OGCurrentFolderTabsBadgeSpacing = 5.0f;
 static const CGFloat OGCurrentFolderTabsBadgeOverlap = 2.0f;
+static const CGFloat OGConnectedFolderTabsSpacing = 4.0f;
+static const CGFloat OGConnectedFolderTabsRadius = 10.0f;
 static const CGFloat OGCurrentFolderTabsScrollLookahead = 100.0f;
 static const NSTimeInterval OGCurrentFolderTabsSelectionDuration = 0.35;
 static const NSTimeInterval OGCurrentFolderTabsLongPressDelay = 0.45;
@@ -88,6 +90,26 @@ static CGPathRef OGCurrentFolderTabsCreateCapsulePath(CGRect rect)
     return path;
 }
 
+static UIColor *OGConnectedFolderTabsMixedColor(UIColor *from, UIColor *to, CGFloat share)
+{
+    const CGFloat *first = CGColorGetComponents(from.CGColor);
+    const CGFloat *second = CGColorGetComponents(to.CGColor);
+    if (first == NULL || second == NULL || share >= 1.0f)
+        return to;
+    if (share <= 0.0f)
+        return from;
+    BOOL firstMonochrome = CGColorGetNumberOfComponents(from.CGColor) < 4;
+    BOOL secondMonochrome = CGColorGetNumberOfComponents(to.CGColor) < 4;
+    CGFloat mixed[3];
+    for (int index = 0; index < 3; index++)
+    {
+        CGFloat start = first[firstMonochrome ? 0 : index];
+        CGFloat end = second[secondMonochrome ? 0 : index];
+        mixed[index] = start + (end - start) * share;
+    }
+    return [UIColor colorWithRed:mixed[0] green:mixed[1] blue:mixed[2] alpha:1.0f];
+}
+
 static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat progress)
 {
     return CGRectMake(from.origin.x + (to.origin.x - from.origin.x) * progress, from.origin.y + (to.origin.y - from.origin.y) * progress, from.size.width + (to.size.width - from.size.width) * progress, from.size.height + (to.size.height - from.size.height) * progress);
@@ -125,6 +147,8 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
     NSTimer *_longPressTimer;
     BOOL _longPressFired;
 }
+
+- (void)setSegmentColor:(UIColor *)segmentColor titleColor:(UIColor *)titleColor badgeColor:(UIColor *)badgeColor badgeTextColor:(UIColor *)badgeTextColor;
 
 @property (nonatomic, assign) OGCurrentFolderTabs *owner;
 @property (nonatomic) NSUInteger index;
@@ -204,6 +228,14 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
     self.accessibilityLabel = title;
     self.accessibilityValue = tab.badge;
     return width;
+}
+
+- (void)setSegmentColor:(UIColor *)segmentColor titleColor:(UIColor *)titleColor badgeColor:(UIColor *)badgeColor badgeTextColor:(UIColor *)badgeTextColor
+{
+    self.backgroundColor = segmentColor;
+    _titleLabel.textColor = titleColor;
+    _badgeView.backgroundColor = badgeColor;
+    _badgeLabel.textColor = badgeTextColor;
 }
 
 - (void)invalidateLongPress
@@ -319,6 +351,17 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
     [self reloadTabsAnimated:NO];
 }
 
+- (void)setConnected:(BOOL)connected
+{
+    if (_connected == connected)
+        return;
+    _connected = connected;
+    _glassView.hidden = connected;
+    _selectionLayer.hidden = connected;
+    _laidOutSize = CGSizeZero;
+    [self setNeedsLayout];
+}
+
 - (void)updateColors
 {
     UIColor *selectionColor = _dark ? [UIColor colorWithWhite:1.0f alpha:0.1f] : [UIColor colorWithWhite:0.0f alpha:0.075f];
@@ -405,6 +448,8 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
 - (CGRect)lensBounds
 {
     CGRect bounds = self.bounds;
+    if (_connected)
+        return CGRectMake(0.0f, 0.0f, bounds.size.width, bounds.size.height);
     return CGRectInset(CGRectMake(0.0f, 0.0f, bounds.size.width, bounds.size.height), OGCurrentFolderTabsLensInset, OGCurrentFolderTabsLensInset);
 }
 
@@ -423,7 +468,7 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
     _glassView.cornerRadius = bounds.size.height * 0.5f;
     CGRect lensBounds = [self lensBounds];
     _clipView.frame = lensBounds;
-    _clipView.layer.cornerRadius = lensBounds.size.height * 0.5f;
+    _clipView.layer.cornerRadius = _connected ? OGConnectedFolderTabsRadius : lensBounds.size.height * 0.5f;
     CGRect scrollFrame = CGRectMake(0.0f, 0.0f, lensBounds.size.width, lensBounds.size.height);
     if (!CGRectEqualToRect(_scrollView.frame, scrollFrame))
         _scrollView.frame = scrollFrame;
@@ -453,17 +498,22 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
     }
 
     NSMutableArray *selectionFrames = [[NSMutableArray alloc] initWithCapacity:_tabs.count];
-    NSArray *slotWidths = OGCurrentFolderTabsFillSlotWidths(itemWidths, lensBounds.size.width, OGCurrentFolderTabsLensInset * 2.0f);
+    CGFloat spacing = _connected ? OGConnectedFolderTabsSpacing : 0.0f;
+    CGFloat availableWidth = lensBounds.size.width - spacing * (CGFloat)MAX((NSInteger)_tabs.count - 1, 0);
+    NSArray *slotWidths = OGCurrentFolderTabsFillSlotWidths(itemWidths, availableWidth, OGCurrentFolderTabsLensInset * 2.0f);
     CGFloat x = 0.0f;
     for (NSUInteger index = 0; index < _tabs.count; index++)
     {
         UIView *itemView = [_itemViews objectAtIndex:index];
         CGFloat itemWidth = (CGFloat)[[itemWidths objectAtIndex:index] doubleValue];
         CGFloat slotWidth = slotWidths != nil ? (CGFloat)[[slotWidths objectAtIndex:index] doubleValue] : itemWidth;
-        itemView.frame = CGRectMake(x + OGPlatformPixelFloor((slotWidth - itemWidth) * 0.5f), 0.0f, itemWidth, height);
+        CGFloat contentOffset = OGPlatformPixelFloor((slotWidth - itemWidth) * 0.5f);
+        itemView.frame = _connected ? CGRectMake(x, 0.0f, slotWidth, height) : CGRectMake(x + contentOffset, 0.0f, itemWidth, height);
+        itemView.bounds = CGRectMake(_connected ? -contentOffset : 0.0f, 0.0f, itemView.frame.size.width, height);
         [selectionFrames addObject:[NSValue valueWithCGRect:CGRectMake(x, 0.0f, slotWidth, height)]];
-        x += slotWidth;
+        x += slotWidth + spacing;
     }
+    x -= _tabs.count != 0 ? spacing : 0.0f;
     _selectionFrames = selectionFrames;
     CGSize contentSize = CGSizeMake(slotWidths != nil ? lensBounds.size.width : x, height);
     if (!CGSizeEqualToSize(_scrollView.contentSize, contentSize))
@@ -493,8 +543,44 @@ static CGRect OGCurrentFolderTabsInterpolateRect(CGRect from, CGRect to, CGFloat
     return OGCurrentFolderTabsInterpolateRect(selectedFrame, targetFrame, _switchProgress);
 }
 
+- (void)updateSegmentsWithDuration:(NSTimeInterval)duration
+{
+    UIColor *segmentColor = _segmentColor != nil ? _segmentColor : [UIColor clearColor];
+    UIColor *selectedColor = _selectedSegmentColor != nil ? _selectedSegmentColor : segmentColor;
+    UIColor *titleColor = [self effectiveTitleColor];
+    UIColor *selectedTitleColor = _selectedTitleColor != nil ? _selectedTitleColor : titleColor;
+    CGFloat selectedRadius = [self lensBounds].size.height * 0.5f;
+    if (duration > 0.0)
+    {
+        [UIView beginAnimations:nil context:NULL];
+        [UIView setAnimationDuration:duration];
+        [UIView setAnimationBeginsFromCurrentState:YES];
+    }
+    for (NSUInteger index = 0; index < _itemViews.count && index < _tabs.count; index++)
+    {
+        OGCurrentFolderTabItemView *itemView = [_itemViews objectAtIndex:index];
+        CGFloat amount = 0.0f;
+        if ((NSInteger)index == _selectedIndex)
+            amount = _switchTargetIndex >= 0 ? 1.0f - _switchProgress : 1.0f;
+        else if ((NSInteger)index == _switchTargetIndex)
+            amount = _switchProgress;
+        UIColor *badgeColor = [self badgeColorForTab:[_tabs objectAtIndex:index]];
+        UIColor *badgeTextColor = _badgeTextColor != nil ? _badgeTextColor : [UIColor whiteColor];
+        [itemView setSegmentColor:OGConnectedFolderTabsMixedColor(segmentColor, selectedColor, amount) titleColor:OGConnectedFolderTabsMixedColor(titleColor, selectedTitleColor, amount) badgeColor:OGConnectedFolderTabsMixedColor(badgeColor, selectedTitleColor, amount) badgeTextColor:OGConnectedFolderTabsMixedColor(badgeTextColor, selectedColor, amount)];
+        CGFloat radius = OGConnectedFolderTabsRadius + (selectedRadius - OGConnectedFolderTabsRadius) * amount;
+        OGCurrentTransitionLayerValue(itemView.layer, @"cornerRadius", [NSNumber numberWithDouble:radius], duration, OGCurrentCurveSpring, nil);
+    }
+    if (duration > 0.0)
+        [UIView commitAnimations];
+}
+
 - (void)updateSelectionWithDuration:(NSTimeInterval)duration
 {
+    if (_connected)
+    {
+        [self updateSegmentsWithDuration:duration];
+        return;
+    }
     CGRect lensFrame = [self currentLensFrame];
     BOOL hidden = CGRectIsNull(lensFrame);
     if (hidden)

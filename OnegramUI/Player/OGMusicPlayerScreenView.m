@@ -20,6 +20,32 @@ static void OGMusicPlayerSetVolumeViewImage(MPVolumeView *volumeView, NSString *
 }
 
 static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreenCell";
+static const CGFloat OGMusicPlayerScreenDisplayCoverSide = 40.0f;
+static const CGFloat OGMusicPlayerScreenDisplayCoverLeftInset = 24.0f;
+static const CGFloat OGMusicPlayerScreenDisplayCoverTopInset = 7.0f;
+static const CGFloat OGMusicPlayerScreenDisplayCoverSpacing = 8.0f;
+static const CGFloat OGMusicPlayerScreenCenterCoverInset = 8.0f;
+static const CGFloat OGMusicPlayerScreenHiddenVolumeOffset = 36.0f;
+static const NSTimeInterval OGMusicPlayerScreenCenterTransitionDuration = 0.3;
+
+static void OGMusicPlayerScreenPlaceButton(UIButton *button, CGRect frame, CGFloat scale)
+{
+    button.transform = CGAffineTransformIdentity;
+    button.frame = frame;
+    button.transform = CGAffineTransformMakeScale(scale, scale);
+}
+
+@implementation OGMusicPlayerScreenStyle
+
+- (instancetype)init
+{
+    self = [super init];
+    if (self != nil)
+        _controlsScale = 1.0f;
+    return self;
+}
+
+@end
 
 @implementation OGMusicPlayerScreenRow
 @end
@@ -71,7 +97,7 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     UILabel *_durationLabel;
     OGMusicPlayerScreenAppearance *_appearance;
 }
-- (void)setAppearance:(OGMusicPlayerScreenAppearance *)appearance icon:(UIImage *)icon rowImage:(UIImage *)rowImage;
+- (void)setAppearance:(OGMusicPlayerScreenAppearance *)appearance icon:(UIImage *)icon rowImage:(UIImage *)rowImage durationHidden:(bool)durationHidden;
 - (void)setRow:(OGMusicPlayerScreenRow *)row;
 @end
 
@@ -114,13 +140,14 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     return self;
 }
 
-- (void)setAppearance:(OGMusicPlayerScreenAppearance *)appearance icon:(UIImage *)icon rowImage:(UIImage *)rowImage
+- (void)setAppearance:(OGMusicPlayerScreenAppearance *)appearance icon:(UIImage *)icon rowImage:(UIImage *)rowImage durationHidden:(bool)durationHidden
 {
     _appearance = appearance;
     _rowBackgroundView.image = rowImage;
     _rowSelectedBackgroundView.image = rowImage;
     _highlightView.backgroundColor = appearance.rowHighlightColor;
     _iconView.image = icon;
+    _durationLabel.hidden = durationHidden;
     _rowTitleLabel.font = appearance.rowTitleFont;
     _rowTitleLabel.textColor = appearance.rowTitleColor;
     _rowTitleLabel.highlightedTextColor = appearance.rowTitleColor;
@@ -144,14 +171,16 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     UIEdgeInsets iconOutsets = [_appearance.rowIconStyle symmetricOutsets];
     CGSize iconSize = _iconView.image.size;
     _iconView.frame = CGRectMake(_appearance.rowIconOrigin.x - iconOutsets.left, _appearance.rowIconOrigin.y - iconOutsets.top, iconSize.width, iconSize.height);
-    _rowTitleLabel.frame = CGRectMake(_appearance.rowTitleLeftInset, _appearance.rowTitleTopInset, MAX(0.0f, size.width - _appearance.rowTitleLeftInset - _appearance.rowTitleRightInset), _appearance.rowTitleHeight);
+    CGFloat titleLeftInset = _iconView.image != nil ? _appearance.rowTitleLeftInset : _appearance.rowIconOrigin.x;
+    CGFloat titleRightInset = _durationLabel.hidden ? _appearance.rowIconOrigin.x : _appearance.rowTitleRightInset;
+    _rowTitleLabel.frame = CGRectMake(titleLeftInset, _appearance.rowTitleTopInset, MAX(0.0f, size.width - titleLeftInset - titleRightInset), _appearance.rowTitleHeight);
     CGFloat durationCenter = size.width - _appearance.rowDurationCenterRightInset;
     _durationLabel.frame = CGRectMake(OGPixelRound(durationCenter - _appearance.rowDurationWidth / 2.0f), _appearance.rowDurationTopInset, _appearance.rowDurationWidth, _appearance.rowDurationHeight);
 }
 
 @end
 
-@interface OGMusicPlayerScreenView () <UITableViewDataSource, UITableViewDelegate, OGMusicPlayerScreenTouchViewDelegate>
+@interface OGMusicPlayerScreenView () <UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate, OGMusicPlayerScreenTouchViewDelegate>
 {
     OGTheme *_theme;
     OGMusicPlayerScreenAppearance *_appearance;
@@ -168,6 +197,9 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
 
     UIImageView *_displayView;
     CGSize _displaySize;
+    UIImageView *_displayCoverView;
+    UIImageView *_centerCoverView;
+    bool _playlistRevealed;
     UILabel *_trackTitleLabel;
     UILabel *_trackSubtitleLabel;
     UIView *_progressBorderView;
@@ -206,6 +238,7 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     {
         _theme = theme;
         _appearance = theme.musicPlayerScreenAppearance;
+        _style = [[OGMusicPlayerScreenStyle alloc] init];
         _controlsEnabled = true;
         _paused = true;
         self.backgroundColor = _appearance.statusBarBackgroundColor;
@@ -294,6 +327,18 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
 
         UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(displayLongPressed:)];
         [_displayView addGestureRecognizer:longPress];
+        UITapGestureRecognizer *displayTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(displayTapped)];
+        displayTap.delegate = self;
+        [_displayView addGestureRecognizer:displayTap];
+
+        _displayCoverView = [[UIImageView alloc] init];
+        _displayCoverView.clipsToBounds = true;
+        _displayCoverView.contentMode = UIViewContentModeScaleAspectFill;
+        _displayCoverView.layer.cornerRadius = 4.0f;
+        _displayCoverView.layer.borderWidth = 1.0f;
+        _displayCoverView.layer.borderColor = [UIColor colorWithWhite:0.0f alpha:0.35f].CGColor;
+        _displayCoverView.hidden = true;
+        [_displayView addSubview:_displayCoverView];
 
         _playlistBackgroundView = [[UIImageView alloc] init];
         [self addSubview:_playlistBackgroundView];
@@ -314,6 +359,17 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
         [_playlistClipView addSubview:_tableView];
         UILongPressGestureRecognizer *rowLongPressRecognizer = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(rowLongPressed:)];
         [_tableView addGestureRecognizer:rowLongPressRecognizer];
+
+        _centerCoverView = [[UIImageView alloc] init];
+        _centerCoverView.clipsToBounds = true;
+        _centerCoverView.contentMode = UIViewContentModeScaleAspectFill;
+        _centerCoverView.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.3f];
+        _centerCoverView.layer.borderWidth = 1.0f;
+        _centerCoverView.layer.borderColor = [UIColor colorWithWhite:0.0f alpha:0.45f].CGColor;
+        _centerCoverView.userInteractionEnabled = true;
+        _centerCoverView.hidden = true;
+        [_centerCoverView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(centerCoverTapped)]];
+        [_playlistClipView addSubview:_centerCoverView];
 
         _playlistOverlayView = [[UIImageView alloc] init];
         _playlistOverlayView.userInteractionEnabled = false;
@@ -437,6 +493,105 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     OGMusicPlayerSetVolumeViewImage(_volumeView, @"setMinimumVolumeSliderImage:forState:", minimumTrack);
     OGMusicPlayerSetVolumeViewImage(_volumeView, @"setMaximumVolumeSliderImage:forState:", maximumTrack);
     OGMusicPlayerSetVolumeViewImage(_volumeView, @"setVolumeThumbImage:forState:", thumb);
+}
+
+#pragma mark - Style
+
+- (void)setStyle:(OGMusicPlayerScreenStyle *)style
+{
+    bool rowsChanged = _style.rowIconHidden != style.rowIconHidden || _style.rowDurationHidden != style.rowDurationHidden;
+    if (_style.coverInCenter != style.coverInCenter)
+        _playlistRevealed = false;
+    _style = style;
+    _displaySize = CGSizeZero;
+
+    OGPlayerDisplayColor displayColor = style.displayColor;
+    NSTextAlignment alignment = style.titleLeading ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+    _trackTitleLabel.textColor = OGPlayerDisplayTextColor(_appearance.displayTitleColor, displayColor);
+    _trackTitleLabel.textAlignment = alignment;
+    _trackSubtitleLabel.textColor = OGPlayerDisplayTextColor(_appearance.displaySubtitleColor, displayColor);
+    _trackSubtitleLabel.textAlignment = alignment;
+    _progressBorderView.layer.borderColor = OGPlayerDisplayTextColor(_appearance.progressBorderColor, displayColor).CGColor;
+    _progressFillView.backgroundColor = OGPlayerDisplayTextColor(_appearance.progressFillColor, displayColor);
+    _progressKnobView.backgroundColor = OGPlayerDisplayTextColor(_appearance.progressKnobColor, displayColor);
+
+    _displayCoverView.hidden = !style.coverInDisplay;
+    _repeatButton.hidden = style.modesHidden;
+    _orderButton.hidden = style.modesHidden;
+    _volumeView.hidden = style.volumeHidden;
+    _volumeLowView.hidden = style.volumeHidden;
+    _volumeHighView.hidden = style.volumeHidden;
+    [self updateCenter];
+    if (rowsChanged)
+        [_tableView reloadData];
+    [self setNeedsLayout];
+}
+
+- (void)setCoverImage:(UIImage *)coverImage
+{
+    _coverImage = coverImage;
+    _displayCoverView.image = coverImage;
+    _centerCoverView.image = coverImage;
+}
+
+- (bool)centerCoverShown
+{
+    return _style.coverInCenter && !_playlistRevealed;
+}
+
+- (void)updateCenter
+{
+    bool coverShown = [self centerCoverShown];
+    _centerCoverView.hidden = !coverShown;
+    _centerCoverView.alpha = 1.0f;
+    _tableView.hidden = coverShown;
+    _tableView.alpha = 1.0f;
+}
+
+- (void)setPlaylistRevealed:(bool)playlistRevealed
+{
+    if (!_style.coverInCenter || _playlistRevealed == playlistRevealed)
+        return;
+    _playlistRevealed = playlistRevealed;
+    bool coverShown = [self centerCoverShown];
+    _centerCoverView.hidden = false;
+    _tableView.hidden = false;
+    _centerCoverView.alpha = coverShown ? 0.0f : 1.0f;
+    _tableView.alpha = coverShown ? 1.0f : 0.0f;
+    [UIView animateWithDuration:OGMusicPlayerScreenCenterTransitionDuration animations:^
+    {
+        _centerCoverView.alpha = coverShown ? 1.0f : 0.0f;
+        _tableView.alpha = coverShown ? 0.0f : 1.0f;
+    } completion:^(__unused BOOL finished)
+    {
+        [self updateCenter];
+    }];
+}
+
+- (void)centerCoverTapped
+{
+    [self setPlaylistRevealed:true];
+}
+
+- (void)displayTapped
+{
+    [self setPlaylistRevealed:!_playlistRevealed];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)__unused gestureRecognizer shouldReceiveTouch:(UITouch *)touch
+{
+    return _style.coverInCenter && touch.view != _progressTouchView;
+}
+
+- (OGMusicPlayerScreenElement)elementAtPoint:(CGPoint)point
+{
+    if (CGRectContainsPoint(_displayView.frame, point))
+        return OGMusicPlayerScreenElementDisplay;
+    if (CGRectContainsPoint(_playlistClipView.frame, point))
+        return OGMusicPlayerScreenElementCenter;
+    if (point.y >= CGRectGetMaxY(_playlistClipView.frame))
+        return OGMusicPlayerScreenElementControls;
+    return OGMusicPlayerScreenElementNone;
 }
 
 #pragma mark - State
@@ -708,7 +863,7 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     OGMusicPlayerScreenCell *cell = (OGMusicPlayerScreenCell *)[tableView dequeueReusableCellWithIdentifier:OGMusicPlayerScreenCellIdentifier];
     if (cell == nil)
         cell = [[OGMusicPlayerScreenCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:OGMusicPlayerScreenCellIdentifier];
-    [cell setAppearance:_appearance icon:_rowIcon rowImage:_rowImage];
+    [cell setAppearance:_appearance icon:_style.rowIconHidden ? nil : _rowIcon rowImage:_rowImage durationHidden:_style.rowDurationHidden];
     [cell setRow:_rows[(NSUInteger)indexPath.row]];
     return cell;
 }
@@ -750,7 +905,7 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     CGFloat knobX = inner.origin.x + OGPixelRound(inner.size.width * _progress);
     _progressFillView.frame = CGRectMake(inner.origin.x, inner.origin.y, MAX(0.0f, knobX - inner.origin.x), inner.size.height);
     _progressKnobView.center = CGPointMake(knobX, CGRectGetMidY(inner));
-    _progressKnobView.hidden = !_knobVisible;
+    _progressKnobView.hidden = !_knobVisible || _style.knobHidden;
 }
 
 - (void)setProgressAccessoryView:(UIView *)progressAccessoryView
@@ -807,11 +962,13 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     if (!CGSizeEqualToSize(_displaySize, displaySize))
     {
         _displaySize = displaySize;
-        _displayView.image = [self imageWithStyle:_appearance.displaySurfaceStyle bodySize:displaySize outsets:UIEdgeInsetsZero];
+        _displayView.image = [self imageWithStyle:OGPlayerDisplaySurfaceStyle(_appearance.displaySurfaceStyle, _style.displayColor) bodySize:displaySize outsets:UIEdgeInsetsZero];
     }
-    CGFloat textWidth = MAX(0.0f, displaySize.width - _appearance.displayTextHorizontalInset * 2.0f);
-    _trackTitleLabel.frame = CGRectMake(_appearance.displayTextHorizontalInset + _appearance.displayTitleHorizontalOffset, _appearance.displayTitleTopInset, textWidth, _appearance.displayTitleHeight);
-    _trackSubtitleLabel.frame = CGRectMake(_appearance.displayTextHorizontalInset + _appearance.displaySubtitleHorizontalOffset, _appearance.displaySubtitleTopInset, textWidth, _appearance.displaySubtitleHeight);
+    _displayCoverView.frame = CGRectMake(OGMusicPlayerScreenDisplayCoverLeftInset, OGMusicPlayerScreenDisplayCoverTopInset, OGMusicPlayerScreenDisplayCoverSide, OGMusicPlayerScreenDisplayCoverSide);
+    CGFloat textLeftInset = _style.coverInDisplay ? CGRectGetMaxX(_displayCoverView.frame) + OGMusicPlayerScreenDisplayCoverSpacing : _appearance.displayTextHorizontalInset;
+    CGFloat textWidth = MAX(0.0f, displaySize.width - textLeftInset - _appearance.displayTextHorizontalInset);
+    _trackTitleLabel.frame = CGRectMake(textLeftInset + _appearance.displayTitleHorizontalOffset, _appearance.displayTitleTopInset, textWidth, _appearance.displayTitleHeight);
+    _trackSubtitleLabel.frame = CGRectMake(textLeftInset + _appearance.displaySubtitleHorizontalOffset, _appearance.displaySubtitleTopInset, textWidth, _appearance.displaySubtitleHeight);
     _progressBorderView.frame = CGRectMake(_appearance.progressLeftInset, _appearance.progressTopInset, MAX(0.0f, displaySize.width - _appearance.progressLeftInset - _appearance.progressRightInset), _appearance.progressHeight);
     _progressTouchView.frame = CGRectInset(_progressBorderView.frame, -_appearance.progressTouchOutset, -_appearance.progressTouchOutset);
     [self layoutProgress];
@@ -824,14 +981,16 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
         _progressAccessoryView.frame = CGRectMake(_displayView.frame.origin.x, OGPixelRound(accessoryTop + (accessoryGap - accessoryHeight) / 2.0f), _displayView.frame.size.width, accessoryHeight);
     }
 
-    CGFloat largeTop = bottom - _appearance.transportBottomInset;
+    CGFloat controlsBottom = bottom + (_style.volumeHidden ? OGMusicPlayerScreenHiddenVolumeOffset : 0.0f);
+    CGFloat controlsScale = _style.controlsScale;
+    CGFloat largeTop = controlsBottom - _appearance.transportBottomInset;
     CGFloat centerX = OGPixelRound(width / 2.0f + _appearance.transportCenterOffset);
     CGFloat largeDiameter = _appearance.largeButtonDiameter;
     CGFloat smallDiameter = _appearance.smallButtonDiameter;
-    _playPauseButton.frame = CGRectMake(centerX - largeDiameter / 2.0f, largeTop, largeDiameter, largeDiameter);
+    OGMusicPlayerScreenPlaceButton(_playPauseButton, CGRectMake(centerX - largeDiameter / 2.0f, largeTop, largeDiameter, largeDiameter), controlsScale);
     CGFloat smallTop = largeTop + _appearance.smallButtonTopOffset;
-    _previousButton.frame = CGRectMake(centerX - _appearance.smallButtonCenterSpacing - smallDiameter / 2.0f, smallTop, smallDiameter, smallDiameter);
-    _nextButton.frame = CGRectMake(centerX + _appearance.smallButtonCenterSpacing - smallDiameter / 2.0f, smallTop, smallDiameter, smallDiameter);
+    OGMusicPlayerScreenPlaceButton(_previousButton, CGRectMake(centerX - _appearance.smallButtonCenterSpacing - smallDiameter / 2.0f, smallTop, smallDiameter, smallDiameter), controlsScale);
+    OGMusicPlayerScreenPlaceButton(_nextButton, CGRectMake(centerX + _appearance.smallButtonCenterSpacing - smallDiameter / 2.0f, smallTop, smallDiameter, smallDiameter), controlsScale);
 
     CGFloat playlistTop = top + _appearance.playlistTopInset;
     CGSize playlistSize = CGSizeMake(MAX(0.0f, width - _appearance.playlistHorizontalInset * 2.0f), MAX(0.0f, largeTop - _appearance.playlistBottomSpacing - playlistTop));
@@ -840,6 +999,8 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
     _playlistClipView.frame = playlistFrame;
     _playlistOverlayView.frame = playlistFrame;
     _tableView.frame = _playlistClipView.bounds;
+    CGFloat centerCoverSide = MAX(0.0f, OGPixelRound(MIN(playlistSize.width, playlistSize.height) - OGMusicPlayerScreenCenterCoverInset * 2.0f));
+    _centerCoverView.frame = CGRectMake(OGPixelRound((playlistSize.width - centerCoverSide) / 2.0f), OGPixelRound((playlistSize.height - centerCoverSide) / 2.0f), centerCoverSide, centerCoverSide);
     if (!CGSizeEqualToSize(_playlistSize, playlistSize))
     {
         bool rowWidthChanged = ABS(_playlistSize.width - playlistSize.width) > FLT_EPSILON;
@@ -855,7 +1016,7 @@ static NSString *const OGMusicPlayerScreenCellIdentifier = @"OGMusicPlayerScreen
 
     CGFloat touchSize = _appearance.modeButtonTouchSize;
     CGFloat modeDiameter = _appearance.modeButtonDiameter;
-    CGFloat modeCenterY = bottom - _appearance.modeButtonBottomInset + modeDiameter / 2.0f;
+    CGFloat modeCenterY = controlsBottom - _appearance.modeButtonBottomInset + modeDiameter / 2.0f;
     CGFloat repeatCenterX = _appearance.modeButtonSideInset + modeDiameter / 2.0f;
     CGFloat orderCenterX = width - _appearance.modeButtonSideInset - modeDiameter / 2.0f;
     _repeatButton.frame = CGRectMake(repeatCenterX - touchSize / 2.0f, modeCenterY - touchSize / 2.0f, touchSize, touchSize);

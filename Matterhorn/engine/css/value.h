@@ -24,6 +24,8 @@ enum class Unit : u8 {
     Rlh,
     Vw,
     Vh,
+    Svh,
+    Dvh,
     Vmin,
     Vmax,
     Vi,
@@ -198,6 +200,7 @@ struct Value {
     }
 
     bool isKeyword() const { return kind == ValueKind::Keyword; }
+    bool isOmitted() const { return isKeyword(Keyword::Initial) && count == 2; }
     bool isColorKeyword() const { return kind == ValueKind::Keyword && count == 1; }
     bool isKeyword(Keyword keyword) const { return kind == ValueKind::Keyword && detail == static_cast<u16>(keyword); }
     Keyword keywordValue() const { return static_cast<Keyword>(detail); }
@@ -225,6 +228,26 @@ enum class CalcOp : u8 {
     Rem,
     Abs,
     Sign,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Pow,
+    Sqrt,
+    Hypot,
+    Log,
+    Exp,
+    Radians,
+};
+
+struct CalcFunction {
+    const char* name;
+    CalcOp op;
+    u8 minimumArguments;
+    u8 maximumArguments;
 };
 
 struct CalcNode {
@@ -234,6 +257,13 @@ struct CalcNode {
     CalcOp op;
     u8 rounding;
 };
+
+const CalcFunction* findCalcFunction(StringView name);
+const CalcFunction& calcFunction(CalcOp op);
+bool calcYieldsNumber(CalcOp op);
+double applyCalcFunction(CalcOp op, const double* values, u32 count);
+using CalcLeaf = double (*)(const Value& leaf, const void* context);
+double evaluateCalc(const CalcNode* node, CalcLeaf leaf, const void* context);
 
 struct CalcValue {
     const CalcNode* root;
@@ -300,6 +330,8 @@ struct ImageSet {
     const ImageSetOption* options;
     u32 count;
 };
+
+const Value* selectImage(const Value* value, float deviceScale, float& resolution);
 
 constexpr u32 rgba(u32 r, u32 g, u32 b, u32 a = 255)
 {

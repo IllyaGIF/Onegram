@@ -81,6 +81,7 @@ static NSUInteger VLSelectorRaceWidth(void) {
     BOOL _cancelSearch;
     NSUInteger _progressDone, _progressTotal;
     NSString *_lastReport;
+    NSString *_lastFailure;
 }
 
 + (void)initialize {
@@ -90,11 +91,13 @@ static NSUInteger VLSelectorRaceWidth(void) {
 }
 
 - (void)dealloc {
-    [_failedAt release]; [_lastReport release]; [_activeSessions release];
+    [_failedAt release]; [_lastReport release]; [_lastFailure release]; [_activeSessions release];
     [super dealloc];
 }
 
 - (NSString *)lastReport { @synchronized (self) { return [[_lastReport retain] autorelease] ?: @""; } }
+- (NSString *)lastFailure { @synchronized (self) { return [[_lastFailure retain] autorelease]; } }
+- (void)setLastFailure:(NSString *)failure { @synchronized (self) { [_lastFailure release]; _lastFailure = [failure copy]; } }
 - (void)setReport:(NSString *)report { @synchronized (self) { [_lastReport release]; _lastReport = [report copy]; } }
 - (NSUInteger)progressDone { @synchronized (self) { return _progressDone; } }
 - (NSUInteger)progressTotal { @synchronized (self) { return _progressTotal; } }
@@ -105,7 +108,7 @@ static NSUInteger VLSelectorRaceWidth(void) {
     if (getifaddrs(&interfaces) == 0) {
         for (struct ifaddrs *item = interfaces; item; item = item->ifa_next) {
             if (!item->ifa_addr || !(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
-            if (item->ifa_addr->sa_family != AF_INET) continue;
+            if (item->ifa_addr->sa_family != AF_INET || strncmp(item->ifa_name, "utun", 4) == 0) continue;
             NSString *entry;
             if (strncmp(item->ifa_name, "pdp_ip", 6) == 0) entry = [NSString stringWithUTF8String:item->ifa_name];
             else {
@@ -232,6 +235,7 @@ static NSUInteger VLSelectorRaceWidth(void) {
         id detail = [failures objectAtIndex:index];
         if ([detail isKindOfClass:[NSString class]] && [detail length]) why = detail;
         [report appendFormat:@"  %@ — %@\n", c.name, why];
+        [self setLastFailure:why];
         @synchronized (self) {
             [_failedAt setObject:[NSNumber numberWithDouble:failedAt]
                           forKey:[NSString stringWithFormat:@"%@:%u", c.host, c.port]];

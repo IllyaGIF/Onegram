@@ -51,6 +51,28 @@ static UIImage *OGVideoMessageFrameImage(NSURL *url, CGSize maximumSize, CMTime 
 }
 #endif
 
+static UIImage *OGVideoMessageFlashImage(UIColor *color, bool enabled)
+{
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(30.0f, 30.0f), false, 0.0f);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSetStrokeColorWithColor(context, color.CGColor);
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextSetLineWidth(context, 1.7f);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    CGContextSetLineCap(context, kCGLineCapRound);
+    CGContextMoveToPoint(context, 16.5f, 4.0f);
+    CGContextAddLineToPoint(context, 8.0f, 16.5f);
+    CGContextAddLineToPoint(context, 14.5f, 16.5f);
+    CGContextAddLineToPoint(context, 13.5f, 26.0f);
+    CGContextAddLineToPoint(context, 22.0f, 13.5f);
+    CGContextAddLineToPoint(context, 15.5f, 13.5f);
+    CGContextClosePath(context);
+    CGContextDrawPath(context, enabled ? kCGPathFillStroke : kCGPathStroke);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
 static UIImage *OGVideoMessageBlackImage(CGSize size)
 {
     UIGraphicsBeginImageContextWithOptions(size, true, 1.0f);
@@ -109,6 +131,12 @@ typedef enum
     CGRect _controlsFrame;
     TGVideoMessageControls *_controlsView;
     TGModernButton *_switchButton;
+    TGModernButton *_flashButton;
+    UISlider *_zoomSlider;
+    UIView *_frontFlashView;
+    bool _flashEnabled;
+    bool _screenBrightened;
+    CGFloat _initialScreenBrightness;
     
     UIView *_wrapperView;
     
@@ -317,6 +345,13 @@ typedef enum
         [_wrapperView addSubview:_fadeView];
     }
     
+    _frontFlashView = [[UIView alloc] initWithFrame:fadeFrame];
+    _frontFlashView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _frontFlashView.backgroundColor = [UIColor whiteColor];
+    _frontFlashView.userInteractionEnabled = false;
+    _frontFlashView.alpha = 0.0f;
+    [_wrapperView addSubview:_frontFlashView];
+    
     _circleWrapperView = [[UIView alloc] initWithFrame:CGRectMake((_wrapperView.frame.size.width - 216.0f - 38.0f) / 2.0f, _wrapperView.frame.size.height + 100.0f, 216.0f + 38.0f, 216.0f + 38.0f)];
     _circleWrapperView.alpha = 0.0f;
     _circleWrapperView.clipsToBounds = false;
@@ -412,6 +447,25 @@ typedef enum
         [_switchButton setImage:switchImage forState:UIControlStateNormal];
         [_switchButton addTarget:self action:@selector(changeCameraPosition) forControlEvents:UIControlEventTouchUpInside];
         [self.view addSubview:_switchButton];
+    }
+    
+    if (!TGIsPad())
+    {
+        _flashButton = [[TGModernButton alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 44.0f, 44.0f)];
+        _flashButton.alpha = 0.0f;
+        _flashButton.adjustsImageWhenHighlighted = false;
+        _flashButton.adjustsImageWhenDisabled = false;
+        [_flashButton addTarget:self action:@selector(flashPressed) forControlEvents:UIControlEventTouchUpInside];
+        [self.view addSubview:_flashButton];
+        [self updateFlashButton];
+    }
+    
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"Onegram.Media.RoundZoom"] && [TGVideoCameraPipeline zoomAvailableForPosition:AVCaptureDevicePositionBack])
+    {
+        _zoomSlider = [[UISlider alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 200.0f, 34.0f)];
+        _zoomSlider.alpha = 0.0f;
+        [_zoomSlider addTarget:self action:@selector(zoomSliderChanged) forControlEvents:UIControlEventValueChanged];
+        [self.view addSubview:_zoomSlider];
     }
     
     void (^voidBlock)(void) = ^{};
@@ -687,7 +741,10 @@ typedef enum
     {
         _circleWrapperView.alpha = 0.0f;
         _switchButton.alpha = 0.0f;
+        _flashButton.alpha = 0.0f;
+        _zoomSlider.alpha = 0.0f;
     }];
+    [self disableFlash];
     
     [self _transitionOut];
     
@@ -733,6 +790,9 @@ typedef enum
     }
     _stopped = true;
     _switchButton.userInteractionEnabled = false;
+    _flashButton.userInteractionEnabled = false;
+    _zoomSlider.userInteractionEnabled = false;
+    [self disableFlash];
     
     [_activityDisposable dispose];
     [self stopRecording];
@@ -767,11 +827,15 @@ typedef enum
     [UIView animateWithDuration:0.2 animations:^
     {
         _switchButton.alpha = 0.0f;
+        _flashButton.alpha = 0.0f;
+        _zoomSlider.alpha = 0.0f;
         _ringView.alpha = 0.0f;
     } completion:^(__unused BOOL finished)
     {
         _ringView.hidden = true;
         _switchButton.hidden = true;
+        _flashButton.hidden = true;
+        _zoomSlider.hidden = true;
     }];
 }
 
@@ -893,6 +957,69 @@ typedef enum
 
 #pragma mark -
 
+- (void)updateFlashButton
+{
+    UIColor *color = self.pallete != nil ? self.pallete.buttonColor : TGAccentColor();
+    [_flashButton setImage:OGVideoMessageFlashImage(color, _flashEnabled) forState:UIControlStateNormal];
+    _flashButton.enabled = _preferredPosition == AVCaptureDevicePositionFront || [TGVideoCameraPipeline torchAvailableForPosition:_preferredPosition];
+    _flashButton.hidden = !_flashButton.enabled;
+}
+
+- (void)flashPressed
+{
+    if (_finishing || _stopped)
+        return;
+    _flashEnabled = !_flashEnabled;
+    [self updateFlashButton];
+    [self applyFlash];
+}
+
+- (void)applyFlash
+{
+    bool frontCamera = _preferredPosition == AVCaptureDevicePositionFront;
+    [_capturePipeline setTorchEnabled:_flashEnabled && !frontCamera];
+    [self setScreenFlashEnabled:_flashEnabled && frontCamera];
+}
+
+- (void)disableFlash
+{
+    if (!_flashEnabled)
+        return;
+    _flashEnabled = false;
+    [self applyFlash];
+}
+
+- (void)setScreenFlashEnabled:(bool)enabled
+{
+    [UIView animateWithDuration:0.2 animations:^
+    {
+        _frontFlashView.alpha = enabled ? 1.0f : 0.0f;
+    }];
+    
+    UIScreen *screen = [UIScreen mainScreen];
+    if (_screenBrightened == enabled || ![screen respondsToSelector:@selector(setBrightness:)])
+        return;
+    _screenBrightened = enabled;
+    if (enabled)
+        _initialScreenBrightness = screen.brightness;
+    screen.brightness = enabled ? 1.0f : _initialScreenBrightness;
+}
+
+- (void)zoomSliderChanged
+{
+    [_capturePipeline setZoomLevel:_zoomSlider.value];
+}
+
+- (void)layoutZoomSlider
+{
+    CGRect circleFrame = [self.view convertRect:_circleWrapperView.frame fromView:_wrapperView];
+    CGFloat lowestY = _controlsFrame.origin.y - 44.0f - 7.0f - _zoomSlider.frame.size.height;
+    CGRect frame = _zoomSlider.frame;
+    frame.origin.x = CGFloor(CGRectGetMidX(circleFrame) - frame.size.width / 2.0f);
+    frame.origin.y = MIN(lowestY, CGFloor(CGRectGetMaxY(circleFrame) - 3.0f));
+    _zoomSlider.frame = frame;
+}
+
 - (void)changeCameraPosition
 {
     if (_positionChangeLocked)
@@ -901,14 +1028,6 @@ typedef enum
     _preferredPosition = (_preferredPosition == AVCaptureDevicePositionFront) ? AVCaptureDevicePositionBack : AVCaptureDevicePositionFront;
     [[NSUserDefaults standardUserDefaults] setInteger:_preferredPosition == AVCaptureDevicePositionBack ? 1 : 0 forKey:@"Onegram.Media.RoundCameraLast"];
     
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
-    if (_previewLayer.mirroringSupported)
-    {
-        _previewLayer.automaticallyAdjustsMirroring = false;
-        _previewLayer.mirrored = _preferredPosition == AVCaptureDevicePositionFront;
-    }
-#endif
-
     _ringView.alpha = 0.0f;
     
     dispatch_async(dispatch_get_main_queue(), ^
@@ -922,7 +1041,13 @@ typedef enum
             [self captureStarted];
         }];
         
+        _zoomSlider.alpha = 0.0f;
+        _zoomSlider.value = 0.0f;
         [_capturePipeline setCameraPosition:_preferredPosition];
+        if (_zoomSlider != nil)
+            [_capturePipeline setZoomLevel:0.0f];
+        [self updateFlashButton];
+        [self applyFlash];
         
         _positionChangeLocked = true;
         TGDispatchAfter(1.0, dispatch_get_main_queue(), ^
@@ -1110,11 +1235,17 @@ typedef enum
     
     _switchButton.frame = CGRectMake(11.0f, _controlsFrame.origin.y - _switchButton.frame.size.height - 7.0f, _switchButton.frame.size.width, _switchButton.frame.size.height);
     
+    _flashButton.frame = CGRectMake(_switchButton == nil ? 11.0f : CGRectGetMaxX(_switchButton.frame) + 7.0f, _controlsFrame.origin.y - _flashButton.frame.size.height - 7.0f, _flashButton.frame.size.width, _flashButton.frame.size.height);
+    
+    [self layoutZoomSlider];
+    
     NSTimeInterval delay = firstTime ? 0.1 : 0.2;
     [UIView animateWithDuration:0.3 delay:delay options:kNilOptions animations:^
     {
         _placeholderView.alpha = 0.0f;
         _switchButton.alpha = 1.0f;
+        _flashButton.alpha = 1.0f;
+        _zoomSlider.alpha = _preferredPosition == AVCaptureDevicePositionBack ? 1.0f : 0.0f;
     } completion:^(__unused BOOL finished)
     {
         _placeholderView.hidden = true;
@@ -1275,7 +1406,7 @@ typedef enum
         }
         
         __weak TGVideoMessageCaptureController *weakSelf = self;
-        id<SDisposable> disposable = [[LegacyComponentsGlobals provider] requestAudioSession:speaker ? TGAudioSessionTypePlayAndRecordHeadphones : TGAudioSessionTypePlayAndRecord interrupted:^
+        id<SDisposable> disposable = [[LegacyComponentsGlobals provider] requestRecordingAudioSession:speaker ? TGAudioSessionTypePlayAndRecordHeadphones : TGAudioSessionTypePlayAndRecord interrupted:^
         {
             TGDispatchOnMainThread(^{
                 __strong TGVideoMessageCaptureController *strongSelf = weakSelf;

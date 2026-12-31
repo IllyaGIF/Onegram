@@ -25,6 +25,7 @@ typedef SSignal *(^TGMusicPlayerPlaylistContinuation)(TGMusicPlayerItem *lastIte
 
 - (TGMusicPlayerPlaylist *)playlistWithShuffledItems;
 - (TGMusicPlayerPlaylist *)playlistWithShuffleFromPlaylist:(TGMusicPlayerPlaylist *)playlist currentItem:(TGMusicPlayerItem *)currentItem;
+- (TGMusicPlayerPlaylist *)playlistArrangedByKeys:(NSArray *)keys;
 - (TGMusicPlayerPlaylist *)playlistContinuedWithItems:(NSArray *)items ascending:(bool)ascending;
 
 @end

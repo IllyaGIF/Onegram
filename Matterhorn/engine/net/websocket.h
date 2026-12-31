@@ -3,6 +3,7 @@
 #include "base/compiler.h"
 #include "base/string_view.h"
 #include "base/vector.h"
+#include "net/load_group.h"
 #include "net/connect_race.h"
 #include "net/event_loop.h"
 #include "net/http_transaction.h"
@@ -11,7 +12,7 @@
 #include "net/url.h"
 #include "platform/socket.h"
 
-#include <quickjs.h>
+#include "js/js.h"
 
 namespace mh::net {
 
@@ -22,6 +23,7 @@ public:
     virtual void onWebSocketError() = 0;
     virtual void onWebSocketClose(u16 code, StringView reason, bool wasClean) = 0;
     virtual void onWebSocketDrained(usize) {}
+    virtual void onWebSocketCookie(StringView) {}
 
 protected:
     ~WebSocketDelegate() = default;
@@ -37,7 +39,7 @@ public:
 
     static bool supports(const Url& url);
 
-    bool connect(const Url& url, StringView origin, StringView protocols);
+    bool connect(const Url& url, StringView origin, StringView protocols, StringView cookies, StringView userAgent);
     bool send(const u8* data, usize length, bool isBinary);
     void close(u16 code, StringView reason);
     void abort();
@@ -69,6 +71,7 @@ private:
     void pumpReads();
     bool parseUpgradeResponse();
     bool processFrames();
+    void dropSentBytes();
     bool enqueueFrame(u8 opcode, const u8* payload, usize length);
     void updateWatch();
     const char* phaseName() const;
@@ -122,15 +125,20 @@ private:
 class RealtimeHost {
 public:
     virtual NetworkContext& realtimeNetwork() = 0;
+    virtual LoadGroup* realtimeLoadGroup() = 0;
     virtual const Url& realtimeBaseUrl() const = 0;
     virtual const Url& realtimeOriginUrl() const = 0;
+    virtual const Url& realtimeTopOrigin() const = 0;
+    virtual bool realtimeOpaqueOrigin() const = 0;
+    virtual bool realtimeCrossSiteCookies() const = 0;
+    virtual bool realtimeUpgradesInsecure() const = 0;
     virtual void realtimeAfterCallback() = 0;
 
 protected:
     ~RealtimeHost() = default;
 };
 
-bool installRealtimeApis(JSContext* context, RealtimeHost* host, JSValueConst eventStreamFetch);
-void cleanupRealtimeApis(JSContext* context);
+bool installRealtimeApis(js::Context* context, RealtimeHost* host, js::Value eventStreamFetch);
+void cleanupRealtimeApis(js::Context* context);
 
 }

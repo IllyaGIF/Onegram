@@ -130,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "bad_query"})
                 return
             known = catalog.search_reference(query)
-            releases, tracks, resolving = catalog.search(query, SEARCH_LIMIT)
+            releases, resolving = catalog.search(query, SEARCH_LIMIT)
             try:
                 artists, known_tracks, known_albums = known.result()
             except ReferenceUnavailable:
@@ -141,6 +141,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "releases": [reference_album(entry, release) for entry, release in known_albums],
                                  "sources": [release.document() for release in releases]})
             else:
+                tracks = catalog.search_tracks(query, SEARCH_LIMIT)
                 document.update({"tracks": [track.document(True) for track in tracks],
                                  "releases": [release.document() for release in releases], "sources": []})
             self._json(200, document)

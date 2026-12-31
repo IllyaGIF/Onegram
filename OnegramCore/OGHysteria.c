@@ -33,14 +33,33 @@ enum {
     OGHysteriaBufferLimit = 256 * 1024,
     OGHysteriaOutgoingLimit = 512,
     OGHysteriaFragmentGroups = 16,
-    OGHysteriaFragmentLimit = 8,
+    OGHysteriaFragmentLimit = 255,
+    OGHysteriaMessageLimit = 65535,
+    OGHysteriaSocketBuffer = 2 * 1024 * 1024,
+    OGHysteriaDatagramBuffer = 256 * 1024,
     OGHysteriaPeerStreamLimit = 16,
-    OGHysteriaSaltLength = 8
+    OGHysteriaSaltLength = 8,
+    OGHysteriaPacketLimit = 2048,
+    OGHysteriaChunkHeader = 5,
+    OGHysteriaChunkMinimum = 2,
+    OGHysteriaChunkMaximum = 8,
+    OGHysteriaChunkGroups = 8,
+    OGHysteriaFragmentDefaultMinimum = 512,
+    OGHysteriaFragmentDefaultMaximum = 1200
 };
 
 static const uint64_t OGHysteriaHandshakeTimeout = 10000;
 static const uint64_t OGHysteriaIdleTimeout = 120000;
 static const uint64_t OGHysteriaResponseTimeout = 15000;
+static const uint64_t OGHysteriaFarewellTimeout = 120000;
+static const uint64_t OGHysteriaResponseTextLimit = 65536;
+static const uint64_t OGHysteriaFragmentTimeout = 10000;
+static const uint64_t OGHysteriaOutgoingTimeout = 500;
+static const uint64_t OGHysteriaChunkTimeout = 8000;
+static const uint32_t OGHysteriaHopInterval = 30000;
+static const uint32_t OGHysteriaHopMinimum = 5000;
+static const uint64_t OGHysteriaMinimumRate = 8192;
+static const uint64_t OGHysteriaMaximumRate = 1250000000;
 
 struct OGHysteriaBridge {
     OGHysteriaClient *client;
@@ -58,6 +77,8 @@ struct OGHysteriaBridge {
     int shutdownSent;
     uint64_t started;
     struct OGHysteriaBridge *next;
+    int cancelled;
+    uint64_t activity;
 };
 
 struct OGHysteriaUDPSession {
@@ -71,6 +92,7 @@ struct OGHysteriaUDPSession {
 typedef struct OGHysteriaOutgoing {
     uint32_t session;
     uint16_t packet;
+    uint64_t time;
     size_t addressLength;
     size_t length;
     struct OGHysteriaOutgoing *next;
@@ -85,10 +107,22 @@ typedef struct {
     uint8_t count;
     uint8_t received;
     uint64_t time;
+    size_t length;
+    size_t addressLength;
     char address[300];
-    OGQUICBuffer parts[OGHysteriaFragmentLimit];
+    OGQUICBuffer *parts;
     uint8_t present[OGHysteriaFragmentLimit];
 } OGHysteriaFragments;
+
+typedef struct {
+    int used;
+    uint8_t message;
+    uint8_t count;
+    uint8_t received;
+    uint8_t present;
+    uint64_t time;
+    OGQUICBuffer parts[OGHysteriaChunkMaximum];
+} OGHysteriaChunks;
 
 struct OGHysteriaClient {
     pthread_mutex_t lock;
@@ -102,11 +136,16 @@ struct OGHysteriaClient {
     int alive;
     int closing;
     int udpSupported;
+    int automaticRate;
+    uint64_t serverRate;
     OGHysteriaBridge *bridges;
     OGHysteriaUDPSession *sessions;
     OGHysteriaOutgoing *outgoing;
+    OGHysteriaOutgoing *outgoingTail;
     size_t outgoingCount;
     OGHysteriaFragments fragments[OGHysteriaFragmentGroups];
+    OGHysteriaChunks chunks[OGHysteriaChunkGroups];
+    uint8_t nextMessage;
     uint32_t nextSession;
     uint16_t nextPacket;
     int64_t peerStreams[OGHysteriaPeerStreamLimit];
@@ -150,10 +189,21 @@ static void OGHysteriaSetPort(struct sockaddr_storage *address, uint16_t port)
     else if (address->ss_family == AF_INET6) ((struct sockaddr_in6 *)address)->sin6_port = htons(port);
 }
 
+static uint32_t OGHysteriaHopDelay(const OGHysteriaClient *client)
+{
+    uint32_t interval = client->options.hopInterval ? client->options.hopInterval : OGHysteriaHopInterval;
+    return interval < OGHysteriaHopMinimum ? OGHysteriaHopMinimum : interval;
+}
+
+static void OGHysteriaGrowBuffer(int fd, int option, int size, int minimum)
+{
+    while (size >= minimum && setsockopt(fd, SOL_SOCKET, option, &size, sizeof(size)) != 0) size /= 2;
+}
+
 static void OGHysteriaHop(OGHysteriaClient *client, uint64_t now)
 {
     if (!client->options.hopPortCount || now < client->nextHop) return;
-    client->nextHop = now + (client->options.hopInterval ? client->options.hopInterval : 30000);
+    client->nextHop = now + OGHysteriaHopDelay(client);
     OGHysteriaSetPort(&client->address, OGHysteriaPickPort(&client->options));
     connect(client->socket, (struct sockaddr *)&client->address, client->addressLength);
 }
@@ -205,16 +255,93 @@ static void OGHysteriaObfuscate(const OGHysteriaClient *client, const uint8_t *s
     for (size_t i = 0; i < length; i++) bytes[i] ^= key[i % sizeof(key)];
 }
 
+static void OGHysteriaSendObfuscated(OGHysteriaClient *client, uint8_t *packet, size_t length)
+{
+    OGHysteriaRandom(packet, OGHysteriaSaltLength);
+    OGHysteriaObfuscate(client, packet, packet + OGHysteriaSaltLength, length);
+    OGCoreSocketSend(client->socket, packet, length + OGHysteriaSaltLength);
+}
+
+static void OGHysteriaSendChunks(OGHysteriaClient *client, const uint8_t *bytes, size_t length)
+{
+    uint8_t packet[OGHysteriaPacketLimit];
+    size_t count = OGHysteriaChunkMinimum + arc4random() % (OGHysteriaChunkMaximum - OGHysteriaChunkMinimum + 1), size = length / count;
+    uint8_t message = client->nextMessage++;
+    for (size_t index = 0; index < count; index++) {
+        uint8_t *frame = packet + OGHysteriaSaltLength;
+        size_t part = index + 1 < count ? size : length - size * index;
+        size_t total = OGHysteriaSaltLength + OGHysteriaChunkHeader + part, padding = 0;
+        size_t minimum = client->options.fragmentMinimum > total ? client->options.fragmentMinimum : total;
+        if (minimum <= client->options.fragmentMaximum) padding = minimum - total + arc4random() % (client->options.fragmentMaximum - minimum + 1);
+        frame[0] = 0x80;
+        frame[1] = message;
+        frame[2] = (uint8_t)((index << 4) | count);
+        frame[3] = (uint8_t)(padding >> 8);
+        frame[4] = (uint8_t)padding;
+        OGHysteriaRandom(frame + OGHysteriaChunkHeader, padding);
+        memcpy(frame + OGHysteriaChunkHeader + padding, bytes + size * index, part);
+        OGHysteriaSendObfuscated(client, packet, OGHysteriaChunkHeader + padding + part);
+    }
+}
+
+static void OGHysteriaClearChunks(OGHysteriaChunks *group)
+{
+    for (int i = 0; i < OGHysteriaChunkMaximum; i++) OGQUICBufferFree(&group->parts[i]);
+    memset(group, 0, sizeof(*group));
+}
+
+static void OGHysteriaAcceptChunk(OGHysteriaClient *client, const uint8_t *frame, size_t length)
+{
+    uint8_t packet[OGHysteriaPacketLimit], index, count;
+    OGHysteriaChunks *group = NULL, *oldest = NULL;
+    uint64_t now = OGHysteriaNow();
+    size_t offset, total = 0;
+    if (length < OGHysteriaChunkHeader) return;
+    index = frame[2] >> 4;
+    count = frame[2] & 0x0f;
+    offset = OGHysteriaChunkHeader + (((size_t)frame[3] << 8) | frame[4]);
+    if (count < OGHysteriaChunkMinimum || count > OGHysteriaChunkMaximum || index >= count || offset > length) return;
+    for (int i = 0; i < OGHysteriaChunkGroups; i++) {
+        OGHysteriaChunks *candidate = &client->chunks[i];
+        if (candidate->used && now - candidate->time > OGHysteriaChunkTimeout) OGHysteriaClearChunks(candidate);
+        if (candidate->used && candidate->message == frame[1]) group = candidate;
+        if (!oldest || (oldest->used && (!candidate->used || candidate->time < oldest->time))) oldest = candidate;
+    }
+    if (group && group->count != count) return;
+    if (!group) {
+        group = oldest;
+        OGHysteriaClearChunks(group);
+        group->used = 1;
+        group->message = frame[1];
+        group->count = count;
+        group->time = now;
+    }
+    if (group->present & (1 << index)) return;
+    if (!OGQUICBufferAppend(&group->parts[index], frame + offset, length - offset)) return;
+    group->present |= (uint8_t)(1 << index);
+    if (++group->received < count) return;
+    for (int i = 0; i < count; i++) {
+        if (total + group->parts[i].length > sizeof(packet)) {
+            total = 0;
+            break;
+        }
+        if (group->parts[i].length) memcpy(packet + total, group->parts[i].data, group->parts[i].length);
+        total += group->parts[i].length;
+    }
+    OGHysteriaClearChunks(group);
+    if (total) OGQUICConnectionReceive(client->quic, packet, total, now);
+}
+
 static void OGHysteriaFlush(OGHysteriaClient *client)
 {
     uint8_t packet[OGHysteriaSaltLength + OGQUICDatagramLimit];
     size_t length;
     int obfuscated = client->options.obfsPassword[0] != 0;
     while ((length = OGQUICConnectionSend(client->quic, packet + OGHysteriaSaltLength, OGQUICDatagramLimit, OGHysteriaNow())) > 0) {
-        if (obfuscated) {
-            OGHysteriaRandom(packet, OGHysteriaSaltLength);
-            OGHysteriaObfuscate(client, packet, packet + OGHysteriaSaltLength, length);
-            OGCoreSocketSend(client->socket, packet, length + OGHysteriaSaltLength);
+        if (obfuscated && client->options.fragmentsHandshake && (packet[OGHysteriaSaltLength] & 0x80)) {
+            OGHysteriaSendChunks(client, packet + OGHysteriaSaltLength, length);
+        } else if (obfuscated) {
+            OGHysteriaSendObfuscated(client, packet, length);
         } else {
             OGCoreSocketSend(client->socket, packet + OGHysteriaSaltLength, length);
         }
@@ -223,14 +350,16 @@ static void OGHysteriaFlush(OGHysteriaClient *client)
 
 static void OGHysteriaReceive(OGHysteriaClient *client)
 {
-    uint8_t packet[2048];
+    uint8_t packet[OGHysteriaPacketLimit];
     for (int burst = 0; burst < 256; burst++) {
         ssize_t length = recv(client->socket, packet, sizeof(packet), 0);
         if (length <= 0) return;
         if (client->options.obfsPassword[0]) {
             if (length <= OGHysteriaSaltLength) continue;
             OGHysteriaObfuscate(client, packet, packet + OGHysteriaSaltLength, (size_t)length - OGHysteriaSaltLength);
-            OGQUICConnectionReceive(client->quic, packet + OGHysteriaSaltLength, (size_t)length - OGHysteriaSaltLength, OGHysteriaNow());
+            if (client->options.fragmentsHandshake && (packet[OGHysteriaSaltLength] & 0x80))
+                OGHysteriaAcceptChunk(client, packet + OGHysteriaSaltLength, (size_t)length - OGHysteriaSaltLength);
+            else OGQUICConnectionReceive(client->quic, packet + OGHysteriaSaltLength, (size_t)length - OGHysteriaSaltLength, OGHysteriaNow());
         } else {
             OGQUICConnectionReceive(client->quic, packet, (size_t)length, OGHysteriaNow());
         }
@@ -240,11 +369,13 @@ static void OGHysteriaReceive(OGHysteriaClient *client)
 static void OGHysteriaPump(OGHysteriaClient *client, int waitMilliseconds)
 {
     struct pollfd item;
-    uint64_t now = OGHysteriaNow(), timeout = OGQUICConnectionTimeout(client->quic);
+    uint64_t now, timeout;
     int wait = waitMilliseconds;
+    OGHysteriaFlush(client);
+    timeout = OGQUICConnectionTimeout(client->quic);
+    now = OGHysteriaNow();
     if (timeout <= now) wait = 0;
     else if (timeout - now < (uint64_t)wait) wait = (int)(timeout - now);
-    OGHysteriaFlush(client);
     item.fd = client->socket;
     item.events = POLLIN;
     item.revents = 0;
@@ -256,30 +387,63 @@ static void OGHysteriaPump(OGHysteriaClient *client, int waitMilliseconds)
 typedef struct {
     int *status;
     int *udp;
+    int automatic;
+    uint64_t rate;
 } OGHysteriaResponseHeaders;
+
+static int OGHysteriaParseRate(const char *text, uint64_t *rate)
+{
+    uint64_t value = 0;
+    if (!*text) return 0;
+    for (; *text; text++) {
+        unsigned digit = (unsigned)(*text - '0');
+        if (digit > 9) return 0;
+        value = value > (UINT64_MAX - digit) / 10 ? UINT64_MAX : value * 10 + digit;
+    }
+    *rate = value;
+    return 1;
+}
 
 static int OGHysteriaResponseHeader(void *context, const char *name, const char *value)
 {
     OGHysteriaResponseHeaders *headers = context;
     if (!strcmp(name, ":status")) *headers->status = atoi(value);
     else if (!strcasecmp(name, "hysteria-udp")) *headers->udp = !strcasecmp(value, "true");
+    else if (!strcasecmp(name, "hysteria-cc-rx")) headers->automatic = !OGHysteriaParseRate(value, &headers->rate);
     return 1;
 }
 
-static int OGHysteriaDecodeHeaders(const uint8_t *block, size_t length, int *status, int *udp)
+static int OGHysteriaDecodeHeaders(OGHysteriaClient *client, const uint8_t *block, size_t length, int *status, int *udp)
 {
-    OGHysteriaResponseHeaders headers = {status, udp};
-    return OGQPACKDecode(block, length, OGHysteriaResponseHeader, &headers);
+    OGHysteriaResponseHeaders headers = {status, udp, 0, 0};
+    if (!OGQPACKDecode(block, length, OGHysteriaResponseHeader, &headers)) return 0;
+    client->automaticRate = headers.automatic;
+    client->serverRate = headers.rate;
+    return 1;
+}
+
+static uint64_t OGHysteriaClampRate(uint64_t rate)
+{
+    if (!rate) return 0;
+    return rate < OGHysteriaMinimumRate ? OGHysteriaMinimumRate : rate > OGHysteriaMaximumRate ? OGHysteriaMaximumRate : rate;
+}
+
+static void OGHysteriaApplyRate(OGHysteriaClient *client)
+{
+    uint64_t rate = client->automaticRate ? 0 : client->options.uploadRate;
+    if (rate && client->serverRate && client->serverRate < rate) rate = client->serverRate;
+    OGQUICConnectionSetBandwidth(client->quic, rate, client->automaticRate ? 0 : client->serverRate);
 }
 
 static int OGHysteriaWriteAuthentication(OGHysteriaClient *client, int64_t stream)
 {
     uint8_t block[2048], frame[2100], padding[64];
-    char paddingText[sizeof(padding) + 1];
+    char paddingText[sizeof(padding) + 1], rate[24];
     size_t length = 0, frameLength = 0, paddingLength = 16 + arc4random() % 48;
     OGHysteriaRandom(padding, paddingLength);
     for (size_t i = 0; i < paddingLength; i++) paddingText[i] = (char)('a' + padding[i] % 26);
     paddingText[paddingLength] = 0;
+    snprintf(rate, sizeof(rate), "%llu", (unsigned long long)client->options.downloadRate);
     block[length++] = 0;
     block[length++] = 0;
     length += OGQPACKInteger(block + length, 0xc0, 6, 20);
@@ -287,7 +451,7 @@ static int OGHysteriaWriteAuthentication(OGHysteriaClient *client, int64_t strea
     length += OGQPACKNameReference(block + length, 0, "hysteria");
     length += OGQPACKNameReference(block + length, 1, "/auth");
     length += OGQPACKLiteral(block + length, "hysteria-auth", client->options.auth);
-    length += OGQPACKLiteral(block + length, "hysteria-cc-rx", "0");
+    length += OGQPACKLiteral(block + length, "hysteria-cc-rx", rate);
     length += OGQPACKLiteral(block + length, "hysteria-padding", paddingText);
     frameLength += OGHysteriaVarintWrite(frame, 0x01);
     frameLength += OGHysteriaVarintWrite(frame + frameLength, length);
@@ -311,7 +475,7 @@ static int OGHysteriaReadAuthentication(OGHysteriaClient *client, int64_t stream
         if (offset + size > buffer->length) break;
         if (type == 0x01) {
             int udp = 0;
-            if (!OGHysteriaDecodeHeaders(buffer->data + offset, (size_t)size, status, &udp)) return -1;
+            if (!OGHysteriaDecodeHeaders(client, buffer->data + offset, (size_t)size, status, &udp)) return -1;
             client->udpSupported = udp;
             return 1;
         }
@@ -347,6 +511,8 @@ static int OGHysteriaConnect(OGHysteriaClient *client, char *error, size_t error
             close(fd);
             continue;
         }
+        OGHysteriaGrowBuffer(fd, SO_RCVBUF, OGHysteriaSocketBuffer, 65536);
+        OGHysteriaGrowBuffer(fd, SO_SNDBUF, OGHysteriaDatagramBuffer, 16384);
         memcpy(&client->address, &addresses[i].storage, addresses[i].length);
         client->addressLength = addresses[i].length;
         client->socket = fd;
@@ -404,9 +570,17 @@ static int OGHysteriaConnect(OGHysteriaClient *client, char *error, size_t error
         else snprintf(error, errorCapacity, "%s", reason ? reason : "сервер не ответил на авторизацию");
         return 0;
     }
+    OGHysteriaApplyRate(client);
     if (client->peerStreamCount < OGHysteriaPeerStreamLimit) client->peerStreams[client->peerStreamCount++] = request;
     OGHysteriaFlush(client);
     return 1;
+}
+
+static void OGHysteriaClearFragments(OGHysteriaFragments *group)
+{
+    for (int i = 0; group->parts && i < group->count; i++) OGQUICBufferFree(&group->parts[i]);
+    free(group->parts);
+    memset(group, 0, sizeof(*group));
 }
 
 static void OGHysteriaDestroy(OGHysteriaClient *client)
@@ -416,8 +590,8 @@ static void OGHysteriaDestroy(OGHysteriaClient *client)
         free(client->outgoing);
         client->outgoing = next;
     }
-    for (int i = 0; i < OGHysteriaFragmentGroups; i++)
-        for (int j = 0; j < OGHysteriaFragmentLimit; j++) OGQUICBufferFree(&client->fragments[i].parts[j]);
+    for (int i = 0; i < OGHysteriaFragmentGroups; i++) OGHysteriaClearFragments(&client->fragments[i]);
+    for (int i = 0; i < OGHysteriaChunkGroups; i++) OGHysteriaClearChunks(&client->chunks[i]);
     if (client->quic) OGQUICConnectionDestroy(client->quic);
     if (client->socket >= 0) close(client->socket);
     if (client->wake[0] >= 0) close(client->wake[0]);
@@ -469,15 +643,6 @@ int OGHysteriaClientAlive(OGHysteriaClient *client)
     return alive;
 }
 
-int OGHysteriaClientSupportsUDP(OGHysteriaClient *client)
-{
-    int supported;
-    pthread_mutex_lock(&client->lock);
-    supported = client->udpSupported;
-    pthread_mutex_unlock(&client->lock);
-    return supported;
-}
-
 static void OGHysteriaFinishBridge(OGHysteriaClient *client, OGHysteriaBridge *bridge, int result)
 {
     OGHysteriaBridge **link = &client->bridges;
@@ -500,11 +665,13 @@ static int OGHysteriaParseResponse(OGHysteriaBridge *bridge)
     size_t offset = 1;
     uint64_t messageLength, paddingLength;
     if (bridge->response.length < 1) return 0;
-    if (!OGHysteriaVarintRead(bridge->response.data, bridge->response.length, &offset, &messageLength) ||
-        offset + messageLength > bridge->response.length) return 0;
+    if (!OGHysteriaVarintRead(bridge->response.data, bridge->response.length, &offset, &messageLength)) return 0;
+    if (messageLength > OGHysteriaResponseTextLimit) return -1;
+    if (offset + messageLength > bridge->response.length) return 0;
     offset += (size_t)messageLength;
-    if (!OGHysteriaVarintRead(bridge->response.data, bridge->response.length, &offset, &paddingLength) ||
-        offset + paddingLength > bridge->response.length) return 0;
+    if (!OGHysteriaVarintRead(bridge->response.data, bridge->response.length, &offset, &paddingLength)) return 0;
+    if (paddingLength > OGHysteriaResponseTextLimit) return -1;
+    if (offset + paddingLength > bridge->response.length) return 0;
     offset += (size_t)paddingLength;
     if (bridge->response.data[0] != 0) return -1;
     if (!OGQUICBufferAppend(&bridge->toClient, bridge->response.data + offset, bridge->response.length - offset)) return -1;
@@ -517,18 +684,33 @@ static void OGHysteriaServiceBridge(OGHysteriaClient *client, OGHysteriaBridge *
     uint8_t chunk[16384];
     int finished = 0;
     size_t length;
+    uint64_t now = OGHysteriaNow();
+    if (bridge->cancelled) {
+        OGHysteriaFinishBridge(client, bridge, 0);
+        return;
+    }
     if (bridge->state == OGHysteriaBridgeNew) {
         bridge->stream = OGQUICStreamOpen(client->quic, 1);
-        if (bridge->stream < 0) return;
+        if (bridge->stream < 0) {
+            if (now - bridge->started > OGHysteriaResponseTimeout) OGHysteriaFinishBridge(client, bridge, 0);
+            return;
+        }
         bridge->state = OGHysteriaBridgeWaiting;
     }
     if ((revents & POLLIN) && !bridge->clientClosed && bridge->pending.length < OGHysteriaBufferLimit) {
         ssize_t received = recv(bridge->fd, chunk, sizeof(chunk), 0);
-        if (received > 0) OGQUICBufferAppend(&bridge->pending, chunk, (size_t)received);
-        else if (received == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) bridge->clientClosed = 1;
+        if (received > 0) {
+            OGQUICBufferAppend(&bridge->pending, chunk, (size_t)received);
+            bridge->activity = now;
+        }
+        else if (received == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            bridge->clientClosed = 1;
+            bridge->activity = now;
+        }
     }
     if (bridge->pending.length) {
         size_t written = OGQUICStreamWrite(client->quic, bridge->stream, bridge->pending.data, bridge->pending.length, 0);
+        if (written) bridge->activity = now;
         OGQUICBufferConsume(&bridge->pending, written);
     }
     if (bridge->clientClosed && !bridge->pending.length && !bridge->finQueued &&
@@ -536,7 +718,10 @@ static void OGHysteriaServiceBridge(OGHysteriaClient *client, OGHysteriaBridge *
     while (bridge->toClient.length < OGHysteriaBufferLimit && !bridge->streamFinished) {
         OGQUICBuffer *target = bridge->state == OGHysteriaBridgeWaiting ? &bridge->response : &bridge->toClient;
         length = OGQUICStreamRead(client->quic, bridge->stream, chunk, sizeof(chunk), &finished);
-        if (length) OGQUICBufferAppend(target, chunk, length);
+        if (length) {
+            OGQUICBufferAppend(target, chunk, length);
+            bridge->activity = now;
+        }
         if (finished) bridge->streamFinished = 1;
         if (bridge->state == OGHysteriaBridgeWaiting && bridge->response.length) {
             int parsed = OGHysteriaParseResponse(bridge);
@@ -560,6 +745,7 @@ static void OGHysteriaServiceBridge(OGHysteriaClient *client, OGHysteriaBridge *
         ssize_t sent = OGCoreSocketSend(bridge->fd, bridge->toClient.data, bridge->toClient.length);
         if (sent > 0) {
             OGQUICBufferConsume(&bridge->toClient, (size_t)sent);
+            bridge->activity = now;
             continue;
         }
         if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
@@ -570,7 +756,8 @@ static void OGHysteriaServiceBridge(OGHysteriaClient *client, OGHysteriaBridge *
         shutdown(bridge->fd, SHUT_WR);
         bridge->shutdownSent = 1;
     }
-    if ((bridge->shutdownSent && bridge->clientClosed && bridge->finQueued) || !OGQUICStreamExists(client->quic, bridge->stream))
+    int gone = bridge->shutdownSent && ((bridge->clientClosed && bridge->finQueued) || !OGQUICStreamExists(client->quic, bridge->stream));
+    if (gone || (bridge->clientClosed && now - bridge->activity > OGHysteriaFarewellTimeout))
         OGHysteriaFinishBridge(client, bridge, 1);
 }
 
@@ -614,7 +801,7 @@ static void OGHysteriaDeliver(OGHysteriaClient *client, uint32_t sessionID, cons
     size_t header;
     for (OGHysteriaUDPSession *session = client->sessions; session; session = session->next) {
         if (session->id != sessionID) continue;
-        if (!OGHysteriaParseAddress(address, addressLength, host, sizeof(host), &port) || length > 65536) return;
+        if (!OGHysteriaParseAddress(address, addressLength, host, sizeof(host), &port) || length > OGHysteriaMessageLimit) return;
         header = OGCoreWriteSOCKSDatagramHeader(datagram, 300, host, port);
         if (!header) return;
         memcpy(datagram + header, payload, length);
@@ -629,7 +816,7 @@ static void OGHysteriaHandleDatagram(OGHysteriaClient *client, const uint8_t *by
     uint16_t packet;
     uint8_t fragment, count;
     size_t offset = 8;
-    uint64_t addressLength;
+    uint64_t addressLength, now;
     const char *address;
     OGHysteriaFragments *group = NULL, *oldest = NULL;
     if (length < 8) return;
@@ -644,51 +831,66 @@ static void OGHysteriaHandleDatagram(OGHysteriaClient *client, const uint8_t *by
         OGHysteriaDeliver(client, session, address, (size_t)addressLength, bytes + offset, length - offset);
         return;
     }
-    if (count > OGHysteriaFragmentLimit || fragment >= count) return;
+    if (fragment >= count) return;
+    now = OGHysteriaNow();
     for (int i = 0; i < OGHysteriaFragmentGroups; i++) {
         OGHysteriaFragments *candidate = &client->fragments[i];
+        if (candidate->used && now - candidate->time > OGHysteriaFragmentTimeout) OGHysteriaClearFragments(candidate);
         if (candidate->used && candidate->session == session && candidate->packet == packet) group = candidate;
         if (!oldest || !candidate->used || (oldest->used && candidate->time < oldest->time)) oldest = candidate;
     }
+    if (group && group->count != count) {
+        OGHysteriaClearFragments(group);
+        oldest = group;
+        group = NULL;
+    }
     if (!group) {
         group = oldest;
-        for (int j = 0; j < OGHysteriaFragmentLimit; j++) group->parts[j].length = 0;
-        memset(group->present, 0, sizeof(group->present));
+        OGHysteriaClearFragments(group);
+        group->parts = calloc(count, sizeof(OGQUICBuffer));
+        if (!group->parts) return;
         group->used = 1;
         group->session = session;
         group->packet = packet;
         group->count = count;
-        group->received = 0;
-        group->time = OGHysteriaNow();
+        group->time = now;
+        group->addressLength = (size_t)addressLength;
         memcpy(group->address, address, (size_t)addressLength);
-        group->address[addressLength] = 0;
     }
-    if (group->count != count || group->present[fragment]) return;
-    if (!OGQUICBufferAppend(&group->parts[fragment], bytes + offset, length - offset)) return;
+    if (group->present[fragment]) return;
+    if (group->length + (length - offset) > OGHysteriaMessageLimit || !OGQUICBufferAppend(&group->parts[fragment], bytes + offset, length - offset)) {
+        OGHysteriaClearFragments(group);
+        return;
+    }
+    group->length += length - offset;
     group->present[fragment] = 1;
     if (++group->received == group->count) {
         OGQUICBuffer joined = {0};
         int ok = 1;
         for (int j = 0; j < group->count && ok; j++) ok = OGQUICBufferAppend(&joined, group->parts[j].data, group->parts[j].length);
-        if (ok) OGHysteriaDeliver(client, session, group->address, strlen(group->address), joined.data, joined.length);
+        if (ok) OGHysteriaDeliver(client, session, group->address, group->addressLength, joined.data, joined.length);
         OGQUICBufferFree(&joined);
-        group->used = 0;
+        OGHysteriaClearFragments(group);
     }
 }
 
 static void OGHysteriaSendOutgoing(OGHysteriaClient *client)
 {
     size_t maximum = OGQUICDatagramMaximum(client->quic);
+    uint64_t now = OGHysteriaNow();
     while (client->outgoing) {
         OGHysteriaOutgoing *message = client->outgoing;
         uint8_t datagram[OGQUICDatagramLimit];
         size_t header = 8 + OGHysteriaVarintLength(message->addressLength) + message->addressLength;
         size_t chunk = maximum > header ? maximum - header : 0;
         size_t count = chunk ? (message->length + chunk - 1) / chunk : 0;
-        client->outgoing = message->next;
-        client->outgoingCount--;
+        int stale = now > message->time && now - message->time > OGHysteriaOutgoingTimeout;
         if (!message->length) count = 1;
-        if (chunk && count <= OGHysteriaFragmentLimit && maximum <= sizeof(datagram)) {
+        if (!stale && chunk && count <= OGHysteriaFragmentLimit && OGQUICDatagramRoom(client->quic) < count && OGQUICDatagramsQueued(client->quic)) return;
+        client->outgoing = message->next;
+        if (!client->outgoing) client->outgoingTail = NULL;
+        client->outgoingCount--;
+        if (!stale && chunk && count <= OGHysteriaFragmentLimit && OGQUICDatagramRoom(client->quic) >= count && maximum <= sizeof(datagram)) {
             for (size_t index = 0; index < count; index++) {
                 size_t offset = 0, part = message->length - index * chunk < chunk ? message->length - index * chunk : chunk;
                 datagram[offset++] = (uint8_t)(message->session >> 24);
@@ -737,7 +939,7 @@ static void *OGHysteriaLoop(void *context)
         size_t count = 2, index;
         uint64_t now = OGHysteriaNow(), timeout;
         int wait;
-        uint8_t datagram[OGQUICDatagramLimit];
+        uint8_t datagram[2048];
         size_t datagramLength;
         if (client->closing && OGQUICConnectionState(client->quic) != OGQUICStateClosed) OGQUICConnectionClose(client->quic, 0x100, "");
         OGHysteriaHop(client, now);
@@ -749,6 +951,10 @@ static void *OGHysteriaLoop(void *context)
             OGHysteriaServiceBridge(client, bridge, 0);
         }
         OGHysteriaFlush(client);
+        while (client->outgoing && !OGQUICDatagramsQueued(client->quic) && OGQUICConnectionState(client->quic) == OGQUICStateEstablished) {
+            OGHysteriaSendOutgoing(client);
+            OGHysteriaFlush(client);
+        }
         if (OGQUICConnectionState(client->quic) == OGQUICStateClosed) break;
         if (client->bridges || client->sessions) client->idleSince = now;
         else if (now - client->idleSince > OGHysteriaIdleTimeout) {
@@ -769,11 +975,14 @@ static void *OGHysteriaLoop(void *context)
         items[1].events = POLLIN;
         index = 2;
         for (OGHysteriaBridge *bridge = client->bridges; bridge; bridge = bridge->next) {
-            items[index].fd = bridge->fd;
-            items[index].events = (short)((!bridge->clientClosed && bridge->pending.length < OGHysteriaBufferLimit && bridge->state != OGHysteriaBridgeNew ? POLLIN : 0) |
+            short events = (short)((!bridge->clientClosed && bridge->pending.length < OGHysteriaBufferLimit && bridge->state != OGHysteriaBridgeNew ? POLLIN : 0) |
                 (bridge->toClient.length ? POLLOUT : 0));
+            if (!events) continue;
+            items[index].fd = bridge->fd;
+            items[index].events = events;
             index++;
         }
+        count = index;
         for (size_t i = 0; i < count; i++) items[i].revents = 0;
         timeout = OGQUICConnectionTimeout(client->quic);
         now = OGHysteriaNow();
@@ -787,13 +996,11 @@ static void *OGHysteriaLoop(void *context)
         }
         if (items[0].revents) OGHysteriaReceive(client);
         if (OGQUICConnectionTimeout(client->quic) <= OGHysteriaNow()) OGQUICConnectionHandleTimeout(client->quic, OGHysteriaNow());
-        index = 2;
-        for (OGHysteriaBridge *bridge = client->bridges, *next; bridge && index < count; bridge = next) {
+        for (OGHysteriaBridge *bridge = client->bridges, *next; bridge; bridge = next) {
             short revents = 0;
             next = bridge->next;
             for (size_t i = 2; i < count; i++) if (items[i].fd == bridge->fd) revents = items[i].revents;
             if (revents) OGHysteriaServiceBridge(client, bridge, revents);
-            index++;
         }
     }
     client->alive = 0;
@@ -816,6 +1023,11 @@ OGHysteriaClient *OGHysteriaClientCreate(const OGHysteriaOptions *options, OGHys
     if (!client) return NULL;
     client->options = *options;
     client->options.trustedCertificates = NULL;
+    if (!client->options.fragmentMinimum) client->options.fragmentMinimum = OGHysteriaFragmentDefaultMinimum;
+    if (!client->options.fragmentMaximum) client->options.fragmentMaximum = OGHysteriaFragmentDefaultMaximum;
+    if (client->options.fragmentMaximum > OGHysteriaPacketLimit) client->options.fragmentMaximum = OGHysteriaPacketLimit;
+    client->options.uploadRate = OGHysteriaClampRate(options->uploadRate);
+    client->options.downloadRate = OGHysteriaClampRate(options->downloadRate);
     client->socket = -1;
     client->wake[0] = client->wake[1] = -1;
     client->references = 1;
@@ -847,7 +1059,7 @@ OGHysteriaClient *OGHysteriaClientCreate(const OGHysteriaOptions *options, OGHys
     }
     client->alive = 1;
     client->idleSince = OGHysteriaNow();
-    client->nextHop = client->idleSince + (client->options.hopInterval ? client->options.hopInterval : 30000);
+    client->nextHop = client->idleSince + OGHysteriaHopDelay(client);
     client->references++;
     pthread_attr_init(&attributes);
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
@@ -891,6 +1103,7 @@ OGHysteriaBridge *OGHysteriaTCPStart(OGHysteriaClient *client, int fd, const cha
     bridge->fd = fd;
     bridge->stream = -1;
     bridge->started = OGHysteriaNow();
+    bridge->activity = bridge->started;
     pthread_mutex_lock(&client->lock);
     if (!client->alive || client->closing) {
         pthread_mutex_unlock(&client->lock);
@@ -905,6 +1118,15 @@ OGHysteriaBridge *OGHysteriaTCPStart(OGHysteriaClient *client, int fd, const cha
     OGHysteriaWake(client);
     pthread_mutex_unlock(&client->lock);
     return bridge;
+}
+
+void OGHysteriaTCPCancel(OGHysteriaBridge *bridge)
+{
+    OGHysteriaClient *client = bridge->client;
+    pthread_mutex_lock(&client->lock);
+    bridge->cancelled = 1;
+    OGHysteriaWake(client);
+    pthread_mutex_unlock(&client->lock);
 }
 
 int OGHysteriaTCPWait(OGHysteriaBridge *bridge)
@@ -931,6 +1153,8 @@ OGHysteriaUDPSession *OGHysteriaUDPOpen(OGHysteriaClient *client)
     }
     fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL, 0) | O_NONBLOCK);
     OGCoreSocketPrepare(pair[0]);
+    OGHysteriaGrowBuffer(pair[0], SO_SNDBUF, OGHysteriaDatagramBuffer, 16384);
+    OGHysteriaGrowBuffer(pair[1], SO_RCVBUF, OGHysteriaDatagramBuffer, 16384);
     session->loopFd = pair[0];
     session->callerFd = pair[1];
     session->client = client;
@@ -958,8 +1182,8 @@ int OGHysteriaUDPDescriptor(OGHysteriaUDPSession *session)
 int OGHysteriaUDPSend(OGHysteriaUDPSession *session, const char *host, uint16_t port, const uint8_t *payload, size_t length)
 {
     OGHysteriaClient *client = session->client;
-    OGHysteriaOutgoing *message = malloc(sizeof(OGHysteriaOutgoing) + length);
-    int addressLength;
+    OGHysteriaOutgoing *message = length <= OGHysteriaMessageLimit ? malloc(sizeof(OGHysteriaOutgoing) + length) : NULL;
+    int addressLength, alive;
     if (!message) return 0;
     addressLength = snprintf(message->address, sizeof(message->address), strchr(host, ':') ? "[%s]:%u" : "%s:%u", host, (unsigned)port);
     if (addressLength < 0 || (size_t)addressLength >= sizeof(message->address)) {
@@ -973,16 +1197,16 @@ int OGHysteriaUDPSend(OGHysteriaUDPSession *session, const char *host, uint16_t 
     if (length) memcpy(message->payload, payload, length);
     pthread_mutex_lock(&client->lock);
     if (!client->alive || client->outgoingCount >= OGHysteriaOutgoingLimit) {
+        alive = client->alive;
         pthread_mutex_unlock(&client->lock);
         free(message);
-        return client->alive;
+        return alive;
     }
     message->packet = client->nextPacket++;
-    {
-        OGHysteriaOutgoing **link = &client->outgoing;
-        while (*link) link = &(*link)->next;
-        *link = message;
-    }
+    message->time = OGHysteriaNow();
+    if (client->outgoingTail) client->outgoingTail->next = message;
+    else client->outgoing = message;
+    client->outgoingTail = message;
     client->outgoingCount++;
     OGHysteriaWake(client);
     pthread_mutex_unlock(&client->lock);

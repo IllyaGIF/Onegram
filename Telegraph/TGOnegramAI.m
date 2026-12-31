@@ -25,6 +25,11 @@ static NSError *TGOnegramAIError(NSString *description)
     return [NSURL URLWithString:[endpoint stringByAppendingString:@"/chat/completions"]];
 }
 
++ (bool)isAvailable
+{
+    return [TGOnegramSettings boolForKey:TGOnegramSettingAIEnabled] && [self isConfigured];
+}
+
 + (bool)isConfigured
 {
     return [self completionURL] != nil && [TGOnegramSettings stringForKey:TGOnegramSettingTranslatorLLMModel].length != 0;

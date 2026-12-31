@@ -4950,7 +4950,6 @@ static unsigned long GCDAsyncSocketConfirmedReadableBytes(int socketFD, BOOL *en
 			else
 			{
 				bytesRead = result;
-                [_usageManager addIncomingBytes:(NSUInteger)bytesRead interface:_interface];
 				
 				if (bytesRead < bytesToRead)
 				{
@@ -4976,6 +4975,8 @@ static unsigned long GCDAsyncSocketConfirmedReadableBytes(int socketFD, BOOL *en
 		
 		if (bytesRead > 0)
 		{
+			[_usageManager addIncomingBytes:(NSUInteger)bytesRead interface:_interface];
+			
 			// Check to see if the read operation is done
 			
 			if (currentRead->readLength > 0)
@@ -5983,10 +5984,12 @@ static unsigned long GCDAsyncSocketConfirmedReadableBytes(int socketFD, BOOL *en
             else
             {
                 bytesWritten = result;
-                [_usageManager addOutgoingBytes:(NSUInteger)bytesWritten interface:_interface];
             }
         }
 	}
+	
+	if (bytesWritten > 0)
+		[_usageManager addOutgoingBytes:(NSUInteger)bytesWritten interface:_interface];
 	
 	// We're done with our writing.
 	// If we explictly ran into a situation where the socket told us there was no room in the buffer,

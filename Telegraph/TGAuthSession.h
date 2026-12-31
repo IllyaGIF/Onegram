@@ -16,6 +16,11 @@
 @property (nonatomic, strong, readonly) NSString *country;
 @property (nonatomic, strong, readonly) NSString *region;
 
+@property (nonatomic, readonly) bool isCurrent;
+@property (nonatomic, readonly) bool isPasswordPending;
+@property (nonatomic, readonly) bool acceptsSecretChats;
+@property (nonatomic, readonly) bool acceptsCalls;
+
 - (instancetype)initWithSessionHash:(int64_t)sessionHash flags:(int32_t)flags deviceModel:(NSString *)deviceModel platform:(NSString *)platform systemVersion:(NSString *)systemVersion apiId:(int32_t)apiId appName:(NSString *)appName appVersion:(NSString *)appVersion dateCreated:(int32_t)dateCreated dateActive:(int32_t)dateActive ip:(NSString *)ip country:(NSString *)country region:(NSString *)region;
 
 @end

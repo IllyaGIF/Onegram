@@ -59,6 +59,7 @@ public:
     void unwatch(int descriptor);
 
     TimerId schedule(u32 delayMilliseconds, Task task, void* context);
+    TimerId scheduleAt(u64 deadline, Task task, void* context);
     TimerId scheduleFrame(u64 deadline, Task task, void* context);
     TimerId scheduleIO(Task task, void* context, Delivery delivery = Delivery::BetweenScripts);
     TimerId scheduleCheckpoint(Task task, void* context);
@@ -76,7 +77,14 @@ public:
 
     u64 now() const { return m_now; }
 
+    u64 refreshTime();
+    u64 nextRefresh(u32 delayMilliseconds = 0);
+    void setRefreshSource(Task wanted, void* context);
+    bool synchronizeRefresh(u64 refreshMicroseconds, u32 periodMicroseconds);
+
 private:
+    static constexpr u32 kDefaultRefreshPeriod = 16667;
+
     struct Watch {
         int descriptor;
         Interest interest;
@@ -141,6 +149,15 @@ private:
     Vector<PostedTask, Pool::Network> m_scriptIndependentPosted;
     bool m_wakePending { false };
     bool m_stopRequested { false };
+
+    platform::Mutex m_refreshMutex;
+    u64 m_refreshOrigin { 0 };
+    u32 m_refreshPeriod { kDefaultRefreshPeriod };
+    u64 m_refreshTime { 0 };
+    Task m_refreshWanted { nullptr };
+    void* m_refreshContext { nullptr };
+    bool m_refreshRequested { false };
+    bool m_refreshTracked { false };
 
     int m_wakeRead { -1 };
     int m_wakeWrite { -1 };

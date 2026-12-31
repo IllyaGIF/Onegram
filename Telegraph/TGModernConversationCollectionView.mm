@@ -12,6 +12,7 @@
 #import "TGModernViewStorage.h"
 #import "TGModernDateHeaderView.h"
 #import "TGMessagesBubbleView.h"
+#import "TGMaterialDesign.h"
 #import "TGMessagesScrollDynamics.h"
 #import "TGMessagesTypingIndicatorView.h"
 #import "TGPresentation.h"
@@ -349,6 +350,12 @@
     return frame;
 }
 
+- (void)dateHeaderPressed:(int)date
+{
+    if ([self.delegate respondsToSelector:@selector(conversationDateHeaderPressed:)])
+        [(id<TGModernConversationCollectionViewDelegate>)self.delegate conversationDateHeaderPressed:date];
+}
+
 - (void)updateVisibleDecorationViews
 {
     if (_disableDecorationViewUpdates)
@@ -391,6 +398,12 @@
                         view.frame = it->frame;
                         view.alpha = 1.0f;
                         [view setDate:it->index];
+                        __weak TGModernConversationCollectionView *weakSelf = self;
+                        view.pressed = ^(int date)
+                        {
+                            __strong TGModernConversationCollectionView *strongSelf = weakSelf;
+                            [strongSelf dateHeaderPressed:date];
+                        };
                         _currentVisibleDecorationViews[it->index] = view;
                         [self insertSubview:view atIndex:0];
                         [view layoutSubviews];
@@ -772,7 +785,7 @@
     [self updateTypingIndicatorFrame];
     [self updateScrollDynamics];
     
-    if ([TGPresentation messagesStyle])
+    if ([TGPresentation messagesStyle] || [TGMaterialDesign personalChatEnabled])
         [TGMessagesBubbleView updateGradients];
 }
 

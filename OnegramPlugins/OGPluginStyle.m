@@ -26,6 +26,7 @@ static const CGFloat OGPluginStyleSubtitleRowHeight = 60.0f;
 static const CGFloat OGPluginStyleNoticeHorizontalInset = 16.0f;
 static const CGFloat OGPluginStyleNoticeVerticalInset = 12.0f;
 static const NSInteger OGPluginStyleNoSelection = -1;
+static const CGFloat OGPluginStyleFocusHighlightAlpha = 0.2f;
 
 static TGPresentationPallete *OGPluginStylePallete(void)
 {
@@ -230,6 +231,29 @@ static OGCurrentGlassView *OGPluginStyleInstallGlass(UIView *view, CGFloat corne
     self.accessoryView = checked ? [[UIImageView alloc] initWithImage:TGPresentation.current.images.collectionMenuCheckImage] : nil;
 }
 
+- (void)playFocusHighlight
+{
+    OGPluginSettingsSurface *highlight = [[OGPluginSettingsSurface alloc] initWithFrame:_surface.frame];
+    highlight.fillView.backgroundColor = OGPluginStylePallete().collectionMenuAccentColor;
+    highlight.roundsTop = _surface.roundsTop;
+    highlight.roundsBottom = _surface.roundsBottom;
+    highlight.alpha = 0.0f;
+    [self addSubview:highlight];
+    [UIView animateWithDuration:0.25 animations:^
+    {
+        highlight.alpha = OGPluginStyleFocusHighlightAlpha;
+    } completion:^(__unused BOOL finished)
+    {
+        [UIView animateWithDuration:0.6 delay:0.7 options:UIViewAnimationOptionAllowUserInteraction animations:^
+        {
+            highlight.alpha = 0.0f;
+        } completion:^(__unused BOOL completed)
+        {
+            [highlight removeFromSuperview];
+        }];
+    }];
+}
+
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -406,6 +430,18 @@ static OGCurrentGlassView *OGPluginStyleInstallGlass(UIView *view, CGFloat corne
         TGFlatControlsApplySliderStyle(slider, pallete.collectionMenuAccentColor, pallete.collectionMenuSeparatorColor);
     else if ([slider respondsToSelector:@selector(setMinimumTrackTintColor:)])
         slider.minimumTrackTintColor = pallete.collectionMenuAccentColor;
+}
+
++ (void)highlightRow:(NSInteger)row inSettingsTable:(UITableView *)tableView
+{
+    if (row < 0 || row >= [tableView numberOfRowsInSection:0])
+        return;
+    NSIndexPath *indexPath = [NSIndexPath indexPathForRow:row inSection:0];
+    [tableView scrollToRowAtIndexPath:indexPath atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+    [tableView layoutIfNeeded];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    if ([cell isKindOfClass:[OGPluginSettingsCell class]])
+        [(OGPluginSettingsCell *)cell playFocusHighlight];
 }
 
 + (void)applyStyleToSettingsTable:(UITableView *)tableView sheet:(BOOL)sheet

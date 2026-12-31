@@ -1,6 +1,7 @@
 #import "TGOnegramSettings.h"
 #import "TGDialogListCell.h"
 #import "TGCommon.h"
+#import "TGStoryMediaAttachment.h"
 #import "OGPlatformText.h"
 #import "../../OnegramPlatform/OGPlatformUIKit.h"
 #import "OGPlatformGraphics.h"
@@ -29,7 +30,10 @@
 #import "TGGlossyMessagesStyle.h"
 #import "TGMessagesStyle.h"
 #import "TGPollSignals.h"
+#import "TGStructuredServiceMessage.h"
+#import "TGCopyProtection.h"
 #import "TGPollMediaAttachment.h"
+#import "TGStructuredMediaAttachment.h"
 #import "../../OnegramUI/Core/OGDialogListAppearance.h"
 #import "../../OnegramUI/Lists/OGDialogLayout.h"
 #import "TGPresentationAssets.h"
@@ -106,7 +110,7 @@ static const CGFloat TGDialogListTelegramDisclosureTop = 33.0f;
 
 static bool TGDialogListCurrentStyle(void)
 {
-    return [TGPresentation currentStyle];
+    return [TGPresentation floatingStyle];
 }
 
 static const CGFloat TGDialogListSelectionControlInset = 38.0f;
@@ -122,44 +126,84 @@ static const CGFloat TGDialogListGlossySeparatorHeight = 1.0f;
 static const CGFloat TGDialogListGlossyBadgeHeight = 20.0f;
 static const CGFloat TGDialogListGlossyBadgeBottomInset = 9.0f;
 
-#define TGDialogListCurrentAvatarDiameter OGInterfaceMetric(60.0f)
-#define TGDialogListCurrentAvatarInset OGInterfaceMetric(16.0f)
-#define TGDialogListCurrentTextLeading OGInterfaceMetric(86.0f)
-#define TGDialogListCurrentTrailingInset OGInterfaceMetric(16.0f)
-#define TGDialogListCurrentTitleLineHeight OGInterfaceMetric(19.0f)
-#define TGDialogListCurrentContentTop OGInterfaceMetric(8.0f)
-#define TGDialogListCurrentDateTop OGInterfaceMetric(10.0f)
+static const CGFloat TGDialogListMaterialCompactScreenHeight = 568.0f;
+static const CGFloat TGDialogListMaterialAuthorShare = 0.45f;
+static const CGFloat TGDialogListMaterialAuthorSpacing = 4.0f;
+
+static bool TGDialogListMaterialStyle(void)
+{
+    return [TGPresentation materialStyle];
+}
+
+static bool TGDialogListMaterialCompact(void)
+{
+    static bool compactScreen = false;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        CGSize screenSize = TGScreenSize();
+        compactScreen = MAX(screenSize.width, screenSize.height) <= TGDialogListMaterialCompactScreenHeight;
+    });
+    return compactScreen || [TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact];
+}
+
+static CGFloat TGDialogListFloatingMetric(CGFloat glass, CGFloat material, CGFloat compactMaterial)
+{
+    if (!TGDialogListMaterialStyle())
+        return OGInterfaceMetric(glass);
+    return OGInterfaceMetric(TGDialogListMaterialCompact() ? compactMaterial : material);
+}
+
+#define TGDialogListCurrentAvatarDiameter TGDialogListFloatingMetric(60.0f, 56.0f, 46.0f)
+#define TGDialogListCurrentAvatarInset TGDialogListFloatingMetric(16.0f, 22.0f, 16.0f)
+#define TGDialogListCurrentTextLeading TGDialogListFloatingMetric(86.0f, 90.0f, 71.0f)
+#define TGDialogListCurrentTrailingInset TGDialogListFloatingMetric(16.0f, 26.0f, 19.0f)
+#define TGDialogListCurrentTitleLineHeight TGDialogListFloatingMetric(19.0f, 21.0f, 19.0f)
+#define TGDialogListCurrentContentTop TGDialogListFloatingMetric(8.0f, 15.0f, 11.0f)
+#define TGDialogListCurrentDateTop TGDialogListFloatingMetric(10.0f, 17.0f, 13.0f)
+#define TGDialogListCurrentCheckmarkTop TGDialogListFloatingMetric(13.0f, 20.0f, 16.0f)
 #define TGDialogListCurrentBadgeDiameter OGInterfaceMetric(20.0f)
+#define TGDialogListCurrentPreviewSpacing TGDialogListFloatingMetric(-2.0f, 5.0f, 4.0f)
 #define TGDialogListCurrentAccessoryBottomInset OGInterfaceMetric(4.0f)
 #define TGDialogListCurrentDeliveryStatusWidth OGInterfaceMetric(24.0f)
-#define TGDialogListCurrentAvatarFontSize OGInterfaceFontSize(26.0f)
+#define TGDialogListCurrentAvatarFontSize OGInterfaceFontSize(TGDialogListMaterialStyle() ? (TGDialogListMaterialCompact() ? 20.0f : 24.0f) : 26.0f)
+#define TGDialogListMaterialPreviewLineHeight OGInterfaceMetric(18.0f)
+#define TGDialogListMaterialCardInset TGDialogListFloatingMetric(0.0f, 12.0f, 8.0f)
+#define TGDialogListMaterialCardGap TGDialogListFloatingMetric(0.0f, 3.0f, 2.0f)
+
+static bool TGDialogListSingleLinePreview(void)
+{
+    return TGDialogListMaterialStyle() || [TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact];
+}
 
 static CGFloat TGDialogListExtraPreviewLineHeight(void)
 {
-    if (OGCompatDialogListBrandedStyle() || [TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact] || ![TGOnegramSettings boolForKey:TGOnegramSettingChatListThreeLines])
+    if (OGCompatDialogListBrandedStyle() || TGDialogListSingleLinePreview() || ![TGOnegramSettings boolForKey:TGOnegramSettingChatListThreeLines])
         return 0.0f;
     return TGDialogListCurrentTitleLineHeight;
 }
 
 static NSUInteger TGDialogListPreviewLineCount(void)
 {
-    if ([TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact])
+    if (TGDialogListSingleLinePreview())
         return 1;
     return TGDialogListExtraPreviewLineHeight() > 0.0f ? 3 : 2;
 }
 
 static CGFloat TGDialogListCurrentRowHeight(void)
 {
-    return OGInterfaceMetric(68.0f) + TGDialogListExtraPreviewLineHeight();
+    return TGDialogListFloatingMetric(68.0f, 79.0f, 66.0f) + TGDialogListExtraPreviewLineHeight();
 }
 
 static CGFloat TGDialogListCurrentPreviewTop(void)
 {
-    return TGDialogListCurrentContentTop + TGDialogListCurrentTitleLineHeight - OGInterfaceMetric(2.0f);
+    return TGDialogListCurrentContentTop + TGDialogListCurrentTitleLineHeight + TGDialogListCurrentPreviewSpacing;
 }
 
 static CGFloat TGDialogListCurrentAccessoryTop(void)
 {
+    if (TGDialogListMaterialStyle())
+        return TGDialogListCurrentPreviewTop() + CGFloor((TGDialogListMaterialPreviewLineHeight - TGDialogListCurrentBadgeDiameter) / 2.0f);
     CGFloat contentBottom = TGDialogListCurrentContentTop + TGDialogListCurrentRowHeight() - OGInterfaceMetric(21.0f);
     return contentBottom - TGDialogListCurrentBadgeDiameter - TGDialogListCurrentAccessoryBottomInset;
 }
@@ -170,6 +214,8 @@ static NSString *TGDialogListAvatarFilter(void)
         return @"scale:50x50";
     if (OGCompatDialogListClassicStyle())
         return @"scale:56x56";
+    if (TGDialogListMaterialStyle())
+        return TGDialogListMaterialCompact() ? @"circle:46x46" : @"circle:56x56";
     return TGDialogListCurrentStyle() ? @"circle:60x60" : @"circle:62x62";
 }
 
@@ -181,11 +227,20 @@ static UIFont *TGDialogListModernTitleFont(void)
         return [TGMessagesStyle conversationNameFont];
     if (TGDialogListTelegramStyle())
         return TGBoldSystemFontOfSize(16.0f);
+    if (TGDialogListMaterialStyle())
+        return TGMediumSystemFontOfSize(TGDialogListMaterialCompact() ? 16.0f : 17.0f);
     return TGDialogListCurrentStyle() ? TGSemiboldSystemFontOfSize(16.0f) : TGMediumSystemFontOfSize(16.0f);
+}
+
+static UIFont *TGDialogListMaterialUnreadTitleFont(void)
+{
+    return TGBoldSystemFontOfSize(TGDialogListMaterialCompact() ? 16.0f : 17.0f);
 }
 
 static UIFont *TGDialogListModernBodyFont(void)
 {
+    if (TGDialogListMaterialStyle() && TGDialogListMaterialCompact())
+        return TGSystemFontOfSize(14.0f);
     if (TGDialogListTelegramStyle())
         return TGSystemFontOfSize(14.0f);
     if (TGDialogListFlatMessagesStyle())
@@ -200,11 +255,11 @@ static UIFont *TGDialogListAuthorFont(UIFont *bodyFont)
 
 static CGFloat TGDialogListDateFontSize(void)
 {
-    if (TGIsPad() || TGDialogListFlatMessagesStyle())
-        return 15.0f;
     if (OGCompatDialogListBrandedStyle())
         return 10.0f;
-    return TGDialogListTelegramStyle() ? 13.0f : 14.0f;
+    if (TGDialogListTelegramStyle())
+        return 13.0f;
+    return TGIsPad() || TGDialogListFlatMessagesStyle() ? 15.0f : 14.0f;
 }
 
 static UIFont *TGDialogListDateFont(void)
@@ -219,9 +274,9 @@ static UIFont *TGDialogListTimeFont(void)
 
 static CGFloat TGDialogListDatePeriodWidth(void)
 {
-    if (TGIsPad() || TGDialogListFlatMessagesStyle())
-        return 25.0f;
-    return TGDialogListTelegramStyle() ? 19.0f : 24.0f;
+    if (TGDialogListTelegramStyle())
+        return 19.0f;
+    return TGIsPad() || TGDialogListFlatMessagesStyle() ? 25.0f : 24.0f;
 }
 
 static void TGDialogListApplyDateStyle(TGDateLabel *label)
@@ -301,7 +356,7 @@ static CGFloat TGDialogListAvatarTop(void)
     if (TGDialogListFlatMessagesStyle())
         return TGScreenPixelFloor(([TGDialogListCell conversationRowHeight] - [TGMessagesStyle conversationAvatarDiameter]) / 2.0f);
     if (TGDialogListCurrentStyle())
-        return CGFloor((TGDialogListCurrentRowHeight() - TGDialogListCurrentAvatarDiameter) / 2.0f);
+        return CGFloor((TGDialogListCurrentRowHeight() - TGDialogListMaterialCardGap - TGDialogListCurrentAvatarDiameter) / 2.0f);
     return OGCompatDialogListBrandedStyle() ? 5.0f : (OGCompatDialogListClassicStyle() ? 8.0f : 7.0f);
 }
 
@@ -2025,7 +2080,7 @@ static void TGDialogListDrawAccessoryView(UIView *view)
             NSUInteger maxLines = OGCompatDialogListBrandedStyle() ? (_authorName.length == 0 ? 2 : 1) : (textFrame.size.height >= twoLineHeight ? 2 : 1);
             if (!OGCompatDialogListBrandedStyle() && maxLines == 2 && textFrame.size.height >= twoLineHeight + TGDialogListCurrentTitleLineHeight)
                 maxLines = MIN((NSUInteger)3, TGDialogListPreviewLineCount());
-            if ([TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact])
+            if (TGDialogListSingleLinePreview())
                 maxLines = 1;
             if (_maxTextLines != 0)
                 maxLines = MIN(maxLines, _maxTextLines);
@@ -2198,6 +2253,8 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
     UIFont *_pluginSavedTitleFont;
     TGStoryRingView *_storyRingView;
     UIView *_onlineDotView;
+    bool _isFirstCard;
+    bool _isLastCard;
     TGSimpleImageView *_glossyDisclosureView;
     TGSimpleImageView *_glossyGroupIconView;
     TGSimpleImageView *_telegramDisclosureView;
@@ -2208,6 +2265,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
     UIView *_accessoryContainer;
     bool _needsArrangement;
     bool _needsTextBackdropUpdate;
+    bool _isArranging;
     UITapGestureRecognizer *_avatarStoriesRecognizer;
     CALayer *_separatorLayer;
     UIImageView *_communityIndicatorView;
@@ -2336,7 +2394,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
 
 + (CGFloat)communityContentInsetForContainerWidth:(CGFloat)containerWidth
 {
-    if (TGDialogListFlatMessagesStyle())
+    if (TGDialogListFlatMessagesStyle() || TGDialogListMaterialStyle())
         return 0.0f;
     return [TGCommunityAppearance contentInsetForContainerWidth:containerWidth avatarInset:TGDialogListAvatarInset()];
 }
@@ -2714,6 +2772,20 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
                 attachmentFound = true;
                 break;
             }
+            else if (attachment.type == TGStoryMediaAttachmentType)
+            {
+                preparedText = TGDialogListStartupLocalized(@"Message.Story");
+                colorRole = 2;
+                attachmentFound = true;
+                break;
+            }
+            else if ([attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+            {
+                preparedText = [(TGStructuredMediaAttachment *)attachment chatListTextWithAttachments:attachments isChannelGroup:isChannelGroup];
+                colorRole = 2;
+                attachmentFound = true;
+                break;
+            }
             else if (attachment.type == TGPollMediaAttachmentType)
             {
                 preparedText = [(TGPollMediaAttachment *)attachment previewText];
@@ -2891,6 +2963,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
     input.classic = telegramStyle;
     input.groupIconWidth = telegramStyle && groupIcon ? TGDialogListTelegramGroupIconAdvance : 0.0f;
     input.current = current;
+    input.trailingInset = TGDialogListCurrentTrailingInset;
     input.encrypted = encrypted;
     input.muted = muted && !flatMessages;
     input.muteWidth = presentation.images.dialogMutedIcon.size.width;
@@ -2913,7 +2986,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
     else if (iosMajorVersion() > 3)
         TGDialogListPrewarmLayoutGlyphs(TGDialogListTextLayout(titleText, titleFont, titleWidth, 1, NSTextAlignmentLeft), titleWidth);
 
-    NSUInteger maxLines = [TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact] ? 1 : (branded ? (authorName.length == 0 ? 2 : 1) : (telegramStyle && authorName.length != 0 ? TGDialogListPreviewLineCount() - 1 : TGDialogListPreviewLineCount()));
+    NSUInteger maxLines = TGDialogListSingleLinePreview() ? 1 : (branded ? (authorName.length == 0 ? 2 : 1) : (telegramStyle && authorName.length != 0 ? TGDialogListPreviewLineCount() - 1 : TGDialogListPreviewLineCount()));
     if (iosMajorVersion() <= 3 && TGDialogListRequiresPackEmoji(messageText))
         TGDialogListLegacyTextLayoutForText(messageText, bodyFont, geometry.previewWidth, maxLines);
     else if (iosMajorVersion() <= 3)
@@ -3003,8 +3076,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
             }
         };
         
-        UIView *selectedView = [[UIView alloc] init];
-        self.selectedBackgroundView = selectedView;
+        [self updateSelectedBackgroundViewClass];
         
         _assetsSource = assetsSource;
 
@@ -3088,6 +3160,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
         return;
     
     _presentation = presentation;
+    [self updateSelectedBackgroundViewClass];
     _textView.titleFont = OGCompatDialogListBrandedStyle() ? TGBoldSystemFontOfSize(OGCompatDialogListBrandedTitleFontSize) : TGDialogListModernTitleFont();
     _textView.textFont = OGCompatDialogListBrandedStyle() ? TGSystemFontOfSize(OGCompatDialogListBrandedBodyFontSize) : TGDialogListModernBodyFont();
     _textView.authorNameFont = TGDialogListAuthorFont(_textView.textFont);
@@ -3125,6 +3198,14 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
         _separatorLayer.hidden = false;
         _separatorLayer.zPosition = 1.0f;
         TGDialogListApplyBadgeStyle(_unreadCountLabel, TGDialogListModernBadgeFont(), nil, CGSizeZero);
+    }
+    
+    if (TGDialogListMaterialStyle())
+    {
+        self.backgroundColor = [self preferredBackgroundColor];
+        self.selectedBackgroundView.backgroundColor = self.backgroundColor;
+        _dateLabel.textColor = presentation.pallete.secondaryTextColor;
+        _separatorLayer.hidden = true;
     }
     
     _textView.presentation = presentation;
@@ -3251,7 +3332,8 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
     _storyRingView.hidden = avatarHidden;
     _onlineDotView.hidden = !_isOnline || avatarHidden;
     UIImage *selectionImage = glossyStyle ? [TGGlossyMessagesStyle conversationSelectionImage] : (TGDialogListTelegramArtworkStyle() ? [TGPresentation classicIOS6ResourceImage:@"DialogListCellHighlighted"] : nil);
-    self.selectedBackgroundView.layer.contents = (id)selectionImage.CGImage;
+    if (!TGDialogListMaterialStyle())
+        self.selectedBackgroundView.layer.contents = (id)selectionImage.CGImage;
     if (messagesStyle)
     {
         if (_glossyDisclosureView == nil)
@@ -3266,7 +3348,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
     {
         _glossyDisclosureView.hidden = true;
         _glossyGroupIconView.hidden = true;
-        _dateLabel.textColor = UIColorRGB(0x595959);
+        _dateLabel.textColor = TGDialogListMaterialStyle() ? _presentation.pallete.secondaryTextColor : UIColorRGB(0x595959);
     }
     [self updateGlossyHighlight];
 }
@@ -3529,7 +3611,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
         
         if (TGIsPad() && _separatorLayer != nil)
         {
-            bool hidden = [self hidesSeparator] || self.selected || self.highlighted;
+            bool hidden = TGDialogListMaterialStyle() || [self hidesSeparator] || self.selected || self.highlighted;
             if (_separatorLayer.hidden != hidden)
             {
                 [CATransaction begin];
@@ -3569,7 +3651,7 @@ static void TGDialogListCellGeometryCachePut(TGDialogListCellGeometryCacheEntry 
         
         if (TGIsPad() && _separatorLayer != nil)
         {
-            bool hidden = [self hidesSeparator] || self.selected || self.highlighted;
+            bool hidden = TGDialogListMaterialStyle() || [self hidesSeparator] || self.selected || self.highlighted;
             if (_separatorLayer.hidden != hidden)
             {
                 [CATransaction begin];
@@ -3938,9 +4020,46 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
     return _presentation.images.dialogBrandedBackgroundImage;
 }
 
+- (UIColor *)materialCardColor
+{
+    return _presentation.pallete.collectionMenuCellBackgroundColor;
+}
+
+- (UIImage *)materialCardImageHighlighted:(bool)highlighted
+{
+    UIColor *color = highlighted ? _presentation.pallete.raisedSurfaceColor : [self materialCardColor];
+    return [_presentation.images dialogCardImageWithColor:color sideInset:TGDialogListMaterialCardInset gap:TGDialogListMaterialCardGap first:_isFirstCard last:_isLastCard];
+}
+
+- (void)setIsFirstCard:(bool)isFirstCard isLastCard:(bool)isLastCard
+{
+    if (_isFirstCard == isFirstCard && _isLastCard == isLastCard)
+        return;
+    _isFirstCard = isFirstCard;
+    _isLastCard = isLastCard;
+    if (!TGDialogListMaterialStyle())
+        return;
+    [self updateBrandedBackground];
+    [self setNeedsTextBackdropUpdate];
+}
+
+- (void)updateSelectedBackgroundViewClass
+{
+    Class viewClass = TGDialogListMaterialStyle() ? [UIImageView class] : [UIView class];
+    if (![self.selectedBackgroundView isMemberOfClass:viewClass])
+        self.selectedBackgroundView = [[viewClass alloc] init];
+}
+
 - (void)updateBrandedBackground
 {
     UIImage *image = [self brandedBackgroundImage];
+    if (TGDialogListMaterialStyle())
+    {
+        image = [self materialCardImageHighlighted:false];
+        [self updateSelectedBackgroundViewClass];
+        ((UIImageView *)self.selectedBackgroundView).image = [self materialCardImageHighlighted:true];
+        _onlineDotView.layer.borderColor = [self materialCardColor].CGColor;
+    }
     if (image == nil)
     {
         if (_brandedBackgroundView != nil && self.backgroundView == _brandedBackgroundView)
@@ -3968,7 +4087,8 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
 - (void)setNeedsTextBackdropUpdate
 {
     _needsTextBackdropUpdate = true;
-    [self setNeedsLayout];
+    if (!_isArranging)
+        [self setNeedsLayout];
 }
 
 - (void)updateTextBackdrop
@@ -3989,6 +4109,11 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
                 CGRect backgroundFrame = _brandedBackgroundView.frame;
                 image = _brandedBackgroundView.image;
                 imageFrame = CGRectMake(0.0f, backgroundFrame.origin.y - _wrapView.frame.origin.y - textFrame.origin.y, textFrame.size.width, backgroundFrame.size.height);
+                if (TGDialogListMaterialStyle())
+                {
+                    imageFrame.origin.x = backgroundFrame.origin.x - _wrapView.frame.origin.x - textFrame.origin.x;
+                    imageFrame.size.width = backgroundFrame.size.width;
+                }
             }
         }
     }
@@ -4007,6 +4132,8 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
         return _presentation.pallete.backgroundColor;
     if ([self brandedBackgroundImage] != nil)
         return [TGPresentation brandedIOS6DialogCellBackgroundColor];
+    if (TGDialogListMaterialStyle())
+        return _presentation.pallete.collectionMenuBackgroundColor;
     return _pinnedToTop || _isAd || _isSavedMessages == 2 ? _presentation.pallete.dialogPinnedBackgroundColor : _presentation.pallete.backgroundColor;
 }
 
@@ -4660,6 +4787,39 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
                             _hideAuthorName = true;
                             break;
                         }
+                        case TGMessageActionCopyProtectionToggle:
+                        case TGMessageActionCopyProtectionRequest:
+                        {
+                            _messageText = [TGCopyProtection serviceTextForAction:actionAttachment outgoing:_authorIsSelf peerId:_conversationId];
+                            _messageTextColor = actionTextColor;
+                            attachmentFound = true;
+                            _hideAuthorName = true;
+                            break;
+                        }
+                        case TGMessageActionTodoCompletions:
+                        case TGMessageActionTodoTasksAppended:
+                        case TGMessageActionGiveawayLaunched:
+                        case TGMessageActionGiveawayFinished:
+                        case TGMessageActionChatThemeChanged:
+                        case TGMessageActionChatWallpaperChanged:
+                        case TGMessageActionSuggestedPostApproval:
+                        case TGMessageActionSuggestedPostSuccess:
+                        case TGMessageActionSuggestedPostRefund:
+                        {
+                            _messageText = [TGStructuredServiceMessage plainTextForAction:actionAttachment attachments:_messageAttachments peerId:_conversationId outgoing:_authorIsSelf authorName:_authorName];
+                            _messageTextColor = actionTextColor;
+                            attachmentFound = true;
+                            _hideAuthorName = true;
+                            break;
+                        }
+                        case TGMessageActionSuggestedPhoto:
+                        {
+                            _messageText = TGLocalized(@"Notification.SuggestedProfilePhoto");
+                            _messageTextColor = actionTextColor;
+                            attachmentFound = true;
+                            _hideAuthorName = true;
+                            break;
+                        }
                         case TGMessageActionPaidMessagesPrice:
                         case TGMessageActionNoPaidMessagesTokenUsed:
                         {
@@ -4805,6 +4965,20 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
                 else if (attachment.type == TGContactMediaAttachmentType)
                 {
                     _messageText = TGLocalized(@"Message.Contact");
+                    _messageTextColor = mediaTextColor;
+                    attachmentFound = true;
+                    break;
+                }
+                else if (attachment.type == TGStoryMediaAttachmentType)
+                {
+                    _messageText = TGLocalized(@"Message.Story");
+                    _messageTextColor = mediaTextColor;
+                    attachmentFound = true;
+                    break;
+                }
+                else if ([attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+                {
+                    _messageText = [(TGStructuredMediaAttachment *)attachment chatListTextWithAttachments:_messageAttachments isChannelGroup:_isChannelGroup];
                     _messageTextColor = mediaTextColor;
                     attachmentFound = true;
                     break;
@@ -5007,6 +5181,22 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
         _textView.mediaIcon = _mediaIcon;
         needsTextDisplay = true;
         needsLayout = true;
+    }
+    if (TGDialogListMaterialStyle())
+    {
+        UIFont *titleFont = totalUnreadCount > 0 || _unreadMark ? TGDialogListMaterialUnreadTitleFont() : TGDialogListModernTitleFont();
+        if (![_textView.titleFont isEqual:titleFont])
+        {
+            _textView.titleFont = titleFont;
+            needsTextDisplay = true;
+            needsLayout = true;
+        }
+        if (renderedAuthorName.length != 0)
+        {
+            renderedAuthorName = [renderedAuthorName stringByAppendingString:@":"];
+            if (renderedAuthorColor == self.presentation.pallete.dialogNameColor)
+                renderedAuthorColor = self.presentation.pallete.accentColor;
+        }
     }
     if (!TGDialogListObjectsEqual(_textView.authorName, renderedAuthorName))
     {
@@ -5422,6 +5612,14 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
         [self bringSubviewToFront:_communityIndicatorView];
 
     CGRect frame = CGRectMake(self.contentView.frame.origin.x, 0.0f, width, size.height);
+    if (TGDialogListMaterialStyle())
+    {
+        CGFloat barWidth = MIN(width, 3.0f);
+        CGFloat barInset = CGFloor((size.height - TGDialogListMaterialCardGap) / 4.0f);
+        frame = CGRectMake(frame.origin.x + CGFloor((TGDialogListMaterialCardInset - barWidth) / 2.0f), barInset, barWidth, size.height - TGDialogListMaterialCardGap - barInset * 2.0f);
+    }
+    _communityIndicatorView.layer.cornerRadius = TGDialogListMaterialStyle() ? frame.size.width / 2.0f : 0.0f;
+    _communityIndicatorView.layer.masksToBounds = TGDialogListMaterialStyle();
     if (!CGRectEqualToRect(_communityIndicatorView.frame, frame))
         _communityIndicatorView.frame = frame;
 }
@@ -5517,7 +5715,11 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
     if (_needsTextBackdropUpdate)
         [self updateTextBackdrop];
     _needsArrangement = false;
+    _isArranging = true;
     [self layoutCellSubviews];
+    _isArranging = false;
+    if (_needsTextBackdropUpdate)
+        [self updateTextBackdrop];
 }
 
 - (bool)performPreparationStep
@@ -5887,6 +6089,7 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
         input.classic = telegramStyle;
         input.groupIconWidth = [self telegramGroupIconVisible] ? TGDialogListTelegramGroupIconAdvance : 0.0f;
         input.current = currentStyle;
+        input.trailingInset = TGDialogListCurrentTrailingInset;
         input.encrypted = _isEncrypted;
         input.muted = _isMuted && !flatMessagesStyle;
         input.muteWidth = _presentation.images.dialogMutedIcon.size.width;
@@ -5927,7 +6130,7 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
         
         TG_TIMESTAMP_MEASURE(cellLayout);
         
-        CGFloat checkmarkY = currentStyle ? OGInterfaceMetric(13.0f) : (OGCompatDialogListBrandedStyle() ? 31.0f : 13.0f);
+        CGFloat checkmarkY = currentStyle ? TGDialogListCurrentCheckmarkTop : (OGCompatDialogListBrandedStyle() ? 31.0f : 13.0f);
         CGFloat deliveryStatusOrigin = dateFrame.origin.x - TGDialogListCurrentDeliveryStatusWidth;
         CGRect deliveredFrame = currentStyle ? CGRectMake(deliveryStatusOrigin + CGFloor((TGDialogListCurrentDeliveryStatusWidth - 14.0f) / 2.0f), checkmarkY, 14, 11) : CGRectMake(dateFrame.origin.x - 16, checkmarkY, 14, 11);
         if (!CGRectEqualToRect(_deliveredCheckmark.frame, deliveredFrame))
@@ -6042,13 +6245,27 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
                 authorNameY = 26.0f;
             _textView.authorNameFrame = CGRectMake(contentOriginX, authorNameY, geometry.authorWidth, classicTextLayout || currentStyle || flatMessagesStyle ? brandedBodyHeight : 20.0f);
             
-            CGFloat authorLineHeight = classicTextLayout ? brandedBodyHeight : (currentStyle ? OGInterfaceMetric(17.0f) : 12.0f);
-            messageRect.origin.y += classicTextLayout || currentStyle ? authorLineHeight : telegramStyle ? TGDialogListTelegramAuthorHeight : (iosMajorVersion() >= 7 ? (16 + TGScreenPixel) : 17);
-            messageRect.size.height -= authorLineHeight;
-            if (flatMessagesStyle)
+            if (TGDialogListMaterialStyle())
             {
-                messageRect.origin.y = flatMessageY + [TGMessagesStyle conversationSummaryLineHeight];
-                messageRect.size.height = size.height - messageRect.origin.y - 3.0f;
+                CGFloat authorTextWidth = CGCeil(TGDialogListCachedTextMetric(_textView.authorName, _textView.authorNameFont, 0.0f, 1, 0).width) + 1.0f;
+                CGFloat authorWidth = MIN(authorTextWidth, CGFloor(messageRect.size.width * TGDialogListMaterialAuthorShare));
+                CGFloat authorAdvance = MIN(messageRect.size.width, authorWidth + TGDialogListMaterialAuthorSpacing);
+                CGFloat authorX = TGIsRTL() ? CGRectGetMaxX(messageRect) - authorWidth : messageRect.origin.x;
+                _textView.authorNameFrame = CGRectMake(authorX, messageRect.origin.y, authorWidth, brandedBodyHeight);
+                messageRect.size.width -= authorAdvance;
+                if (!TGIsRTL())
+                    messageRect.origin.x += authorAdvance;
+            }
+            else
+            {
+                CGFloat authorLineHeight = classicTextLayout ? brandedBodyHeight : (currentStyle ? OGInterfaceMetric(17.0f) : 12.0f);
+                messageRect.origin.y += classicTextLayout || currentStyle ? authorLineHeight : telegramStyle ? TGDialogListTelegramAuthorHeight : (iosMajorVersion() >= 7 ? (16 + TGScreenPixel) : 17);
+                messageRect.size.height -= authorLineHeight;
+                if (flatMessagesStyle)
+                {
+                    messageRect.origin.y = flatMessageY + [TGMessagesStyle conversationSummaryLineHeight];
+                    messageRect.size.height = size.height - messageRect.origin.y - 3.0f;
+                }
             }
         }
 
@@ -6092,7 +6309,7 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
                     }
                 }
             }
-            else if (!authorVisible && ![TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact] && tagsY + tagsHeight <= size.height - 3.0f)
+            else if (!authorVisible && !TGDialogListSingleLinePreview() && tagsY + tagsHeight <= size.height - 3.0f)
             {
                 maxTextLines = 1;
                 CGFloat tagsWidth = TGDialogListFolderTagsLayout(_folderTags, messageRect.size.width, nil);
@@ -6333,7 +6550,7 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
 }
 
 - (void)setSwipeActionsEnabled:(bool)enabled {
-    [_wrapView setCommunitySwipeEnabled:!enabled && _linkedCommunityId != 0];
+    [_wrapView setCommunitySwipeEnabled:!enabled && !TGDialogListMaterialStyle() && _linkedCommunityId != 0];
     [_wrapView setSwipeGesturesEnabled:enabled];
 }
 
@@ -6360,6 +6577,11 @@ static NSArray *editingButtonTypes(bool muted, bool pinnable, bool pinned, bool 
 - (CGRect)textContentFrame
 {
     return self.bounds;
+}
+
+- (CGRect)avatarContentFrame
+{
+    return [_avatarView convertRect:_avatarView.bounds toView:self];
 }
 
 - (CGRect)pluginDecorationAvatarRect

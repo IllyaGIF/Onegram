@@ -24,6 +24,7 @@ extern "C" {
 bool TGFlatControlsEnabled(void);
 UIControl<TGSwitchControl> *TGSwitchControlCreate(void);
 CGFloat TGSwitchControlWidth(void);
+UISlider *TGSliderControlCreate(void);
 void TGFlatControlsApplySliderStyle(UISlider *slider, UIColor *accentColor, UIColor *trackColor);
 
 #ifdef __cplusplus

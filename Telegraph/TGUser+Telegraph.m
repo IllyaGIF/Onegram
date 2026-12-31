@@ -195,6 +195,8 @@ int extractUserLinkFromUpdate(TLUpdate$updateContactLink *linkUpdate)
             self.minimalRepresentation = concreteUser.flags & (1 << 20);
             self.botInlineGeo = concreteUser.flags & (1 << 21);
             self.emojiStatusId = concreteUser.emojiStatusId;
+            self.emojiStatusCollectibleId = concreteUser.emojiStatusCollectibleId;
+            self.emojiStatusUntil = concreteUser.emojiStatusUntil;
             self.nameColorId = concreteUser.nameColorId;
             if (!(concreteUser.flags & (1 << 20)) && !(concreteUser.flags & (1 << 10)))
                 [TGOnegramContactStatusStore setContact:(concreteUser.flags & (1 << 11)) != 0 mutual:(concreteUser.flags & (1 << 12)) != 0 forUserId:uid];

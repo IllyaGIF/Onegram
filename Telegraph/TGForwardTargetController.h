@@ -16,6 +16,7 @@
 @property (nonatomic) bool skipConfirmation;
 @property (nonatomic) bool doNothing;
 @property (nonatomic, strong) NSSet *completeGroups;
+@property (nonatomic, copy) void (^willSendToTarget)(void);
 
 - (id)initWithForwardMessages:(NSArray *)forwardMessages sendMessages:(NSArray *)sendMessages shareLink:(NSDictionary *)shareLink showSecretChats:(bool)showSecretChats;
 - (id)initWithSelectBlockTarget;

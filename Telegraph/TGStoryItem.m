@@ -1,7 +1,9 @@
 #import "TGStoryItem.h"
+#import "TGFormattedCaption.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
+#import "TGStoryAudience.h"
 #import "TGTLDynamic.h"
 #import "TGImageMediaAttachment+Telegraph.h"
 #import "TGDocumentMediaAttachment+Telegraph.h"
@@ -41,11 +43,13 @@ NSString *TGStoryReactionEmoticon(TGTLDynamicObject *reaction)
 @property (nonatomic) bool closeFriends;
 @property (nonatomic) bool contacts;
 @property (nonatomic) bool selectedContacts;
+@property (nonatomic, strong) TGStoryAudience *audience;
 @property (nonatomic) bool outgoing;
 @property (nonatomic) bool noforwards;
 @property (nonatomic) bool edited;
 @property (nonatomic) bool min;
 @property (nonatomic, strong) NSString *caption;
+@property (nonatomic, strong) NSArray *captionEntities;
 @property (nonatomic, strong) TGImageMediaAttachment *image;
 @property (nonatomic, strong) TGVideoMediaAttachment *video;
 @property (nonatomic, strong) TGDocumentMediaAttachment *videoDocument;
@@ -94,11 +98,14 @@ NSString *TGStoryReactionEmoticon(TGTLDynamicObject *reaction)
     item.closeFriends = [object flag:@"close_friends"];
     item.contacts = [object flag:@"contacts"];
     item.selectedContacts = [object flag:@"selected_contacts"];
+    if ([object field:@"privacy"] != nil)
+        item.audience = [TGStoryAudience audienceWithServerRules:[object arrayField:@"privacy"]];
     item.outgoing = [object flag:@"out"];
     item.noforwards = [object flag:@"noforwards"];
     item.edited = [object flag:@"edited"];
     item.min = [object flag:@"min"];
     item.caption = [object stringField:@"caption"];
+    item.captionEntities = [TGFormattedCaption entitiesFromServerObjects:[object arrayField:@"entities"]];
 
     TGTLDynamicObject *views = [object objectField:@"views"];
     if (views != nil)
@@ -202,6 +209,7 @@ NSString *TGStoryReactionEmoticon(TGTLDynamicObject *reaction)
     item.edited = _edited;
     item.min = _min;
     item.caption = _caption;
+    item.captionEntities = _captionEntities;
     item.image = _image;
     item.video = _video;
     item.videoDocument = _videoDocument;

@@ -37,6 +37,7 @@ struct VLMuxStream {
     int rejected;
     int cancelled;
     int closed;
+    int relaying;
 };
 
 struct VLMuxClient {
@@ -267,6 +268,44 @@ static void *VLMuxServe(void *context)
     return NULL;
 }
 
+static int VLMuxClientUsable(VLMuxClient *client, int64_t now)
+{
+    int usable;
+    pthread_mutex_lock(&client->lock);
+    usable = client->state != VLMuxStateFailed && client->leftUsage != 0 && client->leftRequests > 0 &&
+        (!client->unreusableAt || now <= client->unreusableAt) &&
+        (client->state == VLMuxStateConnecting || OGCoreH2CanOpen(client->connection));
+    pthread_mutex_unlock(&client->lock);
+    return usable;
+}
+
+static void VLMuxClientRetire(VLMuxClient *client)
+{
+    int idle;
+    int descriptor = -1;
+    pthread_mutex_lock(&client->lock);
+    client->listed = 0;
+    idle = !client->running && !client->streamCount && client->state == VLMuxStateReady;
+    if (idle && client->stream.descriptor) descriptor = client->stream.descriptor(client->stream.context);
+    pthread_mutex_unlock(&client->lock);
+    if (descriptor >= 0) shutdown(descriptor, SHUT_RDWR);
+    VLMuxClientUnreference(client);
+}
+
+static void VLMuxPoolSweep(VLMuxPool *pool, int64_t now)
+{
+    for (size_t i = 0; i < pool->clientCount;) {
+        VLMuxClient *client = pool->clients[i];
+        if (VLMuxClientUsable(client, now)) {
+            i++;
+            continue;
+        }
+        memmove(pool->clients + i, pool->clients + i + 1, (pool->clientCount - i - 1) * sizeof(*pool->clients));
+        pool->clientCount--;
+        VLMuxClientRetire(client);
+    }
+}
+
 VLMuxPool *VLMuxPoolShared(const char *identity, const VLMuxLimits *limits)
 {
     VLMuxPool *pool = NULL;
@@ -274,6 +313,11 @@ VLMuxPool *VLMuxPoolShared(const char *identity, const VLMuxLimits *limits)
     pthread_mutex_lock(&VLMuxRegistryLock);
     for (int i = 0; i < VLMuxPoolLimit && !pool; i++) {
         VLMuxPool *candidate = VLMuxRegistry[i];
+        if (candidate) {
+            pthread_mutex_lock(&candidate->lock);
+            VLMuxPoolSweep(candidate, VLMuxNow());
+            pthread_mutex_unlock(&candidate->lock);
+        }
         if (!candidate) {
             if (vacant < 0) vacant = i;
         } else if (strcmp(candidate->identity, identity) == 0) {
@@ -342,30 +386,6 @@ void VLMuxPoolSetClassic(VLMuxPool *pool)
     pthread_mutex_unlock(&pool->lock);
 }
 
-static int VLMuxClientUsable(VLMuxClient *client, int64_t now)
-{
-    int usable;
-    pthread_mutex_lock(&client->lock);
-    usable = client->state != VLMuxStateFailed && client->leftUsage != 0 && client->leftRequests > 0 &&
-        (!client->unreusableAt || now <= client->unreusableAt) &&
-        (client->state == VLMuxStateConnecting || OGCoreH2CanOpen(client->connection));
-    pthread_mutex_unlock(&client->lock);
-    return usable;
-}
-
-static void VLMuxClientRetire(VLMuxClient *client)
-{
-    int idle;
-    int descriptor = -1;
-    pthread_mutex_lock(&client->lock);
-    client->listed = 0;
-    idle = !client->running && !client->streamCount && client->state == VLMuxStateReady;
-    if (idle && client->stream.descriptor) descriptor = client->stream.descriptor(client->stream.context);
-    pthread_mutex_unlock(&client->lock);
-    if (descriptor >= 0) shutdown(descriptor, SHUT_RDWR);
-    VLMuxClientUnreference(client);
-}
-
 static VLMuxClient *VLMuxClientCreate(VLMuxPool *pool)
 {
     VLMuxClient *client = calloc(1, sizeof(*client));
@@ -411,16 +431,7 @@ VLMuxClient *VLMuxPoolAcquire(VLMuxPool *pool, int *dial)
     int64_t now = VLMuxNow();
     *dial = 0;
     pthread_mutex_lock(&pool->lock);
-    for (size_t i = 0; i < pool->clientCount;) {
-        VLMuxClient *client = pool->clients[i];
-        if (VLMuxClientUsable(client, now)) {
-            i++;
-            continue;
-        }
-        memmove(pool->clients + i, pool->clients + i + 1, (pool->clientCount - i - 1) * sizeof(*pool->clients));
-        pool->clientCount--;
-        VLMuxClientRetire(client);
-    }
+    VLMuxPoolSweep(pool, now);
     candidates = pool->clientCount ? malloc(pool->clientCount * sizeof(*candidates)) : NULL;
     if (pool->clientCount && candidates && !(pool->connections > 0 && pool->clientCount < (size_t)pool->connections)) {
         for (size_t i = 0; i < pool->clientCount; i++) {
@@ -568,6 +579,7 @@ static VLMuxStream *VLMuxStreamCreate(VLMuxClient *client, int detached, int obs
 
 static int32_t VLMuxRegister(VLMuxClient *client, VLMuxStream *stream, VLMuxStream *leader, const OGCoreH2Header *headers, size_t count, int endStream)
 {
+    if (!VLMuxWaitOpen(client)) return -1;
     if (client->streamCount == client->streamCapacity) {
         size_t capacity = client->streamCapacity ? client->streamCapacity * 2 : 16;
         VLMuxStream **streams = realloc(client->streams, capacity * sizeof(*streams));
@@ -575,7 +587,6 @@ static int32_t VLMuxRegister(VLMuxClient *client, VLMuxStream *stream, VLMuxStre
         client->streams = streams;
         client->streamCapacity = capacity;
     }
-    if (!VLMuxWaitOpen(client)) return -1;
     stream->identifier = OGCoreH2Request(client->connection, headers, count, endStream, leader != NULL);
     if (stream->identifier <= 0) {
         if (OGCoreH2Failed(client->connection)) VLMuxCollapse(client);
@@ -688,7 +699,7 @@ ssize_t VLMuxReceive(VLMuxStream *stream, uint8_t *bytes, size_t capacity)
         pthread_mutex_unlock(&client->lock);
         if (received != OGCoreStreamAgain) return received;
         if (VLMuxRejected(stream)) return -1;
-        if (waited) return OGCoreStreamAgain;
+        if (waited || stream->relaying) return OGCoreStreamAgain;
         received = recv(stream->notify[0], &mark, 1, MSG_PEEK);
         if (received == 0) return -1;
         if (received < 0 && errno != EINTR) return -1;
@@ -714,6 +725,11 @@ int VLMuxGRPCStatus(VLMuxStream *stream)
     status = client->connection ? OGCoreH2GRPCStatus(client->connection, stream->identifier) : -1;
     pthread_mutex_unlock(&client->lock);
     return status;
+}
+
+void VLMuxStartRelay(VLMuxStream *stream)
+{
+    stream->relaying = 1;
 }
 
 int VLMuxDescriptor(VLMuxStream *stream)

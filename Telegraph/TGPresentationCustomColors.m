@@ -17,6 +17,9 @@
 static NSString *const TGPresentationCustomColorsDefaultsKey = @"Onegram.Appearance.CustomColors";
 static NSString *const TGPresentationCustomColorsThemeDefaultsKey = @"Onegram.Appearance.ThemeColors";
 static NSString *const TGPresentationCustomColorsThemeIdentifiersDefaultsKey = @"Onegram.Appearance.ThemeColorIdentifiers";
+static NSString *const TGPresentationCustomColorsTonalDefaultsKey = @"Onegram.Appearance.TonalColors";
+static NSString *const TGPresentationCustomColorsTonalDayKey = @"day";
+static NSString *const TGPresentationCustomColorsTonalNightKey = @"night";
 static const char *TGPresentationCustomColorsClassPrefix = "TGCustomColors_";
 static const NSUInteger TGPresentationColorParameterMaxKeys = 28;
 
@@ -104,6 +107,7 @@ static pthread_mutex_t TGPresentationCustomColorsMutex = PTHREAD_MUTEX_INITIALIZ
 static NSDictionary *TGPresentationCustomColorsStorage = nil;
 static NSDictionary *TGPresentationCustomColorsThemeStorage = nil;
 static NSDictionary *TGPresentationCustomColorsThemeIdentifiers = nil;
+static NSDictionary *TGPresentationCustomColorsTonalStorage = nil;
 static NSUInteger TGPresentationCustomColorsPreviewCounter = 0;
 static CFMutableDictionaryRef TGPresentationCustomColorsResolved = NULL;
 static NSMutableDictionary *TGPresentationCustomColorsSubclasses = nil;
@@ -154,6 +158,25 @@ static NSDictionary *TGPresentationCustomColorsLoadThemeStorage(void)
         TGPresentationCustomColorsThemeStorage = [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
     }
     return TGPresentationCustomColorsThemeStorage;
+}
+
+static NSDictionary *TGPresentationCustomColorsLoadTonalStorage(void)
+{
+    if (TGPresentationCustomColorsTonalStorage == nil)
+    {
+        NSDictionary *stored = [[NSUserDefaults standardUserDefaults] objectForKey:TGPresentationCustomColorsTonalDefaultsKey];
+        TGPresentationCustomColorsTonalStorage = [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
+    }
+    return TGPresentationCustomColorsTonalStorage;
+}
+
+static NSDictionary *TGPresentationCustomColorsTonalColorsLocked(NSString *baseName)
+{
+    if (TGPresentationCustomColorsLoadTonalStorage().count == 0 || [TGPresentation classicThemeStyle] || [TGPresentation messagesStyle])
+        return nil;
+    TGPresentationPallete *pallete = [[NSClassFromString(baseName) alloc] init];
+    NSDictionary *colors = TGPresentationCustomColorsLoadTonalStorage()[pallete.isDark ? TGPresentationCustomColorsTonalNightKey : TGPresentationCustomColorsTonalDayKey];
+    return [colors isKindOfClass:[NSDictionary class]] ? colors : nil;
 }
 
 static NSDictionary *TGPresentationCustomColorsLoadThemeIdentifiers(void)
@@ -226,6 +249,7 @@ static CFMutableDictionaryRef TGPresentationCustomColorsCreateMapLocked(NSString
 {
     CFMutableDictionaryRef map = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, &kCFTypeDictionaryValueCallBacks);
     TGPresentationCustomColorsFillThemeColors(map, TGPresentationCustomColorsLoadThemeStorage()[TGPresentationCustomColorsStorageName(baseName)]);
+    TGPresentationCustomColorsFillThemeColors(map, TGPresentationCustomColorsTonalColorsLocked(baseName));
     NSDictionary *themeColors = TGPresentationCustomColorsStoredColorsLocked(TGPresentationCustomColorsStorageKeyLocked(baseName));
     if (themeColors != nil)
     {
@@ -430,7 +454,7 @@ static Class TGPresentationCustomColorsSubclass(Class baseClass)
     NSString *baseName = NSStringFromClass(baseClass);
     NSDictionary *userColors = TGPresentationCustomColorsStoredColorsLocked(TGPresentationCustomColorsStorageKeyLocked(baseName));
     NSDictionary *themeColors = TGPresentationCustomColorsLoadThemeStorage()[TGPresentationCustomColorsStorageName(baseName)];
-    bool hasColors = userColors.count != 0 || ([themeColors isKindOfClass:[NSDictionary class]] && themeColors.count != 0) || TGPresentationCustomColorsPluginColors.count != 0;
+    bool hasColors = userColors.count != 0 || ([themeColors isKindOfClass:[NSDictionary class]] && themeColors.count != 0) || TGPresentationCustomColorsPluginColors.count != 0 || TGPresentationCustomColorsTonalColorsLocked(baseName).count != 0;
     pthread_mutex_unlock(&TGPresentationCustomColorsMutex);
     if (!hasColors && !TGPresentationCustomColorsSeparatorsHidden())
         return pallete;
@@ -638,6 +662,46 @@ static Class TGPresentationCustomColorsSubclass(Class baseClass)
     if (subclass != Nil && object_getClass(pallete) == baseClass)
         object_setClass(pallete, subclass);
     return pallete;
+}
+
++ (bool)tonalColorsActive
+{
+    pthread_mutex_lock(&TGPresentationCustomColorsMutex);
+    bool active = TGPresentationCustomColorsLoadTonalStorage().count != 0;
+    pthread_mutex_unlock(&TGPresentationCustomColorsMutex);
+    return active;
+}
+
++ (NSDictionary *)tonalColorsForDarkAppearance:(bool)dark
+{
+    pthread_mutex_lock(&TGPresentationCustomColorsMutex);
+    NSDictionary *colors = TGPresentationCustomColorsLoadTonalStorage()[dark ? TGPresentationCustomColorsTonalNightKey : TGPresentationCustomColorsTonalDayKey];
+    pthread_mutex_unlock(&TGPresentationCustomColorsMutex);
+    return colors;
+}
+
++ (void)setTonalColorsForDayAppearance:(NSDictionary *)dayColors nightAppearance:(NSDictionary *)nightColors
+{
+    NSDictionary *storage = dayColors.count != 0 && nightColors.count != 0 ? @{TGPresentationCustomColorsTonalDayKey: dayColors, TGPresentationCustomColorsTonalNightKey: nightColors} : @{};
+    pthread_mutex_lock(&TGPresentationCustomColorsMutex);
+    TGPresentationCustomColorsTonalStorage = storage;
+    pthread_mutex_unlock(&TGPresentationCustomColorsMutex);
+    [self invalidateResolvedColors];
+
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (storage.count == 0)
+        [defaults removeObjectForKey:TGPresentationCustomColorsTonalDefaultsKey];
+    else
+        [defaults setObject:storage forKey:TGPresentationCustomColorsTonalDefaultsKey];
+    [defaults synchronize];
+}
+
++ (void)invalidateResolvedColors
+{
+    pthread_mutex_lock(&TGPresentationCustomColorsMutex);
+    for (NSString *baseName in TGPresentationCustomColorsSubclasses)
+        TGPresentationCustomColorsInvalidateLocked(baseName);
+    pthread_mutex_unlock(&TGPresentationCustomColorsMutex);
 }
 
 + (void)setPluginColors:(NSDictionary *)colors

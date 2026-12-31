@@ -14,6 +14,7 @@ typedef NS_ENUM(NSInteger, VLProbeResult) {
 - (instancetype)initWithConfig:(VLESSConfig *)config;
 @property (nonatomic, readonly) VLESSConfig *config;
 @property (nonatomic, readonly) NSString *lastFailure;
+@property (nonatomic, assign) BOOL quiet;
 - (void)cancel;
 
 + (NSString *)descriptionForConnectFailure:(NSInteger)failure;

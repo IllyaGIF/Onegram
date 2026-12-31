@@ -54,6 +54,8 @@ typedef struct {
     uint32_t historyCount;
     uint32_t historyNext;
     OGCrashSessionSample history[OG_CRASH_SESSION_HISTORY_CAPACITY];
+    uint64_t footprintBytes;
+    uint64_t availableBytes;
 } OGCrashSessionRecord;
 
 static inline bool OGCrashSessionHistoryValid(const OGCrashSessionRecord *record)
@@ -120,7 +122,7 @@ static inline bool OGCrashSessionRead(const char *path, OGCrashSessionRecord *re
     } while (trailing < 0 && errno == EINTR);
     close(fd);
     size_t bytesRead = sizeof(*record) - remaining;
-    bool complete = bytesRead == sizeof(*record) && OGCrashSessionHistoryValid(record);
+    bool complete = (bytesRead == sizeof(*record) || bytesRead == offsetof(OGCrashSessionRecord, footprintBytes)) && OGCrashSessionHistoryValid(record);
     bool previousLayout = bytesRead == offsetof(OGCrashSessionRecord, sampledAt) || bytesRead == offsetof(OGCrashSessionRecord, heapBytes);
     return (complete || previousLayout) && trailing == 0 && record->signature == OG_CRASH_SESSION_SIGNATURE &&
         record->startedAt != 0 && record->lastActiveAt != 0 &&

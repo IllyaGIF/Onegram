@@ -10,6 +10,7 @@
 #import "TGConversation+Telegraph.h"
 #import "TGMessage+Telegraph.h"
 
+#import "TGPostSearchSignals.h"
 #import "TGRecentHashtagsSignal.h"
 
 #import "TGDialogListRecentPeers.h"
@@ -125,7 +126,27 @@ static int64_t TGSearchResultPeerId(id item)
             }];
         }
         
-        return [[SSignal combineSignals:@[searchDialogsSignal, searchUsersSignal, searchMessagesSignal]] map:^id (NSArray *results)
+        SSignal *searchPostsSignal = [SSignal single:@[]];
+        if (includeMessages && [self isHashtagQuery:query])
+        {
+            SSignal *remotePostsSignal = [[[[TGPostSearchSignals postsWithHashtag:query nextRate:0 lastPost:nil limit:10] delay:0.15 onQueue:[SQueue concurrentDefaultQueue]] map:^id (TGPostSearchPage *page)
+            {
+                NSMutableArray *result = [[NSMutableArray alloc] init];
+                for (TGConversation *post in page.posts)
+                {
+                    id mappedPost = itemMapping(post);
+                    if (mappedPost != nil)
+                        [result addObject:mappedPost];
+                }
+                return result;
+            }] catch:^SSignal *(__unused id error)
+            {
+                return [SSignal single:@[]];
+            }];
+            searchPostsSignal = [searchPostsSignal then:remotePostsSignal];
+        }
+        
+        return [[SSignal combineSignals:@[searchDialogsSignal, searchUsersSignal, searchMessagesSignal, searchPostsSignal]] map:^id (NSArray *results)
         {
             NSMutableArray *localResults = [[NSMutableArray alloc] initWithArray:results[0]];
             NSMutableSet *localPeerIds = [[NSMutableSet alloc] init];
@@ -147,9 +168,14 @@ static int64_t TGSearchResultPeerId(id item)
                 if (![localPeerIds containsObject:@(TGSearchResultPeerId(item))])
                     [globalResults addObject:item];
             }
-            return @{@"dialogs": localResults, @"global": globalResults, @"messages": results[2]};
+            return @{@"dialogs": localResults, @"global": globalResults, @"messages": results[2], @"posts": results[3]};
         }];
     }
+}
+
++ (bool)isHashtagQuery:(NSString *)query
+{
+    return query.length > 1 && ([query hasPrefix:@"#"] || [query hasPrefix:@"$"]) && [query rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location == NSNotFound;
 }
 
 + (SSignal *)searchMessages:(NSString *)query peerId:(int64_t)peerId accessHash:(int64_t)accessHash userId:(int64_t)userId maxId:(int32_t)maxId limit:(int32_t)limit itemMapping:(id (^)(id))itemMapping

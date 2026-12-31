@@ -1,4 +1,6 @@
 #import "TGPluginHost.h"
+#import "TGOnegramSettings.h"
+#import "TGIconBadge.h"
 
 #if OG_PLUGINS_AVAILABLE
 
@@ -515,6 +517,26 @@ static UIViewController *TGPluginHostPresentedController(UIViewController *contr
             finish(nil, 403, @"PLUGIN_PROTECTED_REQUEST");
         return nil;
     }
+    NSString *sensitiveMethod = [TGOnegramSettings boolForKey:TGOnegramSettingPluginsConfirmSensitive] ? [TGTLDynamicRpc sensitiveMethodNameForPayload:payload] : nil;
+    if (sensitiveMethod == nil)
+        return [self sendRequest:payload flags:flags completion:finish];
+    NSData *confirmedPayload = [payload copy];
+    TGDispatchOnMainThread(^
+    {
+        NSString *message = [[NSString alloc] initWithFormat:TGLocalized(@"OnegramPlugins.SensitiveRequest"), sensitiveMethod];
+        [TGCustomAlertView presentAlertWithTitle:TGLocalized(@"OnegramPlugins.SensitiveRequestTitle") message:message cancelButtonTitle:TGLocalized(@"OnegramPlugins.SensitiveRequestDecline") okButtonTitle:TGLocalized(@"OnegramPlugins.SensitiveRequestAllow") completionBlock:^(bool allowed)
+        {
+            if (allowed && account == [self selectedAccountIndex])
+                [self sendRequest:confirmedPayload flags:flags completion:finish];
+            else if (finish != nil)
+                finish(nil, allowed ? 400 : 403, allowed ? @"ACCOUNT_NOT_CONNECTED" : @"PLUGIN_REQUEST_DECLINED");
+        }];
+    });
+    return nil;
+}
+
+- (id)sendRequest:(NSData *)payload flags:(NSInteger)flags completion:(void (^)(NSData *response, int32_t errorCode, NSString *errorDescription))finish
+{
     MTRequest *request = [[MTRequest alloc] init];
     TGPluginHostRequestMetadata *metadata = [[TGPluginHostRequestMetadata alloc] initWithFlags:flags];
     [request setPayload:payload metadata:metadata responseParser:^id(NSData *data)
@@ -895,7 +917,7 @@ static UIViewController *TGPluginHostPresentedController(UIViewController *contr
         dispatch_async(dispatch_get_main_queue(), ^
         {
             UIApplication *application = [UIApplication sharedApplication];
-            [application setApplicationIconBadgeNumber:unreadCount];
+            [TGIconBadge updateWithUnreadChatsCount:unreadCount];
             if (unreadCount == 0)
                 OGPlatformCancelAllLocalNotifications(application);
         });

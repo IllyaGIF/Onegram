@@ -9,6 +9,8 @@
 @property (nonatomic, copy) void (^deleteStickerPack)();
 @property (nonatomic, copy) void (^addStickerPack)();
 
+@property (nonatomic) bool hidesStickerCount;
+
 + (NSString *)previewUriForDocument:(TGDocumentMediaAttachment *)document;
 - (void)setStickerPack:(TGStickerPack *)stickerPack;
 - (void)setUnread:(bool)unread;

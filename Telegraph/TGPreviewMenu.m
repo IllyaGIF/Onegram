@@ -143,10 +143,13 @@
     bool isCoub = [self _isBotResultCoub:result size:&size document:&document];
     
     int64_t peerId = 0;
+    int64_t conversationId = 0;
     if ([parentController isKindOfClass:[TGModernConversationController class]])
     {
         TGModernConversationCompanion *companion = ((TGModernConversationController *)parentController).companion;
         peerId = [companion requestPeerId];
+        if ([companion isKindOfClass:[TGGenericModernConversationCompanion class]])
+            conversationId = ((TGGenericModernConversationCompanion *)companion).conversationId;
     }
     
     NSMutableArray *items = [[NSMutableArray alloc] init];
@@ -276,7 +279,7 @@
                 if ([result.sendMessage isKindOfClass:[TGBotContextResultSendMessageGeo class]])
                     location = ((TGBotContextResultSendMessageGeo *)result.sendMessage).location;
                 
-                TGPreviewLocationItemView *locationItem = [[TGPreviewLocationItemView alloc] initWithLocationAttachment:location];
+                TGPreviewLocationItemView *locationItem = [[TGPreviewLocationItemView alloc] initWithLocationAttachment:location peerId:conversationId];
                 [items addObject:locationItem];
                 
                 if (location.venue != nil)
@@ -306,7 +309,7 @@
                 
                 if (location != nil)
                 {
-                    TGPreviewLocationItemView *locationItem = [[TGPreviewLocationItemView alloc] initWithLocationAttachment:location];
+                    TGPreviewLocationItemView *locationItem = [[TGPreviewLocationItemView alloc] initWithLocationAttachment:location peerId:conversationId];
                     [items addObject:locationItem];
                     
                     if (location.venue != nil)

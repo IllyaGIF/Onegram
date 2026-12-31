@@ -112,6 +112,7 @@
     [((TGMessageImageViewContainer *)self.boundView).imageView setInlineVideoCornerRadius:_inlineVideoCornerRadius];
     [((TGMessageImageViewContainer *)self.boundView).imageView setInlineVideoPosition:_inlineVideoPosition];
     [((TGMessageImageViewContainer *)self.boundView).imageView setDustCornerRadius:_dustCornerRadius];
+    [((TGMessageImageViewContainer *)self.boundView).imageView setSpoilerCovered:_spoilerCovered animated:false];
     
     [((TGMessageImageViewContainer *)self.boundView).imageView setBlurlessOverlay:_blurless];
     [((TGMessageImageViewContainer *)self.boundView).imageView setOverlayDiameter:_overlayDiameter];
@@ -223,6 +224,14 @@
 {
     _blurless = blurless;
     [((TGMessageImageViewContainer *)self.boundView).imageView setBlurlessOverlay:blurless];
+}
+
+- (void)setSpoilerCovered:(bool)spoilerCovered animated:(bool)animated
+{
+    if (_spoilerCovered == spoilerCovered)
+        return;
+    _spoilerCovered = spoilerCovered;
+    [((TGMessageImageViewContainer *)self.boundView).imageView setSpoilerCovered:spoilerCovered animated:animated];
 }
 
 - (void)setOverlayType:(int)overlayType

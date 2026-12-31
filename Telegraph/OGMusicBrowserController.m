@@ -7,6 +7,7 @@
 #import "TGMessageContextMenu.h"
 #import "TGMusicPlayerController.h"
 #import "TGMusicPlayerItemSignals.h"
+#import "TGOnegramDownloads.h"
 #import "TGCustomActionSheet.h"
 #import "TGTelegraph.h"
 #import "TGPresentation.h"
@@ -14,12 +15,18 @@
 #import "TGPresentationAssets.h"
 #import "TGFlatControls.h"
 #import "TGGlossyMessagesStyle.h"
+#import "TGMaterialDesign.h"
+#import "TGMaterialNavigationBarDecorator.h"
+#import "../OnegramPlatform/OGPlatformMaterial.h"
+#import "../OnegramUI/Material/OGMaterialGlyphs.h"
+#import "../OnegramUI/Material/OGMaterialNavigationButton.h"
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 #import <QuartzCore/QuartzCore.h>
 
 #if ONEGRAM_MATERIAL
 #import "TGMainTabsController.h"
 #import "TGMaterialMusicPlayerMiniView.h"
+#import "TGMaterialColors.h"
 #endif
 
 typedef enum {
@@ -105,6 +112,12 @@ static const CGFloat OGMusicAlbumArtSide = 60;
 static const NSTimeInterval OGMusicSearchRefreshDelay = 3.0;
 static const NSUInteger OGMusicSearchRefreshLimit = 3;
 static const NSTimeInterval OGMusicTypingDelay = 0.45;
+static const CGFloat OGMusicMaterialCompactScreenHeight = 568;
+static const CGFloat OGMusicMaterialCardGap = 3;
+static const CGFloat OGMusicMaterialHeaderHeight = 48;
+static const CGFloat OGMusicMaterialShortcutsHeight = 68;
+static const CGFloat OGMusicMaterialButtonSide = 56;
+static const CGFloat OGMusicMaterialButtonRadius = 20;
 static NSString *const OGMusicLibrarySortKey = @"OnegramMusicLibrarySort";
 
 static void OGMusicStyleListLabels(NSArray *labels)
@@ -124,6 +137,82 @@ static void OGMusicStyleListButton(UIButton *button)
     [button setTitleShadowColor:[TGGlossyMessagesStyle navigationShadowColor] forState:UIControlStateNormal];
     [button setBackgroundImage:[TGGlossyMessagesStyle navigationButtonImageBack:false highlighted:false landscape:false] forState:UIControlStateNormal];
     [button setBackgroundImage:[TGGlossyMessagesStyle navigationButtonImageBack:false highlighted:true landscape:false] forState:UIControlStateHighlighted];
+}
+
+static bool OGMusicMaterial(void)
+{
+    return [TGPresentation materialStyle];
+}
+
+static bool OGMusicMaterialCompact(void)
+{
+    CGSize size = TGScreenSize();
+    return MAX(size.width, size.height) <= OGMusicMaterialCompactScreenHeight;
+}
+
+static CGFloat OGMusicMaterialInset(void)
+{
+    return OGMusicMaterialCompact() ? 8 : 12;
+}
+
+static CGFloat OGMusicMaterialHeroHeight(void)
+{
+    return OGMusicMaterialCompact() ? 118 : 164;
+}
+
+static CGFloat OGMusicRowInset(void)
+{
+    return OGMusicMaterial() ? OGMusicMaterialInset() : 0;
+}
+
+static CGFloat OGMusicRowGap(void)
+{
+    return OGMusicMaterial() ? OGMusicMaterialCardGap : 0;
+}
+
+static UIColor *OGMusicPageColor(TGPresentationPallete *colors)
+{
+    return OGMusicMaterial() ? [TGMaterialDesign pageColorForPallete:colors] : colors.backgroundColor;
+}
+
+static UIColor *OGMusicSurfaceColor(TGPresentationPallete *colors)
+{
+    return OGMusicMaterial() ? colors.collectionMenuCellBackgroundColor : colors.sectionHeaderBackgroundColor;
+}
+
+static UIImage *OGMusicPlayGlyph(bool pause, CGFloat side, UIColor *color)
+{
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), false, 0);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextSetStrokeColorWithColor(context, color.CGColor);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    CGContextSetLineWidth(context, side / 12);
+    if (pause) {
+        CGContextFillRect(context, CGRectMake(side * 0.24f, side * 0.2f, side * 0.18f, side * 0.6f));
+        CGContextFillRect(context, CGRectMake(side * 0.58f, side * 0.2f, side * 0.18f, side * 0.6f));
+    } else {
+        CGContextMoveToPoint(context, side * 0.3f, side * 0.2f);
+        CGContextAddLineToPoint(context, side * 0.3f, side * 0.8f);
+        CGContextAddLineToPoint(context, side * 0.8f, side * 0.5f);
+        CGContextClosePath(context);
+        CGContextDrawPath(context, kCGPathFillStroke);
+    }
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
+static void OGMusicStylePill(UIButton *button, UIImage *image, UIColor *background, UIColor *color)
+{
+    button.adjustsImageWhenHighlighted = false;
+    button.backgroundColor = background;
+    button.titleLabel.font = TGMediumSystemFontOfSize(16);
+    [button setTitleColor:color forState:UIControlStateNormal];
+    [button setTitleColor:[color colorWithAlphaComponent:0.6f] forState:UIControlStateHighlighted];
+    [button setImage:image forState:UIControlStateNormal];
+    button.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
+    button.titleEdgeInsets = UIEdgeInsetsMake(0, 4, 0, -4);
 }
 
 static NSString *OGMusicSortName(OGMusicSort sort)
@@ -305,6 +394,13 @@ static NSArray *OGMusicAlbumTracks(OGTorrentAlbum *album, NSArray *tracks)
         if (playable) [found addObject:playable];
     }
     return found;
+}
+
+static NSNumber *OGMusicChatKey(OGMusicChatTrack *chat, NSDictionary *taken)
+{
+    NSNumber *key = @(chat.messageId);
+    for (int64_t copy = 1; taken[key]; copy++) key = @((copy << 32) | (uint32_t)chat.messageId);
+    return key;
 }
 
 static SSignal *OGMusicCollectionTracksSignal(OGRuTracker *client, NSMutableDictionary *albums, NSArray *entries)
@@ -687,6 +783,7 @@ typedef enum {
 @property (nonatomic, strong) UIImageView *status;
 @property (nonatomic, copy) void (^morePressed)(void);
 @property (nonatomic) bool showsArt;
+@property (nonatomic) bool playing;
 - (void)setCover:(UIImage *)cover placeholderColor:(UIColor *)color;
 @end
 
@@ -702,7 +799,7 @@ typedef enum {
         _art = [[UIImageView alloc] init];
         _art.clipsToBounds = true;
         bool listStyle = [TGPresentation glossyMessagesStyle];
-        _art.layer.cornerRadius = listStyle ? 0 : 3;
+        _art.layer.cornerRadius = listStyle ? 0 : (OGMusicMaterial() ? 12 : 3);
         [self.contentView addSubview:_art];
         _number = [[UILabel alloc] init];
         _number.font = TGSystemFontOfSize(15);
@@ -750,17 +847,20 @@ typedef enum {
 {
     [super layoutSubviews];
     CGSize size = self.contentView.bounds.size;
-    CGFloat left = 12;
+    CGFloat inset = OGMusicRowInset();
+    size.height -= OGMusicRowGap();
+    size.width -= inset;
+    CGFloat left = inset + 12;
     _art.hidden = !_showsArt;
     _number.hidden = _showsArt || !_number.text.length;
     if (_showsArt) {
-        _art.frame = CGRectMake(12, floor((size.height - OGMusicArtSide) / 2), OGMusicArtSide, OGMusicArtSide);
+        _art.frame = CGRectMake(left, floor((size.height - OGMusicArtSide) / 2), OGMusicArtSide, OGMusicArtSide);
         if (!_placeholder) _art.contentMode = UIViewContentModeScaleAspectFill;
         else _art.contentMode = MAX(_art.image.size.width, _art.image.size.height) > OGMusicArtSide ? UIViewContentModeScaleAspectFit : UIViewContentModeCenter;
-        left = 12 + OGMusicArtSide + 12;
+        left += OGMusicArtSide + 12;
     } else if (!_number.hidden) {
-        _number.frame = CGRectMake(6, 0, 32, size.height);
-        left = 44;
+        _number.frame = CGRectMake(inset + 6, 0, 32, size.height);
+        left = inset + 44;
     }
     bool status = _status.image != nil;
     CGFloat right = (_more.hidden ? 12 : 48) + (status ? 26 : 0);
@@ -821,9 +921,15 @@ typedef enum {
 {
     [super layoutSubviews];
     CGSize size = self.contentView.bounds.size;
-    _art.frame = CGRectMake(12, floor((size.height - OGMusicAlbumArtSide) / 2), OGMusicAlbumArtSide, OGMusicAlbumArtSide);
-    _art.layer.cornerRadius = _round ? OGMusicAlbumArtSide / 2 : ([TGPresentation glossyMessagesStyle] ? 0 : 4);
-    CGFloat left = 12 + OGMusicAlbumArtSide + 12;
+    CGFloat inset = OGMusicRowInset();
+    size.height -= OGMusicRowGap();
+    size.width -= inset;
+    _art.frame = CGRectMake(inset + 12, floor((size.height - OGMusicAlbumArtSide) / 2), OGMusicAlbumArtSide, OGMusicAlbumArtSide);
+    bool scalloped = _round && OGMusicMaterial();
+    if (scalloped) OGPlatformApplyScallopedMask(_art.layer);
+    else _art.layer.mask = nil;
+    _art.layer.cornerRadius = scalloped ? 0 : (_round ? OGMusicAlbumArtSide / 2 : ([TGPresentation glossyMessagesStyle] ? 0 : (OGMusicMaterial() ? 14 : 4)));
+    CGFloat left = inset + 12 + OGMusicAlbumArtSide + 12;
     CGFloat width = MAX(0, size.width - left - 12);
     NSArray *labels = @[_name, _detail, _info];
     CGFloat total = 0;
@@ -888,7 +994,7 @@ typedef enum {
             cover.layer.borderWidth = TGScreenPixel;
             cover.layer.borderColor = UIColorRGBA(0x000000, 0.35f).CGColor;
         } else
-            cover.layer.cornerRadius = 6;
+            cover.layer.cornerRadius = OGMusicMaterial() ? 24 : 6;
         cover.userInteractionEnabled = false;
         [card addSubview:cover];
         UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, OGMusicCardSide + 7, OGMusicCardSide, 19)];
@@ -962,7 +1068,7 @@ typedef enum {
         UIControl *chip = [[UIControl alloc] init];
         chip.tag = (NSInteger)i;
         chip.backgroundColor = background;
-        chip.layer.cornerRadius = 10;
+        chip.layer.cornerRadius = OGMusicMaterial() ? (OGMusicMaterialShortcutsHeight - 20) / 2 : 10;
         chip.isAccessibilityElement = true;
         chip.accessibilityLabel = titles[i];
         [chip addTarget:self action:@selector(chipPressed:) forControlEvents:UIControlEventTouchUpInside];
@@ -1017,6 +1123,13 @@ typedef enum {
         chip.frame = CGRectMake(12 + i * (width + spacing), 10, width, height);
         UIView *icon = chip.subviews[0];
         UIView *title = chip.subviews[1];
+        if (OGMusicMaterial()) {
+            CGFloat textWidth = MIN(width - 16 - OGMusicShortcutIconSide - 4, ceil([title sizeThatFits:CGSizeMake(CGFLOAT_MAX, height)].width));
+            CGFloat x = floor((width - OGMusicShortcutIconSide - 4 - textWidth) / 2);
+            icon.frame = CGRectMake(x, floor((height - OGMusicShortcutIconSide) / 2), OGMusicShortcutIconSide, OGMusicShortcutIconSide);
+            title.frame = CGRectMake(CGRectGetMaxX(icon.frame) + 4, 0, textWidth, height);
+            continue;
+        }
         icon.frame = CGRectMake(0, 9, width, OGMusicShortcutIconSide);
         title.frame = CGRectMake(4, height - 27, width - 8, 18);
     }
@@ -1024,7 +1137,97 @@ typedef enum {
 
 @end
 
-@interface OGMusicBrowserController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
+@interface OGMusicHeroCell : UITableViewCell
+@property (nonatomic, copy) NSString *artworkKey;
+@property (nonatomic, copy) void (^playPressed)(void);
+- (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle colors:(TGPresentationPallete *)colors;
+- (void)setCover:(UIImage *)cover placeholderColor:(UIColor *)color;
+@end
+
+@implementation OGMusicHeroCell
+{
+    UIView *_card;
+    UIImageView *_art;
+    UILabel *_name;
+    UILabel *_detail;
+    UIButton *_play;
+}
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier
+{
+    self = [super initWithStyle:style reuseIdentifier:identifier];
+    if (self) {
+        _card = [[UIView alloc] init];
+        _card.layer.cornerRadius = 28;
+        _card.userInteractionEnabled = false;
+        [self.contentView addSubview:_card];
+        _art = [[UIImageView alloc] init];
+        _art.clipsToBounds = true;
+        [self.contentView addSubview:_art];
+        _name = [[UILabel alloc] init];
+        _name.font = TGBoldSystemFontOfSize(OGMusicMaterialCompact() ? 17 : 20);
+        _name.numberOfLines = 2;
+        _detail = [[UILabel alloc] init];
+        _detail.font = TGSystemFontOfSize(14);
+        for (UILabel *label in @[_name, _detail]) {
+            label.backgroundColor = [UIColor clearColor];
+            [self.contentView addSubview:label];
+        }
+        _play = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_play setTitle:TGLocalized(@"OnegramMusic.Play") forState:UIControlStateNormal];
+        [_play addTarget:self action:@selector(playPressedEvent) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:_play];
+    }
+    return self;
+}
+
+- (void)playPressedEvent
+{
+    if (_playPressed) _playPressed();
+}
+
+- (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle colors:(TGPresentationPallete *)colors
+{
+    _card.backgroundColor = colors.accentContainerColor;
+    _name.text = title;
+    _name.textColor = colors.accentContainerTextColor;
+    _detail.text = subtitle;
+    _detail.textColor = [colors.accentContainerTextColor colorWithAlphaComponent:0.75f];
+    OGMusicStylePill(_play, OGMusicPlayGlyph(false, 18, colors.accentContrastColor), colors.accentColor, colors.accentContrastColor);
+    [self setNeedsLayout];
+}
+
+- (void)setCover:(UIImage *)cover placeholderColor:(UIColor *)color
+{
+    _art.image = cover ?: TGImageNamed(@"MusicPlayerSmallAlbumArtPlaceholder");
+    _art.contentMode = cover ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
+    _art.backgroundColor = cover ? nil : color;
+}
+
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    CGFloat inset = OGMusicMaterialInset();
+    CGRect card = CGRectMake(inset, 0, self.contentView.bounds.size.width - inset * 2, self.contentView.bounds.size.height - 8);
+    _card.frame = card;
+    CGFloat padding = OGMusicMaterialCompact() ? 12 : 20;
+    CGFloat side = card.size.height - padding * 2;
+    _art.frame = CGRectMake(CGRectGetMaxX(card) - padding - side, padding, side, side);
+    OGPlatformApplyScallopedMask(_art.layer);
+    CGFloat left = inset + (OGMusicMaterialCompact() ? 16 : 20);
+    CGFloat width = MAX(0, _art.frame.origin.x - 12 - left);
+    CGFloat buttonHeight = OGMusicMaterialCompact() ? 36 : 44;
+    CGFloat nameHeight = MIN(ceil([_name sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height), ceil(OGPlatformFontLineHeight(_name.font) * (OGMusicMaterialCompact() ? 1 : 2)));
+    _name.frame = CGRectMake(left, padding, width, nameHeight);
+    _detail.frame = CGRectMake(left, CGRectGetMaxY(_name.frame) + 2, width, ceil(OGPlatformFontLineHeight(_detail.font)));
+    CGFloat buttonWidth = MIN(width, ceil([_play sizeThatFits:CGSizeMake(CGFLOAT_MAX, buttonHeight)].width) + 36);
+    _play.frame = CGRectMake(left, card.size.height - padding - buttonHeight, buttonWidth, buttonHeight);
+    _play.layer.cornerRadius = buttonHeight / 2;
+}
+
+@end
+
+@interface OGMusicBrowserController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, TGMaterialNavigationPage>
 {
     TGPresentation *_presentation;
     OGRuTracker *_client;
@@ -1050,6 +1253,7 @@ typedef enum {
     NSMutableDictionary *_savedFiles;
     NSString *_playingKey;
     id _playingItemKey;
+    NSString *_playingTrackKey;
     bool _paused;
     bool _preparing;
     bool _closing;
@@ -1087,6 +1291,8 @@ typedef enum {
 #if ONEGRAM_MATERIAL
     TGMaterialMusicPlayerMiniView *_floatingPlayer;
     bool _floatingPlayerCovered;
+    UIColor *_coverSeed;
+    UIImage *_seededCover;
 #endif
     bool _tab;
     bool _focusSearch;
@@ -1095,6 +1301,8 @@ typedef enum {
     NSArray *_likedTracks;
     NSArray *_historyTracks;
     NSArray *_savedEditions;
+    TGPresentation *_basePresentation;
+    UIButton *_save;
 }
 @end
 
@@ -1195,6 +1403,7 @@ typedef enum {
     if (self) {
         self.automaticallyManageScrollViewInsets = false;
         _presentation = TGPresentation.current;
+        _basePresentation = _presentation;
         _client = client;
         _albums = albums;
         _screen = screen;
@@ -1247,7 +1456,13 @@ typedef enum {
     TGPresentationPallete *colors = _presentation.pallete;
     if (_screen == OGMusicHome) {
         UIBarButtonItem *button;
-        if ([TGPresentation glossyMessagesStyle]) {
+        if (OGMusicMaterial()) {
+            OGMaterialNavigationButton *control = [[OGMaterialNavigationButton alloc] initWithFrame:CGRectZero];
+            [control setImage:OGMaterialSearchImage([TGMaterialDesign controlColorForPallete:colors]) forState:UIControlStateNormal];
+            control.accessibilityLabel = TGLocalized(@"Common.Search");
+            [control addTarget:self action:@selector(openSearch) forControlEvents:UIControlEventTouchUpInside];
+            [self setRightBarButtonItem:[[UIBarButtonItem alloc] initWithCustomView:control]];
+        } else if ([TGPresentation glossyMessagesStyle]) {
             UIButton *control = [TGGlossyMessagesStyle navigationButtonWithImage:OGMusicGlyph(OGMusicGlyphSearch, OGMusicSearchIconSide, [TGGlossyMessagesStyle navigationTextColor])];
             control.accessibilityLabel = TGLocalized(@"Common.Search");
             [control addTarget:self action:@selector(openSearch) forControlEvents:UIControlEventTouchUpInside];
@@ -1256,7 +1471,7 @@ typedef enum {
             button = [[UIBarButtonItem alloc] initWithImage:[TGPresentationAssets chatTitleSearchIcon:_presentation.navigationBarPallete.tintColor] style:UIBarButtonItemStylePlain target:self action:@selector(openSearch)];
             button.accessibilityLabel = TGLocalized(@"Common.Search");
         }
-        [self setLeftBarButtonItem:button];
+        if (button) [self setLeftBarButtonItem:button];
     }
     _savedIcon = OGMusicIcon(OGMusicIconSaved, OGMusicStatusIconSide, colors.accentColor, colors.accentContrastColor);
     _albumSavedIcon = OGMusicIcon(OGMusicIconSaved, OGMusicSaveIconSide, colors.accentColor, colors.accentContrastColor);
@@ -1273,8 +1488,50 @@ typedef enum {
 
 - (void)setPresentation:(TGPresentation *)presentation
 {
-    if (presentation == nil || presentation == _presentation) return;
+    if (presentation == nil || presentation == _presentation || presentation == _basePresentation) return;
+    _basePresentation = presentation;
+#if ONEGRAM_MATERIAL
+    presentation = [self coverPresentationWithBase:presentation];
+#endif
+    [self showPresentation:presentation];
+}
+
+#if ONEGRAM_MATERIAL
+- (TGPresentation *)coverPresentationWithBase:(TGPresentation *)base
+{
+    if (!_coverSeed) return base;
+    TGPresentationPallete *pallete = [TGMaterialColors palleteWithSeedColor:_coverSeed basePallete:base.pallete];
+    return pallete == base.pallete ? base : [TGPresentation presentationWithPallete:pallete];
+}
+
+- (void)loadCoverColors:(UIImage *)cover
+{
+    if (!OGMusicMaterial() || !cover || cover == _seededCover) return;
+    _seededCover = cover;
+    __weak OGMusicBrowserController *weakSelf = self;
+    [TGMaterialColors loadSeedsForImage:cover completion:^(NSArray *seeds) {
+        OGMusicBrowserController *owner = weakSelf;
+        if (!owner || !seeds.count || owner->_seededCover != cover || [owner->_coverSeed isEqual:seeds[0]]) return;
+        owner->_coverSeed = seeds[0];
+        [owner showPresentation:[owner coverPresentationWithBase:owner->_basePresentation ?: owner->_presentation]];
+    }];
+}
+#endif
+
+- (TGPresentationPallete *)materialNavigationPagePallete
+{
+    return _presentation.pallete;
+}
+
+- (UIColor *)materialNavigationEdgeColor
+{
+    return nil;
+}
+
+- (void)showPresentation:(TGPresentation *)presentation
+{
     _presentation = presentation;
+    [self.navigationController.navigationBar setNeedsLayout];
     [self loadIcons];
     if (!self.isViewLoaded) return;
     [self applyPresentation];
@@ -1290,8 +1547,8 @@ typedef enum {
 - (void)applyPresentation
 {
     TGPresentationPallete *colors = _presentation.pallete;
-    self.view.backgroundColor = colors.backgroundColor;
-    _table.backgroundColor = colors.backgroundColor;
+    self.view.backgroundColor = OGMusicPageColor(colors);
+    _table.backgroundColor = OGMusicPageColor(colors);
     _notice.textColor = colors.secondaryTextColor;
     _spinner.activityIndicatorViewStyle = colors.isDark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray;
     if (_field) [self styleField:_field placeholder:_screen == OGMusicLibrary ? TGLocalized(@"OnegramMusic.LibraryQuery") : TGLocalized(@"OnegramMusic.Query")];
@@ -1408,7 +1665,7 @@ typedef enum {
     TGPresentationPallete *colors = _presentation.pallete;
     bool listStyle = [TGPresentation glossyMessagesStyle];
     field.background = listStyle ? [TGGlossyMessagesStyle searchFieldImage] : nil;
-    field.backgroundColor = listStyle ? [UIColor clearColor] : colors.searchBarBackgroundColor;
+    field.backgroundColor = listStyle ? [UIColor clearColor] : (OGMusicMaterial() ? colors.collectionMenuCellBackgroundColor : colors.searchBarBackgroundColor);
     field.textColor = colors.searchBarTextColor;
     field.keyboardAppearance = colors.isDark ? UIKeyboardAppearanceAlert : UIKeyboardAppearanceDefault;
     UIImageView *icon = [[UIImageView alloc] initWithImage:listStyle ? [TGGlossyMessagesStyle searchIconImage] : TGTintedImage(TGImageNamed(@"SearchBarIcon.png"), colors.searchBarPlaceholderColor)];
@@ -1438,7 +1695,7 @@ typedef enum {
     bool listStyle = [TGPresentation glossyMessagesStyle];
     field.font = listStyle ? [UIFont systemFontOfSize:14] : TGSystemFontOfSize(16);
     field.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
-    field.layer.cornerRadius = listStyle ? 0 : 8;
+    field.layer.cornerRadius = listStyle ? 0 : (OGMusicMaterial() ? 18 : 8);
     field.leftViewMode = UITextFieldViewModeAlways;
     field.clearButtonMode = UITextFieldViewModeWhileEditing;
     [self styleField:field placeholder:placeholder];
@@ -1461,7 +1718,7 @@ typedef enum {
         _table.separatorStyle = UITableViewCellSeparatorStyleNone;
     _table.dataSource = self;
     _table.delegate = self;
-    _table.rowHeight = OGMusicTrackRowHeight;
+    _table.rowHeight = OGMusicTrackRowHeight + OGMusicRowGap();
     _table.tableFooterView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 16)];
     [self.view addSubview:_table];
     _notice = [[UILabel alloc] init];
@@ -1903,7 +2160,7 @@ typedef enum {
         for (NSIndexPath *path in owner->_table.indexPathsForVisibleRows) {
             UITableViewCell *cell = [owner->_table cellForRowAtIndexPath:path];
             if ([cell isKindOfClass:[OGMusicAlbumCell class]] && [owner artistAtIndexPath:path] == artist)
-                [(OGMusicAlbumCell *)cell setCover:image placeholderColor:owner->_presentation.pallete.sectionHeaderBackgroundColor];
+                [(OGMusicAlbumCell *)cell setCover:image placeholderColor:OGMusicSurfaceColor(owner->_presentation.pallete)];
         }
     }];
 }
@@ -1912,7 +2169,7 @@ typedef enum {
 {
     NSString *key = notification.object;
     UIImage *image = notification.userInfo[@"image"];
-    UIColor *placeholder = _presentation.pallete.sectionHeaderBackgroundColor;
+    UIColor *placeholder = OGMusicSurfaceColor(_presentation.pallete);
     for (UITableViewCell *cell in _table.visibleCells) {
         if ([cell isKindOfClass:[OGMusicTrackCell class]]) {
             OGMusicTrackCell *row = (OGMusicTrackCell *)cell;
@@ -1921,17 +2178,21 @@ typedef enum {
             OGMusicCarouselCell *carousel = (OGMusicCarouselCell *)cell;
             for (NSUInteger i = 0; i < carousel.artworkKeys.count; i++)
                 if ([carousel.artworkKeys[i] isEqual:key]) [carousel setCover:image atIndex:i placeholderColor:placeholder];
-        }
+        } else if ([cell isKindOfClass:[OGMusicHeroCell class]] && [((OGMusicHeroCell *)cell).artworkKey isEqual:key])
+            [(OGMusicHeroCell *)cell setCover:image placeholderColor:placeholder];
     }
 }
 
 - (void)artworkLoaded:(OGRuTrackerTopic *)topic
 {
     if (_screen == OGMusicRelease && topic == _topic) {
+#if ONEGRAM_MATERIAL
+        [self loadCoverColors:topic.cover ?: topic.thumbnail];
+#endif
         [self updateHeader];
         return;
     }
-    UIColor *placeholder = _presentation.pallete.sectionHeaderBackgroundColor;
+    UIColor *placeholder = OGMusicSurfaceColor(_presentation.pallete);
     UIImage *cover = topic.thumbnail ?: topic.cover;
     for (NSIndexPath *path in _table.indexPathsForVisibleRows) {
         UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
@@ -1940,9 +2201,10 @@ typedef enum {
         else if ([cell isKindOfClass:[OGMusicTrackCell class]] && [self collectionTrackAtIndexPath:path].topic == topic)
             [(OGMusicTrackCell *)cell setCover:[OGMusicCollection cachedThumbnailForKey:((OGMusicTrackCell *)cell).artworkKey] ?: cover placeholderColor:placeholder];
         else if ([cell isKindOfClass:[OGMusicCarouselCell class]] && [self homeReleasesAtIndexPath:path]) {
-            NSUInteger index = [[self homeReleasesInSection:path.section] indexOfObjectIdenticalTo:topic];
+            NSUInteger index = [[self carouselReleasesInSection:path.section] indexOfObjectIdenticalTo:topic];
             if (index != NSNotFound) [(OGMusicCarouselCell *)cell setCover:[OGMusicCollection cachedThumbnailForKey:[self recentEntryForTopic:topic].key] ?: cover atIndex:index placeholderColor:placeholder];
-        }
+        } else if ([cell isKindOfClass:[OGMusicHeroCell class]] && _recentReleases.firstObject == topic)
+            [(OGMusicHeroCell *)cell setCover:topic.cover ?: cover placeholderColor:placeholder];
     }
 }
 
@@ -2244,7 +2506,7 @@ typedef enum {
     OGRuTrackerHit *hit = [self hitAtIndexPath:path];
     if (hit) return [self saveStatusOfFile:hit.track.file topic:hit.topic];
     OGMusicCollectionTrack *entry = [self collectionTrackAtIndexPath:path];
-    if (entry) return [self saveStatusOfFile:entry.track.file topic:entry.topic];
+    if (entry) return entry.fromChat ? nil : [self saveStatusOfFile:entry.track.file topic:entry.topic];
     if (_screen != OGMusicRelease) return nil;
     OGRuTrackerTrack *track = _sections[path.section][@"rows"][path.row];
     return [self saveStatusOfFile:track.file topic:_topic];
@@ -2381,6 +2643,7 @@ typedef enum {
     if ((key == _playingItemKey || [key isEqual:_playingItemKey]) && paused == _paused) return;
     _playingKey = playing;
     _playingItemKey = key;
+    _playingTrackKey = [OGMusicCollection thumbnailKeyForItem:status.item];
     _paused = paused;
     [self refreshVisibleRows];
     [self updateActions];
@@ -2458,6 +2721,11 @@ typedef enum {
             [button setTitle:buttons[i][0] forState:UIControlStateNormal];
             [button setTitleColor:colors.accentColor forState:UIControlStateNormal];
             [button setTitleColor:[colors.accentColor colorWithAlphaComponent:0.5f] forState:UIControlStateHighlighted];
+            if (OGMusicMaterial()) {
+                button.layer.cornerRadius = i == 0 ? buttonHeight / 2 : 14;
+                OGMusicStylePill(button, i == 0 ? OGMusicPlayGlyph(false, 18, colors.accentContrastColor) : nil, i == 0 ? colors.accentColor : colors.secondaryContainerColor, i == 0 ? colors.accentContrastColor : colors.secondaryContainerTextColor);
+                if (i != 0) button.titleEdgeInsets = UIEdgeInsetsZero;
+            }
             if (listStyle) OGMusicStyleListButton(button);
             [button addTarget:self action:NSSelectorFromString(buttons[i][1]) forControlEvents:UIControlEventTouchUpInside];
             [header addSubview:button];
@@ -2496,7 +2764,7 @@ typedef enum {
         versions.titleLabel.font = TGMediumSystemFontOfSize(14);
         versions.titleLabel.adjustsFontSizeToFitWidth = true;
         [versions setTitleColor:colors.accentColor forState:UIControlStateNormal];
-        versions.backgroundColor = colors.sectionHeaderBackgroundColor;
+        versions.backgroundColor = OGMusicSurfaceColor(colors);
         versions.layer.cornerRadius = 16;
         versions.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
         bool listStyle = [TGPresentation glossyMessagesStyle];
@@ -2509,18 +2777,34 @@ typedef enum {
     }
     CGFloat side = MIN(width - 96, 280);
     UIImage *cover = _screen == OGMusicSaved ? _album.cover : _topic.cover ?: _topic.thumbnail;
-    UIImageView *art = [[UIImageView alloc] initWithFrame:CGRectMake(floor((width - side) / 2), artTop, side, side)];
+#if ONEGRAM_MATERIAL
+    [self loadCoverColors:cover];
+#endif
+    bool material = OGMusicMaterial();
+    if (material) artTop = 0;
+    CGRect artFrame = CGRectMake(floor((width - side) / 2), artTop, side, side);
+    if (material) artFrame = CGRectMake(0, 0, width, MIN(width, OGMusicMaterialCompact() ? 220 : 340));
+    UIImageView *art = [[UIImageView alloc] initWithFrame:artFrame];
     art.clipsToBounds = true;
-    art.layer.cornerRadius = [TGPresentation glossyMessagesStyle] ? 0 : 6;
+    art.layer.cornerRadius = [TGPresentation glossyMessagesStyle] || material ? 0 : 6;
     art.image = cover ?: TGImageNamed(@"MusicPlayerAlbumArtPlaceholder.png");
     art.contentMode = cover ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
-    art.backgroundColor = cover ? nil : colors.sectionHeaderBackgroundColor;
+    art.backgroundColor = cover ? nil : OGMusicSurfaceColor(colors);
     [header addSubview:art];
     CGFloat y = CGRectGetMaxY(art.frame) + 16;
+    if (material) {
+        UIColor *page = OGMusicPageColor(colors);
+        CAGradientLayer *fade = [[CAGradientLayer alloc] init];
+        fade.frame = CGRectMake(0, artFrame.size.height * 0.4f, width, artFrame.size.height * 0.6f);
+        fade.colors = @[(id)[page colorWithAlphaComponent:0].CGColor, (id)page.CGColor];
+        [art.layer addSublayer:fade];
+        [header sendSubviewToBack:art];
+        y = CGRectGetMaxY(art.frame) - 44;
+    }
     NSString *title = _screen == OGMusicSaved ? _album.title : OGMusicAlbumName(_topic);
     NSString *subtitle = _screen == OGMusicSaved ? nil : OGMusicReleaseDetail(_topic);
     NSString *meta = _screen == OGMusicSaved ? OGMusicTrackCount(_album.tracks.count) : OGMusicReleaseInfo(_topic);
-    NSArray *lines = @[@[title ?: @"", TGBoldSystemFontOfSize(22), colors.textColor, @2], @[subtitle ?: @"", TGSystemFontOfSize(15), colors.textColor, @1],
+    NSArray *lines = @[@[title ?: @"", TGBoldSystemFontOfSize(material ? (OGMusicMaterialCompact() ? 26 : 34) : 22), colors.textColor, @2], @[subtitle ?: @"", TGSystemFontOfSize(15), colors.textColor, @1],
         @[meta ?: @"", TGSystemFontOfSize(13), colors.secondaryTextColor, @2]];
     for (NSArray *line in lines) {
         if (![line[0] length]) continue;
@@ -2537,6 +2821,13 @@ typedef enum {
         y += height + 4;
     }
     y += 4;
+    if (material) {
+        y = [self addMaterialActionsToHeader:header top:y + 8 width:width];
+        header.frame = CGRectMake(0, 0, width, y);
+        _table.tableHeaderView = header;
+        [self updateActions];
+        return;
+    }
     CGFloat actionsTop = y + (OGMusicPlayIconSide - 44) / 2;
     _like = [UIButton buttonWithType:UIButtonTypeCustom];
     _like.frame = CGRectMake(8, actionsTop, 44, 44);
@@ -2559,9 +2850,64 @@ typedef enum {
     [self updateActions];
 }
 
+- (UIButton *)materialActionWithSelector:(SEL)selector frame:(CGRect)frame header:(UIView *)header
+{
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.frame = frame;
+    button.adjustsImageWhenHighlighted = false;
+    button.backgroundColor = _presentation.pallete.secondaryContainerColor;
+    button.layer.cornerRadius = OGMusicMaterialButtonRadius;
+    [button addTarget:self action:selector forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:button];
+    return button;
+}
+
+- (CGFloat)addMaterialActionsToHeader:(UIView *)header top:(CGFloat)top width:(CGFloat)width
+{
+    CGFloat side = OGMusicMaterialCompact() ? 48 : OGMusicMaterialButtonSide;
+    CGFloat spacing = 8;
+    bool release = _screen == OGMusicRelease;
+    CGFloat right = width - 16;
+    _more = release ? [self materialActionWithSelector:@selector(showReleaseMenu) frame:CGRectMake(right - side, top, side, side) header:header] : nil;
+    _save = release ? [self materialActionWithSelector:@selector(saveRelease) frame:CGRectMake(right - side * 2 - spacing, top, side, side) header:header] : nil;
+    _like = release ? [self materialActionWithSelector:@selector(likeRelease) frame:CGRectMake(right - side * 3 - spacing * 2, top, side, side) header:header] : nil;
+    _more.accessibilityLabel = TGLocalized(@"Common.More");
+    _save.accessibilityLabel = TGLocalized(@"OnegramMusic.DownloadAlbum");
+    _like.accessibilityLabel = TGLocalized(@"OnegramMusic.Liked");
+    _play = [UIButton buttonWithType:UIButtonTypeCustom];
+    _play.frame = CGRectMake(16, top, release ? CGRectGetMinX(_like.frame) - spacing - 16 : width - 32, side);
+    _play.layer.cornerRadius = side / 2;
+    [_play setTitle:TGLocalized(@"OnegramMusic.Play") forState:UIControlStateNormal];
+    [_play addTarget:self action:@selector(playPressed) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:_play];
+    _saveStatus = nil;
+    return top + side + 16;
+}
+
+- (void)updateMaterialActions
+{
+    TGPresentationPallete *colors = _presentation.pallete;
+    UIColor *tint = colors.secondaryContainerTextColor;
+    bool playing = [self playingThisCollection] && !_paused;
+    OGMusicStylePill(_play, OGMusicPlayGlyph(playing, 20, colors.accentContrastColor), colors.accentColor, colors.accentContrastColor);
+    [_like setImage:OGMusicGlyph([OGMusicCollection isReleaseLiked:_topic] ? OGMusicGlyphLiked : OGMusicGlyphLike, 24, tint) forState:UIControlStateNormal];
+    _like.enabled = _topic.infoHash.length != 0;
+    [_more setImage:OGMusicGlyph(OGMusicGlyphMore, 24, tint) forState:UIControlStateNormal];
+    if (_screen != OGMusicRelease) return;
+    NSNumber *progress = [_albums[OGMusicTopicKey(_topic)] saveProgress];
+    UIImage *status = OGMusicGlyph(OGMusicGlyphDownloads, 24, tint);
+    if (progress) status = OGMusicProgressIcon(progress.doubleValue, 24, colors.accentColor, [tint colorWithAlphaComponent:0.25f]);
+    else if (_topic.tracks.count && [self hasDownloadedAlbum:_topic]) status = _albumSavedIcon;
+    [_save setImage:status forState:UIControlStateNormal];
+}
+
 - (void)updateActions
 {
     if (!_play) return;
+    if (OGMusicMaterial()) {
+        [self updateMaterialActions];
+        return;
+    }
     [_play setImage:[self playingThisCollection] && !_paused ? _pauseIcon : _playIcon forState:UIControlStateNormal];
     bool release = _screen == OGMusicRelease;
     UIImage *status = _screen == OGMusicSaved ? _albumSavedIcon : nil;
@@ -2586,6 +2932,7 @@ typedef enum {
         _libraryNeedsReload = true;
         return;
     }
+    [TGOnegramDownloads instance];
     NSUInteger generation = ++_libraryGeneration;
     if (!_downloads) [_spinner startAnimating];
     __weak OGMusicBrowserController *weakSelf = self;
@@ -2603,9 +2950,8 @@ typedef enum {
         }
         NSFileManager *manager = [NSFileManager defaultManager];
         for (OGMusicChatTrack *chat in [OGMusicChatTrack stored]) {
-            NSNumber *key = @(chat.messageId);
-            if (dates[key]) continue;
-            TGMusicPlayerItem *item = [[TGMusicPlayerItem alloc] initWithKey:key media:chat.document peerId:chat.peerId author:nil date:0 performer:chat.performer title:chat.title duration:chat.duration];
+            NSNumber *key = OGMusicChatKey(chat, dates);
+            TGMusicPlayerItem *item = [chat itemWithKey:key];
             if (![manager fileExistsAtPath:[TGMusicPlayerItemSignals pathForItem:item]]) continue;
             [items addObject:item];
             dates[key] = chat.added;
@@ -2699,6 +3045,27 @@ typedef enum {
     [TGTelegraphInstance.musicPlayer setPlaylist:[SSignal single:playlist] initialItemKey:initial.key metadata:nil];
 }
 
+- (void)playChatTrack:(OGMusicCollectionTrack *)entry
+{
+    TGMusicPlayerItem *start = entry.chatItem;
+    if (!start) return;
+    NSMutableArray *items = [NSMutableArray array];
+    NSMutableSet *otherKeys = [NSMutableSet setWithObject:start.key];
+    for (OGMusicCollectionTrack *listed in [OGMusicCollection recentTracks]) {
+        if ([listed.key isEqualToString:entry.key]) {
+            [items addObject:start];
+            continue;
+        }
+        TGMusicPlayerItem *item = listed.chatItem;
+        if (!item || [otherKeys containsObject:item.key]) continue;
+        [otherKeys addObject:item.key];
+        [items addObject:item];
+    }
+    if ([items indexOfObjectIdenticalTo:start] == NSNotFound) [items insertObject:start atIndex:0];
+    TGMusicPlayerPlaylist *playlist = [[TGMusicPlayerPlaylist alloc] initWithVoice:false items:items itemKeyAliases:@{} markItemAsViewed:nil];
+    [TGTelegraphInstance.musicPlayer setPlaylist:[SSignal single:playlist] initialItemKey:start.key metadata:nil];
+}
+
 - (void)libraryPlayPressed
 {
     [self playLibraryFrom:nil shuffled:false];
@@ -2776,9 +3143,21 @@ typedef enum {
     return section == OGMusicHomeRecentSection ? _recentReleases : section == OGMusicHomeAlbumsSection ? _likedReleases : nil;
 }
 
+- (bool)heroAtIndexPath:(NSIndexPath *)path
+{
+    return OGMusicMaterial() && [self showsHome] && path.section == OGMusicHomeRecentSection && path.row == 0;
+}
+
 - (bool)homeReleasesAtIndexPath:(NSIndexPath *)path
 {
-    return [self homeReleasesInSection:path.section] != nil;
+    return [self homeReleasesInSection:path.section] != nil && ![self heroAtIndexPath:path];
+}
+
+- (NSArray *)carouselReleasesInSection:(NSInteger)section
+{
+    NSArray *releases = [self homeReleasesInSection:section];
+    if (!OGMusicMaterial() || section != OGMusicHomeRecentSection || !releases.count) return releases;
+    return [releases subarrayWithRange:NSMakeRange(1, releases.count - 1)];
 }
 
 - (bool)songsHaveMore
@@ -2832,7 +3211,7 @@ typedef enum {
     if ([self showsHome]) {
         if (section == OGMusicHomeShortcutsSection) return [TGPresentation glossyMessagesStyle] ? (NSInteger)[self shortcutTitles].count : 1;
         NSArray *releases = [self homeReleasesInSection:section];
-        if (releases) return releases.count ? 1 : 0;
+        if (releases) return (releases.count ? 1 : 0) + (OGMusicMaterial() && section == OGMusicHomeRecentSection && releases.count > 1 ? 1 : 0);
         return [self shownCollectionCountInSection:section] + ([self collectionTracksInSection:section].count > OGMusicHomeTracks ? 1 : 0);
     }
     switch (_screen) {
@@ -2913,12 +3292,14 @@ typedef enum {
     if ([TGPresentation glossyMessagesStyle]) return [self listHeaderWithTitle:title width:table.bounds.size.width];
     TGPresentationPallete *colors = _presentation.pallete;
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, table.bounds.size.width, OGMusicSectionHeaderHeight)];
-    header.backgroundColor = colors.backgroundColor;
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(16, 6, header.bounds.size.width - 32, OGMusicSectionHeaderHeight - 6)];
+    header.backgroundColor = OGMusicPageColor(colors);
+    CGFloat height = OGMusicMaterial() ? OGMusicMaterialHeaderHeight : OGMusicSectionHeaderHeight;
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(16 + (OGMusicMaterial() ? 4 : 0), 6, header.bounds.size.width - 32, height - 6)];
     label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     label.backgroundColor = [UIColor clearColor];
     label.textColor = colors.textColor;
     label.font = [self showsResults] || [self showsHome] || _screen == OGMusicLibrary ? TGBoldSystemFontOfSize(20) : TGBoldSystemFontOfSize(15);
+    if (OGMusicMaterial()) label.font = TGBoldSystemFontOfSize(OGMusicMaterialCompact() ? 20 : 22);
     label.text = title;
     [header addSubview:label];
     return header;
@@ -2927,13 +3308,14 @@ typedef enum {
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section
 {
     if (![self titleForSection:section]) return 0;
-    return [TGPresentation glossyMessagesStyle] ? [TGGlossyMessagesStyle tableHeaderImage].size.height : OGMusicSectionHeaderHeight;
+    return [TGPresentation glossyMessagesStyle] ? [TGGlossyMessagesStyle tableHeaderImage].size.height : (OGMusicMaterial() ? OGMusicMaterialHeaderHeight : OGMusicSectionHeaderHeight);
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)indexPath
 {
-    if ([self showsHome] && indexPath.section == OGMusicHomeShortcutsSection) return [TGPresentation glossyMessagesStyle] ? OGMusicListRowHeight : OGMusicShortcutsHeight;
-    if ([self releaseAtIndexPath:indexPath] || [self artistAtIndexPath:indexPath]) return OGMusicAlbumRowHeight;
+    if ([self heroAtIndexPath:indexPath]) return OGMusicMaterialHeroHeight();
+    if ([self showsHome] && indexPath.section == OGMusicHomeShortcutsSection) return [TGPresentation glossyMessagesStyle] ? OGMusicListRowHeight : (OGMusicMaterial() ? OGMusicMaterialShortcutsHeight : OGMusicShortcutsHeight);
+    if ([self releaseAtIndexPath:indexPath] || [self artistAtIndexPath:indexPath]) return OGMusicAlbumRowHeight + OGMusicRowGap();
     if ((_screen == OGMusicLibrary && indexPath.section == OGMusicLibraryAlbumsSection) || [self homeReleasesAtIndexPath:indexPath]) return OGMusicCarouselHeight;
     if (([self showsResults] && ![self hitAtIndexPath:indexPath]) || [self collectionMoreAtIndexPath:indexPath]) return [TGPresentation glossyMessagesStyle] ? OGMusicListRowHeight : 48;
     return table.rowHeight;
@@ -2954,18 +3336,28 @@ typedef enum {
         NSUInteger file = hit.track.file;
         cell.showsArt = true;
         cell.artworkKey = hit.sourceKey;
-        [cell setCover:[self thumbnailForTrack:hit.track topic:topic key:cell.artworkKey] placeholderColor:colors.sectionHeaderBackgroundColor];
+        [cell setCover:[self thumbnailForTrack:hit.track topic:topic key:cell.artworkKey] placeholderColor:OGMusicSurfaceColor(colors)];
         cell.name.text = hit.track.title;
         cell.detail.text = OGMusicJoined(@[hit.track.performer ?: topic.artist ?: @"", hit.track.album ?: OGMusicAlbumName(topic)]);
         playing = [self playingFile:file ofTopic:topic];
         OGRuTrackerTrack *menuTrack = hit.track;
         cell.morePressed = ^{ [weakSelf showMenuOfTrack:menuTrack topic:topic]; };
+    } else if (entry.fromChat) {
+        TGMusicPlayerItem *item = entry.chatItem;
+        cell.showsArt = true;
+        cell.artworkKey = entry.key;
+        [cell setCover:[self libraryArtFor:item key:entry.key] placeholderColor:OGMusicSurfaceColor(colors)];
+        cell.name.text = item.title;
+        cell.detail.text = item.performer;
+        playing = [entry.key isEqualToString:_playingTrackKey];
+        cell.more.hidden = true;
+        cell.morePressed = nil;
     } else if (entry) {
         OGRuTrackerTopic *topic = entry.topic;
         NSUInteger file = entry.track.file;
         cell.showsArt = true;
         cell.artworkKey = entry.key;
-        [cell setCover:[self thumbnailForTrack:entry.track topic:topic key:entry.key] placeholderColor:colors.sectionHeaderBackgroundColor];
+        [cell setCover:[self thumbnailForTrack:entry.track topic:topic key:entry.key] placeholderColor:OGMusicSurfaceColor(colors)];
         cell.name.text = entry.track.title;
         cell.detail.text = OGMusicJoined(@[entry.track.performer ?: topic.artist ?: @"", entry.track.album ?: OGMusicAlbumName(topic)]);
         playing = [self playingFile:file ofTopic:topic];
@@ -2985,7 +3377,7 @@ typedef enum {
         TGMusicPlayerItem *item = [self libraryItemAtIndexPath:indexPath];
         cell.showsArt = true;
         cell.artworkKey = [OGMusicCollection thumbnailKeyForItem:item];
-        [cell setCover:[self libraryArtFor:item key:cell.artworkKey] placeholderColor:colors.sectionHeaderBackgroundColor];
+        [cell setCover:[self libraryArtFor:item key:cell.artworkKey] placeholderColor:OGMusicSurfaceColor(colors)];
         cell.name.text = item.title;
         cell.detail.text = [item.media isKindOfClass:[OGTorrentTrack class]] ? OGMusicJoined(@[[(OGTorrentTrack *)item.media formatLabel], item.performer ?: @""]) : item.performer;
         playing = [item.key isEqual:_playingItemKey];
@@ -3002,11 +3394,44 @@ typedef enum {
         cell.morePressed = nil;
     }
     cell.status.image = [self saveStatusAtIndexPath:indexPath];
+    cell.playing = playing;
     [cell.more setImage:_moreIcon forState:UIControlStateNormal];
     cell.name.textColor = playing ? colors.accentColor : colors.textColor;
     cell.number.textColor = playing ? colors.accentColor : colors.secondaryTextColor;
     cell.detail.textColor = colors.secondaryTextColor;
+    if (OGMusicMaterial()) [self applyCardToCell:cell atIndexPath:indexPath];
     [cell setNeedsLayout];
+}
+
+- (bool)displaysCardForCell:(UITableViewCell *)cell
+{
+    return [cell isKindOfClass:[OGMusicTrackCell class]] || [cell isKindOfClass:[OGMusicAlbumCell class]];
+}
+
+- (NSInteger)cardCountInSection:(NSInteger)section
+{
+    NSInteger count = [self tableView:_table numberOfRowsInSection:section];
+    if ([self showsHome]) return count - ([self collectionTracksInSection:section].count > OGMusicHomeTracks ? 1 : 0);
+    if (![self showsResults]) return count;
+    bool more = section == OGMusicSongsSection ? [self songsHaveMore] : section == OGMusicAlbumsSection ? [self albumsHaveMore] : section == OGMusicSourcesSection && [self sourcesHaveMore];
+    return count - (more ? 1 : 0);
+}
+
+- (void)applyCardToCell:(UITableViewCell *)cell atIndexPath:(NSIndexPath *)indexPath
+{
+    TGPresentationPallete *colors = _presentation.pallete;
+    bool playing = [cell isKindOfClass:[OGMusicTrackCell class]] && ((OGMusicTrackCell *)cell).playing;
+    bool first = indexPath.row == 0;
+    bool last = indexPath.row + 1 >= [self cardCountInSection:indexPath.section];
+    UIImage *(^card)(UIColor *) = ^UIImage *(UIColor *color) {
+        return [_presentation.images dialogCardImageWithColor:color sideInset:OGMusicMaterialInset() gap:OGMusicMaterialCardGap first:first last:last];
+    };
+    UIImageView *background = [cell.backgroundView isKindOfClass:[UIImageView class]] ? (UIImageView *)cell.backgroundView : [[UIImageView alloc] init];
+    UIImageView *selected = [cell.selectedBackgroundView isKindOfClass:[UIImageView class]] ? (UIImageView *)cell.selectedBackgroundView : [[UIImageView alloc] init];
+    background.image = card(playing ? colors.accentContainerColor : colors.collectionMenuCellBackgroundColor);
+    selected.image = card(colors.raisedSurfaceColor);
+    if (cell.backgroundView != background) cell.backgroundView = background;
+    if (cell.selectedBackgroundView != selected) cell.selectedBackgroundView = selected;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -3031,7 +3456,7 @@ typedef enum {
     } else if ([self showsHome] && indexPath.section == OGMusicHomeShortcutsSection) {
         OGMusicShortcutsCell *shortcuts = (OGMusicShortcutsCell *)[table dequeueReusableCellWithIdentifier:@"shortcuts"];
         if (!shortcuts) shortcuts = [[OGMusicShortcutsCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"shortcuts"];
-        [shortcuts setTitles:[self shortcutTitles] icons:_shortcutIcons textColor:colors.textColor background:colors.sectionHeaderBackgroundColor];
+        [shortcuts setTitles:[self shortcutTitles] icons:_shortcutIcons textColor:colors.textColor background:OGMusicSurfaceColor(colors)];
         __weak OGMusicBrowserController *weakSelf = self;
         shortcuts.shortcutSelected = ^(NSUInteger index) {
             [weakSelf openShortcut:index];
@@ -3046,7 +3471,7 @@ typedef enum {
         row.name.text = artist.name;
         row.detail.text = TGLocalized(@"OnegramMusic.Artist");
         row.info.text = nil;
-        [row setCover:artist.picture placeholderColor:colors.sectionHeaderBackgroundColor];
+        [row setCover:artist.picture placeholderColor:OGMusicSurfaceColor(colors)];
         [self requestPicture:artist];
         [row setNeedsLayout];
         cell = row;
@@ -3060,7 +3485,7 @@ typedef enum {
         album.name.text = OGMusicAlbumName(release);
         album.detail.text = OGMusicReleaseDetail(release);
         album.info.text = OGMusicReleaseInfo(release);
-        [album setCover:release.thumbnail ?: release.cover placeholderColor:colors.sectionHeaderBackgroundColor];
+        [album setCover:release.thumbnail ?: release.cover placeholderColor:OGMusicSurfaceColor(colors)];
         [self requestThumbnail:release];
         [album setNeedsLayout];
         cell = album;
@@ -3068,7 +3493,8 @@ typedef enum {
         cell = [table dequeueReusableCellWithIdentifier:@"more"];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"more"];
         cell.textLabel.font = TGBoldSystemFontOfSize(15);
-        cell.textLabel.textColor = colors.secondaryTextColor;
+        cell.textLabel.textColor = OGMusicMaterial() ? colors.accentColor : colors.secondaryTextColor;
+        cell.textLabel.textAlignment = OGMusicMaterial() ? NSTextAlignmentCenter : NSTextAlignmentLeft;
         OGMusicStyleListLabels(@[cell.textLabel]);
         cell.textLabel.backgroundColor = [UIColor clearColor];
         cell.textLabel.text = TGLocalized(@"OnegramMusic.ShowAll");
@@ -3084,17 +3510,30 @@ typedef enum {
         }
         [carousel setTitles:titles subtitles:subtitles textColor:colors.textColor secondaryColor:colors.secondaryTextColor];
         for (NSUInteger i = 0; i < _downloads.count; i++)
-            [carousel setCover:[_downloads[i] cover] atIndex:i placeholderColor:colors.sectionHeaderBackgroundColor];
+            [carousel setCover:[_downloads[i] cover] atIndex:i placeholderColor:OGMusicSurfaceColor(colors)];
         __weak OGMusicBrowserController *weakSelf = self;
         carousel.cardSelected = ^(NSUInteger index) {
             OGMusicBrowserController *owner = weakSelf;
             if (owner && index < owner->_downloads.count) [owner openSaved:owner->_downloads[index]];
         };
         cell = carousel;
+    } else if ([self heroAtIndexPath:indexPath]) {
+        OGMusicHeroCell *hero = (OGMusicHeroCell *)[table dequeueReusableCellWithIdentifier:@"hero"];
+        if (!hero) hero = [[OGMusicHeroCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"hero"];
+        OGRuTrackerTopic *topic = _recentReleases[0];
+        OGMusicCollectionTrack *entry = [self recentEntryForTopic:topic];
+        hero.artworkKey = entry.key;
+        [hero setTitle:OGMusicAlbumName(topic) subtitle:topic.artist ?: OGMusicReleaseDetail(topic) colors:colors];
+        UIImage *image = entry ? [self thumbnailForTrack:entry.track topic:topic key:entry.key] : (topic.thumbnail ?: topic.cover);
+        [hero setCover:topic.cover ?: image placeholderColor:OGMusicSurfaceColor(colors)];
+        [self requestCover:topic];
+        __weak OGMusicBrowserController *weakSelf = self;
+        hero.playPressed = ^{ [weakSelf playTopic:topic file:-1 present:true]; };
+        cell = hero;
     } else if ([self homeReleasesAtIndexPath:indexPath]) {
         OGMusicCarouselCell *carousel = (OGMusicCarouselCell *)[table dequeueReusableCellWithIdentifier:@"carousel"];
         if (!carousel) carousel = [[OGMusicCarouselCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"carousel"];
-        NSArray *releases = [self homeReleasesInSection:indexPath.section];
+        NSArray *releases = [self carouselReleasesInSection:indexPath.section];
         NSMutableArray *titles = [NSMutableArray array];
         NSMutableArray *subtitles = [NSMutableArray array];
         for (OGRuTrackerTopic *topic in releases) {
@@ -3108,7 +3547,7 @@ typedef enum {
             OGMusicCollectionTrack *entry = [self recentEntryForTopic:topic];
             [keys addObject:entry.key ?: @""];
             UIImage *image = entry ? [self thumbnailForTrack:entry.track topic:topic key:entry.key] : (topic.thumbnail ?: topic.cover);
-            [carousel setCover:image atIndex:i placeholderColor:colors.sectionHeaderBackgroundColor];
+            [carousel setCover:image atIndex:i placeholderColor:OGMusicSurfaceColor(colors)];
             if (!entry) [self requestThumbnail:topic];
         }
         carousel.artworkKeys = keys;
@@ -3125,8 +3564,14 @@ typedef enum {
         [self configureTrackCell:track atIndexPath:indexPath];
         cell = track;
     }
-    cell.backgroundColor = colors.backgroundColor;
-    if ([TGPresentation glossyMessagesStyle])
+    cell.backgroundColor = OGMusicPageColor(colors);
+    if (OGMusicMaterial()) {
+        if ([self displaysCardForCell:cell]) [self applyCardToCell:cell atIndexPath:indexPath];
+        else {
+            cell.selectedBackgroundView = [[UIView alloc] init];
+            cell.selectedBackgroundView.backgroundColor = OGMusicPageColor(colors);
+        }
+    } else if ([TGPresentation glossyMessagesStyle])
         cell.selectedBackgroundView = [[UIImageView alloc] initWithImage:[TGGlossyMessagesStyle conversationSelectionImage]];
     else {
         cell.selectedBackgroundView = [[UIView alloc] init];
@@ -3219,12 +3664,21 @@ typedef enum {
         if ([TGPresentation glossyMessagesStyle]) [self openShortcut:(NSUInteger)indexPath.row];
         return;
     }
+    if ([self heroAtIndexPath:indexPath]) {
+        [self openRelease:_recentReleases[0]];
+        return;
+    }
     if ([self homeReleasesAtIndexPath:indexPath]) return;
     if ([self collectionMoreAtIndexPath:indexPath]) {
         [self.navigationController pushViewController:[self child:[self likedSection:indexPath.section] ? OGMusicLiked : OGMusicHistory] animated:YES];
         return;
     }
     OGMusicCollectionTrack *entry = [self collectionTrackAtIndexPath:indexPath];
+    if (entry.fromChat) {
+        if ([entry.key isEqualToString:_playingTrackKey]) [self togglePlayback];
+        else [self playChatTrack:entry];
+        return;
+    }
     if (entry) {
         if ([self playingFile:entry.track.file ofTopic:entry.topic]) [self togglePlayback];
         else if ([self likedSection:indexPath.section]) [self playLiked:entry];

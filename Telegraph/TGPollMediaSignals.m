@@ -273,7 +273,9 @@ static void TGPollMovieReadInfo(NSString *path, NSTimeInterval *duration, CGSize
         if (inputMedia == nil || attachment == nil)
             return [SSignal fail:nil];
         [self storeThumbnail:previewImage forAttachment:attachment];
-        return [SSignal single:[[TGPollAttachedMedia alloc] initWithAttachment:attachment inputMedia:inputMedia previewImage:previewImage]];
+        TGPollAttachedMedia *attachedMedia = [[TGPollAttachedMedia alloc] initWithAttachment:attachment inputMedia:inputMedia previewImage:previewImage];
+        attachedMedia.telegraphMedia = result;
+        return [SSignal single:attachedMedia];
     }];
 }
 

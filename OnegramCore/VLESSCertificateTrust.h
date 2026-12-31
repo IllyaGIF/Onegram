@@ -14,4 +14,7 @@
 - (void)trustChangedCertificateForConfig:(VLESSConfig *)config;
 - (void)forgetConfig:(VLESSConfig *)config;
 
+- (NSDictionary *)trustedCertificates;
+- (void)addTrustedCertificates:(NSDictionary *)certificates;
+
 @end

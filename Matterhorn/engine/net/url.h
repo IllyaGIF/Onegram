@@ -14,13 +14,28 @@ enum class HostKind : u8 {
     Opaque,
 };
 
+enum class UrlPart : u8 {
+    Protocol,
+    Username,
+    Password,
+    Host,
+    Hostname,
+    Port,
+    Pathname,
+    Search,
+    Hash,
+    Count,
+};
+
 class Url {
 public:
     Url() = default;
     Url(Url&&) noexcept = default;
     Url& operator=(Url&&) noexcept = default;
 
-    static bool parse(StringView input, const Url* base, Url& result);
+    static bool parse(StringView input, const Url* base, Url& result, StringView queryEncoding = {});
+
+    bool set(UrlPart part, StringView value);
 
     Url clone() const;
 
@@ -69,5 +84,6 @@ private:
 };
 
 i32 defaultPortForScheme(StringView scheme);
+void decodeFormComponent(StringView input, Vector<char>& output);
 
 }

@@ -12,7 +12,7 @@ static NSArray *cachedResult = nil;
 
 @interface TGFaqController () <ASWatcher>
 {
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 }
 
 @property (nonatomic, strong) ASHandle *actionHandle;
@@ -51,7 +51,7 @@ static NSArray *cachedResult = nil;
     
     if (_activityIndicator == nil && self.menuSections.sections.count == 0)
     {
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.frame = CGRectMake(CGFloor((self.view.frame.size.width - _activityIndicator.frame.size.width) / 2.0f), CGFloor((self.view.frame.size.height - _activityIndicator.frame.size.height) / 2.0f), _activityIndicator.frame.size.width, _activityIndicator.frame.size.height);
         [self.view addSubview:_activityIndicator];
         [_activityIndicator startAnimating];

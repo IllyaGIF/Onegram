@@ -1,5 +1,6 @@
 #import "TGPrivateModernConversationCompanion.h"
 #import "TGMessagesStyle.h"
+#import "TGOnegramSettings.h"
 #import "TGOnegramActivityLog.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
@@ -26,6 +27,7 @@
 #import "TGModernConversationContactLinkTitlePanel.h"
 #import "TGLiveLocationTitlePanel.h"
 #import "TGPinnedMessageTitlePanel.h"
+#import "TGPinnedMessagesManager.h"
 
 #import "TGModernConversationTitleIcon.h"
 
@@ -272,7 +274,6 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
     NSArray *_liveLocations;
     NSArray *_pinnedMessageList;
     TGPinnedMessageTitlePanel *_pinnedBanner;
-    bool _pinnedBannerDismissed;
     
     bool _shouldReportSpam;
     id<SDisposable> _shouldReportSpamDisposable;
@@ -387,6 +388,7 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
                 strongSelf->_callsPrivate = data.callsPrivate;
                 
                 strongSelf->_cachedUserData = data;
+                [strongSelf.controller updateScreenshotProtection];
                 [strongSelf _updateNonContactInfo];
             }
         }];
@@ -586,14 +588,29 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
     return @[];
 }
 
+- (NSArray *)pinnedMessages
+{
+    return _pinnedMessageList;
+}
+
+- (void)setPinnedMessages:(NSArray *)pinnedMessages
+{
+    [self og_applyPinnedMessages:pinnedMessages];
+}
+
+- (void)updatePinnedMessagesPanel
+{
+    [self _updateContactLinkPanel];
+}
+
+- (bool)canManagePinnedMessages
+{
+    return !TGPeerIdIsSecretChat(_conversationId);
+}
+
 - (void)og_applyPinnedMessages:(NSArray *)updated
 {
-    TGMessage *formerLead = _pinnedMessageList.firstObject;
-    TGMessage *currentLead = updated.firstObject;
     _pinnedMessageList = updated;
-    bool leadChanged = formerLead.mid != currentLead.mid;
-    if (leadChanged)
-        _pinnedBannerDismissed = false;
     [self _updateContactLinkPanel];
 }
 
@@ -696,6 +713,8 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
         [rows addObject:OGPrivatePinnedSheetButton(OGPrivatePinnedPageTitle(pastLast, forwardEnd, false), ^{ openPage(pastLast); })];
     }
     
+    [rows addObject:[self pinnedMessagesActionItemForSheet:sheet]];
+    
     if (animated)
         [sheet setItemViews:rows animated:true];
     else
@@ -791,8 +810,7 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
             TGPrivateModernConversationCompanion *owner = weakOwner;
             if (owner == nil)
                 return;
-            owner->_pinnedBannerDismissed = true;
-            [owner _updateContactLinkPanel];
+            [owner closePinnedMessagesPanel];
         };
     }
     _pinnedBanner = banner;
@@ -800,11 +818,16 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
     return banner;
 }
 
+- (bool)og_showsPinnedMessages
+{
+    return _pinnedMessageList.count != 0 && ![[self pinnedMessagesManager] hidesPanelWithMessage:_pinnedMessageList[0]];
+}
+
 - (void)_updateContactLinkPanel
 {
     TGDispatchOnMainThread(^
     {
-        if (![self shouldDisplayContactLinkPanel] && _paidMessagesFeeStars <= 0 && _liveLocations.count == 0 && (_pinnedMessageList.count == 0 || _pinnedBannerDismissed))
+        if (![self shouldDisplayContactLinkPanel] && _paidMessagesFeeStars <= 0 && _liveLocations.count == 0 && ![self og_showsPinnedMessages])
         {
             [_linkPanelVariable set:[SSignal single:nil]];
             return;
@@ -922,7 +945,7 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
             [locationPanel setLiveLocations:_liveLocations];
             panel = locationPanel;
         }
-        else if (_pinnedMessageList.count > 0 && !_pinnedBannerDismissed)
+        else if ([self og_showsPinnedMessages])
         {
             panel = [self og_bannerForPinnedMessage:_pinnedMessageList.firstObject reusing:panel];
         }
@@ -1495,7 +1518,7 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
     }
 
     TGModernConversationEmptyListPlaceholderView *placeholder = nil;
-    if (_businessIntro != nil && !_isBlocked && _conversationId == _uid)
+    if (_businessIntro != nil && !_isBlocked && _conversationId == _uid && ![TGOnegramSettings boolForKey:TGOnegramSettingMessagesHideGreeting])
     {
         TGUser *user = [TGDatabaseInstance() loadUser:_uid];
         TGBusinessIntroEmptyListView *introView = [[TGBusinessIntroEmptyListView alloc] initWithFrame:CGRectZero presentation:self.viewContext.presentation intro:_businessIntro userName:user.firstName.length != 0 ? user.firstName : user.displayName];
@@ -1646,6 +1669,16 @@ static NSMutableDictionary *dismissedContactLinkPanelsByUserId()
                 [controller setEmptyListPlaceholder:[self _conversationEmptyListPlaceholder]];
         }
     });
+}
+
+- (bool)contentIsCopyProtected
+{
+    return _conversationId == _uid && (_cachedUserData.copyProtectedBySelf || _cachedUserData.copyProtectedByPeer);
+}
+
+- (bool)allowMessageExternalSharing
+{
+    return [super allowMessageExternalSharing] && ![self contentIsCopyProtected];
 }
 
 - (void)_refreshCachedUserData

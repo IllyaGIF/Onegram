@@ -19,11 +19,17 @@
         <string>com.apple.mobile.installd</string>
         <string>com.apple.lsd.installation</string>
         <string>com.apple.lsd.modifydb</string>
+        <string>com.apple.lsd.open</string>
     </array>
+    <key>com.apple.springboard.launchapplications</key>
+    <true/>
     <key>com.apple.security.exception.files.absolute-path.read-only</key>
     <array>
         <string>/private/var/containers/Bundle/Application/</string>
         <string>/private/var/mobile/Containers/Bundle/Application/</string>
+        <string>/private/var/mobile/Library/Preferences/com.sqmrak.exteria.plist</string>
+        <string>/private/var/mobile/Library/Application Support/Exteria/</string>
+        <string>/private/var/mobile/Containers/Data/Application/</string>
     </array>
     <key>dynamic-codesigning</key>
     <true/>

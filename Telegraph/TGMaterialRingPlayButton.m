@@ -24,6 +24,7 @@ static const CGFloat TGMaterialRingHighlightRadius = 20.0f;
     CGFloat _amplitude;
     CGFloat _phase;
     bool _playing;
+    bool _ringHidden;
 
     NSTimeInterval _position;
     NSTimeInterval _duration;
@@ -135,6 +136,20 @@ static const CGFloat TGMaterialRingHighlightRadius = 20.0f;
     [self updateRing];
 }
 
+- (void)setRingVisible:(bool)ringVisible
+{
+    if (_ringHidden == !ringVisible)
+        return;
+    _ringHidden = !ringVisible;
+    [CATransaction begin];
+    [CATransaction setDisableActions:true];
+    _trackLayer.hidden = _ringHidden;
+    _ringLayer.hidden = _ringHidden;
+    [CATransaction commit];
+    [self updateRing];
+    [self updateTicking];
+}
+
 - (void)setPlaying:(bool)playing animated:(bool)animated
 {
     _playing = playing;
@@ -179,6 +194,8 @@ static const CGFloat TGMaterialRingHighlightRadius = 20.0f;
 
 - (void)updateRing
 {
+    if (_ringHidden)
+        return;
     CGFloat progress = [self currentProgress];
     if (fabs(progress - _drawnProgress) * TGMaterialRingTau * _radius < 1.0f && fabs(_amplitude - _drawnAmplitude) < 0.01f && _amplitude <= 0.0f)
         return;
@@ -217,6 +234,8 @@ static const CGFloat TGMaterialRingHighlightRadius = 20.0f;
 - (bool)needsTicking
 {
     bool altMoving = !TGMaterialSpringSettled(&_alt);
+    if (_ringHidden)
+        return self.window != nil && altMoving;
     CGFloat targetAmplitude = _playing ? _maxAmplitude : 0.0f;
     return self.window != nil && (altMoving || _amplitude != targetAmplitude || _amplitude > 0.0f || _playing);
 }

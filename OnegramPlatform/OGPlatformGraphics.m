@@ -2,6 +2,7 @@
 #import "OGPlatformDispatch.h"
 #import "OGPlatformVersion.h"
 #import "OGMemoryCache.h"
+#import "OGResourcePack.h"
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
 #import <ImageIO/ImageIO.h>
 #endif
@@ -424,6 +425,13 @@ UIImage *OGPlatformImageFromData(NSData *data)
     return [[UIImage alloc] initWithData:data];
 }
 
+UIImage *OGPlatformImageFromCachedFile(NSString *path)
+{
+    if (path.length == 0)
+        return nil;
+    return OGPlatformImageFromData([NSData dataWithContentsOfFile:path]);
+}
+
 CGSize OGPlatformImagePixelSizeFromData(NSData *data)
 {
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
@@ -768,6 +776,85 @@ void OGPlatformDrawGradient(CGContextRef context, CGPoint start, CGPoint end, NS
     CFRelease(stops);
 }
 
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
+static BOOL OGPlatformStretchSpans(CGFloat imageLength, CGFloat leadingCap, CGFloat trailingCap, CGFloat targetStart, CGFloat targetLength, BOOL tiles, CGFloat source[4], CGFloat target[4])
+{
+    if (leadingCap <= 0.0f && trailingCap >= imageLength - 1.0f)
+        trailingCap = 0.0f;
+    CGFloat imageCenter = imageLength - leadingCap - trailingCap;
+    CGFloat targetCenter = targetLength - leadingCap - trailingCap;
+    if (imageCenter <= 0.0f || targetCenter <= 0.0f)
+        return NO;
+    if (tiles && imageCenter > 1.0f && ABS(targetCenter - imageCenter) > FLT_EPSILON)
+        return NO;
+    source[0] = 0.0f;
+    source[1] = leadingCap;
+    source[2] = imageLength - trailingCap;
+    source[3] = imageLength;
+    target[0] = targetStart;
+    target[1] = leadingCap > 0.0f ? OGPlatformPixelRound(targetStart + leadingCap) : targetStart;
+    target[2] = trailingCap > 0.0f ? OGPlatformPixelRound(targetStart + targetLength - trailingCap) : targetStart + targetLength;
+    target[3] = targetStart + targetLength;
+    return YES;
+}
+
+static BOOL OGPlatformDrawImageSlices(UIImage *image, CGRect rect, CGBlendMode blendMode)
+{
+    CGImageRef bitmap = image.CGImage;
+    if (bitmap == NULL || image.imageOrientation != UIImageOrientationUp || ![image respondsToSelector:@selector(resizingMode)])
+        return NO;
+    CGFloat scale = image.scale;
+    if (ABS(scale - OGPlatformScreenScale()) <= FLT_EPSILON)
+        return NO;
+
+    CGSize size = image.size;
+    UIEdgeInsets caps = image.capInsets;
+    if (UIEdgeInsetsEqualToEdgeInsets(caps, UIEdgeInsetsZero))
+    {
+        CGFloat left = (CGFloat)image.leftCapWidth;
+        CGFloat top = (CGFloat)image.topCapHeight;
+        if (left <= 0.0f && top <= 0.0f)
+            return NO;
+        caps = UIEdgeInsetsMake(top, left, top > 0.0f ? size.height - top - 1.0f : 0.0f, left > 0.0f ? size.width - left - 1.0f : 0.0f);
+    }
+
+    BOOL tiles = image.resizingMode == UIImageResizingModeTile;
+    CGFloat sourceX[4];
+    CGFloat sourceY[4];
+    CGFloat targetX[4];
+    CGFloat targetY[4];
+    if (!OGPlatformStretchSpans(size.width, caps.left, caps.right, rect.origin.x, rect.size.width, tiles, sourceX, targetX) ||
+        !OGPlatformStretchSpans(size.height, caps.top, caps.bottom, rect.origin.y, rect.size.height, tiles, sourceY, targetY))
+        return NO;
+
+    for (NSInteger row = 0; row < 3; row++)
+    {
+        for (NSInteger column = 0; column < 3; column++)
+        {
+            CGRect source = CGRectMake(sourceX[column] * scale, sourceY[row] * scale, (sourceX[column + 1] - sourceX[column]) * scale, (sourceY[row + 1] - sourceY[row]) * scale);
+            CGRect target = CGRectMake(targetX[column], targetY[row], targetX[column + 1] - targetX[column], targetY[row + 1] - targetY[row]);
+            if (source.size.width <= 0.0f || source.size.height <= 0.0f || target.size.width <= 0.0f || target.size.height <= 0.0f)
+                continue;
+            CGImageRef slice = CGImageCreateWithImageInRect(bitmap, source);
+            if (slice == NULL)
+                continue;
+            [[UIImage imageWithCGImage:slice scale:scale orientation:UIImageOrientationUp] drawInRect:target blendMode:blendMode alpha:1.0f];
+            CGImageRelease(slice);
+        }
+    }
+    return YES;
+}
+#endif
+
+void OGPlatformDrawStretchableImage(UIImage *image, CGRect rect, CGBlendMode blendMode)
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
+    if (OGPlatformDrawImageSlices(image, rect, blendMode))
+        return;
+#endif
+    [image drawInRect:rect blendMode:blendMode alpha:1.0f];
+}
+
 NSInteger OGPlatformArtworkDensity(void)
 {
     return OGPlatformScreenScale() > 1.5f ? 2 : 1;
@@ -791,7 +878,7 @@ UIImage *OGPlatformBundledArtwork(NSString *name, NSString *type, NSString *dire
         return nil;
 
     NSString *file = density < 2 ? name : [NSString stringWithFormat:@"%@@%dx", name, (int)density];
-    return OGPlatformArtworkFromFile([[NSBundle mainBundle] pathForResource:file ofType:type inDirectory:directory], density);
+    return OGPlatformArtworkFromFile(OGPlatformResourcePath(file, type, directory), density);
 }
 
 static size_t OGPlatformClampedIndex(NSInteger value, size_t limit)

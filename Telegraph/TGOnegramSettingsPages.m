@@ -33,6 +33,7 @@
 #import "../submodules/LegacyComponents/LegacyComponents/TGDocumentMediaAttachment.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGReplyMessageMediaAttachment.h"
 
+#import "TGMaterialDesign.h"
 #import "TGPresentation.h"
 #import "TGCollectionItem.h"
 #import "TGCollectionItemView.h"
@@ -66,11 +67,16 @@
 #import "TGOnegramTextPrompt.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGFont.h"
 #import "TGVoiceTranscription.h"
+#import "TGSnowflakesView.h"
+#import "TGOnegramInterfacePreviewItems.h"
+#import "TGOnegramSettingsTileIcons.h"
 
 NSArray *TGOnegramDoubleTapActions(bool outgoing)
 {
     NSArray *actions = @[@"none", @"reply", @"reaction", @"forward", @"copy", @"translate"];
-    return outgoing ? [actions arrayByAddingObject:@"edit"] : actions;
+    if (outgoing)
+        actions = [actions arrayByAddingObject:@"edit"];
+    return [actions arrayByAddingObjectsFromArray:@[@"saveMessage", @"repeat", @"delete"]];
 }
 
 NSArray *TGOnegramMenuActionIdentifiers(void)
@@ -135,7 +141,7 @@ typedef enum
 - (TGOnegramActionCollectionItem *)textItemWithTitle:(NSString *)title key:(NSString *)key variant:(NSString *)variant description:(NSString *)description placeholder:(NSString *)placeholder footer:(NSString *)footer emptyText:(TGOnegramEmptyTextBehavior)emptyText
 {
     __weak TGOnegramSettingsController *weakSelf = self;
-    return [self actionWithTitle:title variant:variant description:description pressed:^
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:variant description:description pressed:^
     {
         [weakSelf pushTextInputWithTitle:title text:[TGOnegramSettings stringForKey:key] placeholder:placeholder secure:false footer:footer completion:^(NSString *text)
         {
@@ -145,22 +151,59 @@ typedef enum
                 [TGOnegramSettings resetValueForKey:key];
         }];
     }];
+    return [self linkedItem:item settingKey:key];
 }
 
 - (TGOnegramActionCollectionItem *)secretItemWithTitle:(NSString *)title key:(NSString *)key storedVariant:(NSString *)storedVariant missingVariant:(NSString *)missingVariant description:(NSString *)description placeholder:(NSString *)placeholder footer:(NSString *)footer
 {
     bool stored = [TGOnegramSettings secretForKey:key].length != 0;
     __weak TGOnegramSettingsController *weakSelf = self;
-    return [self actionWithTitle:title variant:stored ? storedVariant : missingVariant description:description pressed:^
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:stored ? storedVariant : missingVariant description:description pressed:^
     {
         [weakSelf pushTextInputWithTitle:title text:[TGOnegramSettings secretForKey:key] placeholder:placeholder secure:true footer:footer completion:^(NSString *text)
         {
             [TGOnegramSettings setSecret:text forKey:key];
         }];
     }];
+    return [self linkedItem:item settingKey:key];
 }
 
 @end
+
+@interface TGOnegramSettingsController (PageItems)
+
+- (TGOnegramActionCollectionItem *)pageItemWithTitle:(NSString *)title variant:(NSString *)variant alias:(NSString *)alias pageClass:(Class)pageClass;
+
+@end
+
+@implementation TGOnegramSettingsController (PageItems)
+
+- (void)pushPageOfClass:(Class)pageClass
+{
+    TGOnegramSettingsController *page = [[pageClass alloc] init];
+    page.presentation = self.presentation;
+    [self.navigationController pushViewController:page animated:true];
+}
+
+- (TGOnegramActionCollectionItem *)pageItemWithTitle:(NSString *)title variant:(NSString *)variant alias:(NSString *)alias pageClass:(Class)pageClass
+{
+    __weak TGOnegramSettingsController *weakSelf = self;
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:variant pressed:^
+    {
+        [weakSelf pushPageOfClass:pageClass];
+    }];
+    return [self linkedItem:item alias:alias];
+}
+
+@end
+
+static id TGOnegramItemWithIcon(TGVariantCollectionItem *item, UIImage *icon, NSString *materialIconName, NSString *description)
+{
+    item.icon = icon;
+    item.materialIconName = materialIconName;
+    item.descriptionText = description;
+    return item;
+}
 
 @interface TGOnegramPeerSetController : TGOnegramSettingsController
 {
@@ -244,115 +287,29 @@ typedef enum
     return controller;
 }
 
-- (void)pushSettingsController:(TGOnegramSettingsController *)controller
-{
-    controller.presentation = self.presentation;
-    [self.navigationController pushViewController:controller animated:true];
-}
-
 - (NSArray *)buildSections
 {
-    __weak TGOnegramRootSettingsController *weakSelf = self;
-    NSMutableArray *sections = [[NSMutableArray alloc] init];
-
-    [sections addObject:[self sectionWithHeader:nil items:@[
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.General") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramGeneralSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.ChatList") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramChatListSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.Messages") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramMessagesSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.TranslateHeader") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramTranslatorSettingsController alloc] init]];
-        }]
-    ] footer:nil]];
+    NSMutableArray *categoryItems = [[NSMutableArray alloc] init];
+    [categoryItems addObject:TGOnegramItemWithIcon([self pageItemWithTitle:TGLocalized(@"OnegramSettings.General") variant:nil alias:@"general" pageClass:[TGOnegramGeneralSettingsController class]], TGOnegramSettingsGridTileIcon(), @"grid_view", nil)];
+    [categoryItems addObject:TGOnegramItemWithIcon([self pageItemWithTitle:TGLocalized(@"OnegramSettings.Appearance") variant:nil alias:@"appearance" pageClass:[TGOnegramAppearanceSettingsController class]], TGImageNamed(@"SettingsWallpaperIcon.png"), @"palette", nil)];
+    [categoryItems addObject:TGOnegramItemWithIcon([self pageItemWithTitle:TGLocalized(@"OnegramSettings.Chats") variant:nil alias:@"chats" pageClass:[TGOnegramChatsSettingsController class]], TGImageNamed(@"SettingsSupportIcon.png"), @"chat", nil)];
+#if OG_PLUGINS_AVAILABLE
+    [categoryItems addObject:TGOnegramItemWithIcon([self pageItemWithTitle:TGLocalized(@"OnegramSettings.Plugins") variant:nil alias:@"plugins" pageClass:[TGPluginsController class]], TGOnegramSettingsPuzzleTileIcon(), @"extension", nil)];
+#endif
+    [categoryItems addObject:TGOnegramItemWithIcon([self pageItemWithTitle:TGLocalized(@"OnegramSettings.Other") variant:nil alias:@"other" pageClass:[TGOnegramOtherSettingsController class]], TGOnegramSettingsStarTileIcon(), @"star", nil)];
 
     NSUInteger bookmarkCount = [TGOnegramBookmarks count];
-    NSMutableArray *libraryItems = [@[
-        [self actionWithTitle:TGLocalized(@"OnegramBookmarks.Title") variant:bookmarkCount == 0 ? nil : [[NSString alloc] initWithFormat:@"%lu", (unsigned long)bookmarkCount] pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramBookmarksController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramDownloads.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramDownloadsController alloc] init]];
-        }]
-    ] mutableCopy];
+    NSMutableArray *libraryItems = [[NSMutableArray alloc] init];
+    [libraryItems addObject:[self pageItemWithTitle:TGLocalized(@"OnegramBookmarks.Title") variant:bookmarkCount == 0 ? nil : [[NSString alloc] initWithFormat:@"%lu", (unsigned long)bookmarkCount] alias:nil pageClass:[TGOnegramBookmarksController class]]];
+    [libraryItems addObject:[self pageItemWithTitle:TGLocalized(@"OnegramDownloads.Title") variant:nil alias:nil pageClass:[TGOnegramDownloadsController class]]];
     if (!TGOnegramModernInterfaceEnabled())
-    {
-        [libraryItems addObject:[self actionWithTitle:TGLocalized(@"OnegramFeed.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramChannelFeedController alloc] init]];
-        }]];
-    }
-    [libraryItems addObject:[self actionWithTitle:TGLocalized(@"OnegramBirthdays.Title") variant:nil pressed:^
-    {
-        [weakSelf pushSettingsController:[[TGOnegramBirthdaysController alloc] init]];
-    }]];
-    [sections addObject:[self sectionWithHeader:nil items:libraryItems footer:nil]];
+        [libraryItems addObject:[self pageItemWithTitle:TGLocalized(@"OnegramFeed.Title") variant:nil alias:nil pageClass:[TGOnegramChannelFeedController class]]];
+    [libraryItems addObject:[self pageItemWithTitle:TGLocalized(@"OnegramBirthdays.Title") variant:nil alias:nil pageClass:[TGOnegramBirthdaysController class]]];
 
-    [sections addObject:[self sectionWithHeader:nil items:@[
-        [self actionWithTitle:TGLocalized(@"OnegramGhost.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramGhostSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramAccounts.ScopesTitle") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramAccountScopesController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramFilters.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramFiltersSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramTabBar.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramTabBarSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramPowerSaving.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramPowerSavingSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.Confirmations") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramConfirmationsSettingsController alloc] init]];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramBackup.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramBackupSettingsController alloc] init]];
-        }]
-    ] footer:nil]];
-
-#if OG_PLUGINS_AVAILABLE
-    [sections addObject:[self sectionWithHeader:nil items:@[
-        [self actionWithTitle:TGLocalized(@"OnegramPlugins.Title") variant:nil pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGPluginsController alloc] init]];
-        }]
-    ] footer:nil]];
-#endif
-
-    TGSwitchCollectionItem *crashReportsItem = [self switchWithTitle:TGLocalized(@"OnegramSettings.CrashReportsToggle") value:[TGCrashReportCenter reportsEnabled] toggled:^(bool value)
-    {
-        [TGCrashReportCenter setReportsEnabled:value];
-    }];
-    crashReportsItem.descriptionText = TGLocalized(@"OnegramSettings.CrashReportsInfo");
-
-    [sections addObject:[self sectionWithHeader:nil items:@[
-        [self actionWithTitle:TGLocalized(@"OnegramUpdate.Title") variant:[TGOnegramUpdateController statusVariant] pressed:^
-        {
-            [weakSelf pushSettingsController:[[TGOnegramUpdateController alloc] init]];
-        }],
-        crashReportsItem
-    ] footer:nil]];
-
-    return sections;
+    return @[
+        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Categories") items:categoryItems footer:nil],
+        [self sectionWithHeader:nil items:libraryItems footer:nil]
+    ];
 }
 
 @end
@@ -379,7 +336,7 @@ typedef enum
 
 - (bool)rebuildsForSettingKey:(NSString *)key
 {
-    return [key isEqualToString:TGOnegramSettingGeneralBrowser] || [key isEqualToString:TGOnegramSettingGeneralTimeZoneManual] || [key isEqualToString:TGOnegramSettingGeneralTimeZoneOffset] || [key isEqualToString:TGOnegramSettingNotificationsMentionsAlways] || [key isEqualToString:TGOnegramSettingNotificationsMentionsNever] || [key isEqualToString:TGOnegramSettingNotificationsPinnedAlways] || [key isEqualToString:TGOnegramSettingNotificationsPinnedNever];
+    return [key hasPrefix:@"Onegram.Translator."] || [key isEqualToString:TGOnegramSettingMediaFasterTransfers] || [key isEqualToString:TGOnegramSettingGeneralHideArchive] || [key isEqualToString:TGOnegramSettingGeneralBrowser] || [key isEqualToString:TGOnegramSettingGeneralShowPeerIds] || [key isEqualToString:TGOnegramSettingGeneralTimeZoneManual] || [key isEqualToString:TGOnegramSettingGeneralTimeZoneOffset] || [key isEqualToString:TGOnegramSettingNotificationsMentionsAlways] || [key isEqualToString:TGOnegramSettingNotificationsMentionsNever] || [key isEqualToString:TGOnegramSettingNotificationsPinnedAlways] || [key isEqualToString:TGOnegramSettingNotificationsPinnedNever];
 }
 
 - (void)og_pushNotificationPeerSetWithTitle:(NSString *)title key:(NSString *)key footer:(NSString *)footer
@@ -387,6 +344,16 @@ typedef enum
     TGOnegramPeerSetController *controller = [[TGOnegramPeerSetController alloc] initWithTitle:title ruleKey:key footer:footer usersOnly:false];
     controller.presentation = self.presentation;
     [self.navigationController pushViewController:controller animated:true];
+}
+
+- (TGOnegramActionCollectionItem *)notificationPeersItemWithTitle:(NSString *)title key:(NSString *)key footer:(NSString *)footer
+{
+    __weak TGOnegramGeneralSettingsController *weakSelf = self;
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)[TGOnegramPeerRules peerIdsForKey:key].count] pressed:^
+    {
+        [weakSelf og_pushNotificationPeerSetWithTitle:title key:key footer:footer];
+    }];
+    return [self linkedItem:item settingKey:key];
 }
 
 - (TGOnegramActionCollectionItem *)browserItem
@@ -397,7 +364,7 @@ typedef enum
         [titles addObject:[TGOnegramBrowser titleOfBrowser:[browser integerValue]]];
     NSString *title = TGLocalized(@"OnegramSettings.Browser");
     __weak TGOnegramGeneralSettingsController *weakSelf = self;
-    return [self actionWithTitle:title variant:[TGOnegramBrowser titleOfBrowser:[TGOnegramBrowser selectedBrowser]] pressed:^
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:[TGOnegramBrowser titleOfBrowser:[TGOnegramBrowser selectedBrowser]] description:TGLocalized(@"OnegramSettings.BrowserInfo") pressed:^
     {
         __strong TGOnegramGeneralSettingsController *strongSelf = weakSelf;
         NSUInteger selected = [browsers indexOfObject:@([TGOnegramBrowser selectedBrowser])];
@@ -407,48 +374,38 @@ typedef enum
                 [TGOnegramSettings setInteger:[browsers[(NSUInteger)index] integerValue] forKey:TGOnegramSettingGeneralBrowser];
         }];
     }];
+    return [self linkedItem:item settingKey:TGOnegramSettingGeneralBrowser];
 }
 
-- (NSArray *)buildSections
+- (TGSwitchCollectionItem *)automaticDownloadItem
+{
+    TGSwitchCollectionItem *item = [self switchWithTitle:TGLocalized(@"ChatSettings.AutoDownloadEnabled") value:!TGAppDelegateInstance.autoDownloadPreferences.disabled toggled:^(bool value)
+    {
+        TGAutoDownloadPreferences *preferences = TGAppDelegateInstance.autoDownloadPreferences;
+        if (value && (preferences.photos | preferences.videos | preferences.documents | preferences.gifs | preferences.voiceMessages | preferences.videoMessages) == TGAutoDownloadModeNone)
+            preferences = [TGAutoDownloadPreferences defaultPreferences];
+        TGAppDelegateInstance.autoDownloadPreferences = [preferences updateDisabled:!value];
+    }];
+    item.descriptionText = TGLocalized(@"OnegramSettings.AutoDownload.AutomaticInfo");
+    return [self linkedItem:item alias:@"autoDownload"];
+}
+
+- (TGSwitchCollectionItem *)chatListGesturesItem
+{
+    TGSwitchCollectionItem *item = [self switchWithTitle:TGLocalized(@"Appearance.NewGestures") value:[[NSUserDefaults standardUserDefaults] boolForKey:@"TGIOS6NewChatListGestures"] toggled:^(bool value)
+    {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setBool:value forKey:@"TGIOS6NewChatListGestures"];
+        [defaults synchronize];
+        OGPlatformInvalidateCachedDefaults();
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"TGIOS6NewChatListGesturesChanged" object:nil];
+    }];
+    return [self linkedItem:item alias:@"newGestures"];
+}
+
+- (TGOnegramActionCollectionItem *)timeZoneItem
 {
     __weak TGOnegramGeneralSettingsController *weakSelf = self;
-    NSMutableArray *sections = [[NSMutableArray alloc] init];
-
-    NSInteger storedScale = OGInterfaceScaleStoredPercent();
-    TGOnegramSliderCollectionItem *scaleItem = [[TGOnegramSliderCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramSettings.InterfaceScale") minimumValue:OGInterfaceScaleMinimumPercent() maximumValue:OGInterfaceScaleMaximumPercent() value:storedScale];
-    scaleItem.step = 5;
-    scaleItem.valueFormatter = TGOnegramPercentFormatter;
-    scaleItem.valueCommitted = ^(NSInteger value)
-    {
-        OGInterfaceScaleSetStoredPercent(value);
-        [weakSelf rebuild];
-    };
-    NSString *scaleFooter = TGLocalized(@"OnegramSettings.InterfaceScaleInfo");
-    if (storedScale != OGInterfaceScalePercent())
-        scaleFooter = [scaleFooter stringByAppendingFormat:@"\n\n%@", TGLocalized(@"OnegramSettings.InterfaceScaleRestart")];
-    [sections addObject:[self sectionWithHeader:nil items:@[scaleItem] footer:scaleFooter]];
-
-    [sections addObject:[self sectionWithHeader:nil items:@[
-        [self switchWithTitle:TGLocalized(@"ChatSettings.AutoDownloadEnabled") value:!TGAppDelegateInstance.autoDownloadPreferences.disabled toggled:^(bool value)
-        {
-            TGAutoDownloadPreferences *preferences = TGAppDelegateInstance.autoDownloadPreferences;
-            if (value && (preferences.photos | preferences.videos | preferences.documents | preferences.gifs | preferences.voiceMessages | preferences.videoMessages) == TGAutoDownloadModeNone)
-                preferences = [TGAutoDownloadPreferences defaultPreferences];
-            TGAppDelegateInstance.autoDownloadPreferences = [preferences updateDisabled:!value];
-        }]
-    ] footer:TGLocalized(@"OnegramSettings.AutoDownload.AutomaticInfo")]];
-
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Gestures") items:@[
-        [self switchWithTitle:TGLocalized(@"Appearance.NewGestures") value:[[NSUserDefaults standardUserDefaults] boolForKey:@"TGIOS6NewChatListGestures"] toggled:^(bool value)
-        {
-            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-            [defaults setBool:value forKey:@"TGIOS6NewChatListGestures"];
-            [defaults synchronize];
-            OGPlatformInvalidateCachedDefaults();
-            [[NSNotificationCenter defaultCenter] postNotificationName:@"TGIOS6NewChatListGesturesChanged" object:nil];
-        }]
-    ] footer:nil]];
-
     bool manualZone = [TGOnegramSettings boolForKey:TGOnegramSettingGeneralTimeZoneManual];
     NSString *zoneVariant = manualZone ? TGOnegramTimeZoneTitle([TGOnegramSettings integerForKey:TGOnegramSettingGeneralTimeZoneOffset]) : TGLocalized(@"OnegramSettings.TimeZoneAutomatic");
     TGOnegramActionCollectionItem *zoneItem = [self actionWithTitle:TGLocalized(@"OnegramSettings.TimeZone") variant:zoneVariant description:TGLocalized(@"OnegramSettings.TimeZoneInfo") pressed:^
@@ -474,98 +431,80 @@ typedef enum
             [TGOnegramSettings setBool:index > 0 forKey:TGOnegramSettingGeneralTimeZoneManual];
         }];
     }];
+    return [self linkedItem:zoneItem alias:@"timeZone"];
+}
 
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Time") items:@[
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.ShowSeconds") key:TGOnegramSettingGeneralShowSeconds description:TGLocalized(@"OnegramSettings.ShowSecondsInfo")],
-        zoneItem
-    ] footer:nil]];
-
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.TextAndNumbers") items:@[
+- (TGCollectionMenuSection *)generalSection
+{
+    NSMutableArray *items = [[NSMutableArray alloc] initWithArray:@[
         [self switchWithTitle:TGLocalized(@"OnegramSettings.ExactNumbers") key:TGOnegramSettingGeneralExactNumbers description:TGLocalized(@"OnegramSettings.ExactNumbersInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.ExactLastSeen") key:TGOnegramSettingGeneralExactLastSeen description:TGLocalized(@"OnegramSettings.ExactLastSeenInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.FilterZalgo") key:TGOnegramSettingGeneralFilterZalgo description:TGLocalized(@"OnegramSettings.FilterZalgoInfo")]
-    ] footer:nil]];
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ShowSeconds") key:TGOnegramSettingGeneralShowSeconds description:TGLocalized(@"OnegramSettings.ShowSecondsInfo")],
+        [self timeZoneItem],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.InAppVibration") key:TGOnegramSettingGeneralInAppVibration description:TGLocalized(@"OnegramSettings.InAppVibrationInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.FilterZalgo") key:TGOnegramSettingGeneralFilterZalgo description:TGLocalized(@"OnegramSettings.FilterZalgoInfo")],
+        [self browserItem],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.LocalPremium") key:TGOnegramSettingGeneralLocalPremium description:TGLocalized(@"OnegramSettings.LocalPremiumInfo")]
+    ]];
+    if (![TGPresentation materialStyle])
+        [items insertObject:[self chatListGesturesItem] atIndex:items.count - 1];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.General") items:items footer:nil];
+}
 
-    NSString *fontFamily = [TGFont customFontFamily];
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Font") items:@[
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.FontFamily") variant:fontFamily.length != 0 ? fontFamily : TGLocalized(@"OnegramSettings.FontSystem") pressed:^
-        {
-            __strong TGOnegramGeneralSettingsController *strongSelf = weakSelf;
-            NSArray *families = [TGFont availableFontFamilies];
-            NSMutableArray *options = [[NSMutableArray alloc] initWithObjects:TGLocalized(@"OnegramSettings.FontSystem"), nil];
-            [options addObjectsFromArray:families];
-            NSString *current = [TGFont customFontFamily];
-            NSUInteger currentIndex = current.length != 0 ? [families indexOfObject:current] : NSNotFound;
-            [strongSelf pushChoiceWithTitle:TGLocalized(@"OnegramSettings.FontFamily") options:options selectedIndex:currentIndex == NSNotFound ? 0 : (NSInteger)currentIndex + 1 footer:TGLocalized(@"OnegramSettings.FontInfo") completion:^(NSInteger index)
-            {
-                [TGFont setCustomFontFamily:index > 0 && index <= (NSInteger)families.count ? families[(NSUInteger)index - 1] : nil];
-                [weakSelf rebuild];
-                TGOnegramShowMessage(TGLocalized(@"OnegramSettings.FontRestart"));
-            }];
-        }]
-    ] footer:TGLocalized(@"OnegramSettings.FontInfo")]];
+- (TGCollectionMenuSection *)transferSpeedSection
+{
+    TGOnegramSliderCollectionItem *downloadItem = [self sliderWithTitle:@"" key:TGOnegramSettingMediaFasterTransfers minimumValue:0 maximumValue:2 formatter:nil];
+    downloadItem.stopTitles = @[TGLocalized(@"OnegramSettings.SpeedOff"), TGLocalized(@"OnegramSettings.SpeedFast"), TGLocalized(@"OnegramSettings.SpeedUltra")];
+    TGSwitchCollectionItem *uploadItem = [self switchWithTitle:TGLocalized(@"OnegramSettings.FasterUploads") key:TGOnegramSettingMediaFasterUploads];
+    uploadItem.isEnabled = [TGOnegramSettings integerForKey:TGOnegramSettingMediaFasterTransfers] != 0;
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.FasterTransfers") items:@[downloadItem, uploadItem] footer:TGLocalized(@"OnegramSettings.FasterTransfersInfo")];
+}
 
-    [sections addObject:[self sectionWithHeader:nil items:@[
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.LocalPremium") key:TGOnegramSettingGeneralLocalPremium]
-    ] footer:TGLocalized(@"OnegramSettings.LocalPremiumInfo")]];
-
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Links") items:@[
-        [self browserItem]
-    ] footer:TGLocalized(@"OnegramSettings.BrowserInfo")]];
-
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Notifications") items:@[
+- (TGCollectionMenuSection *)notificationsSection
+{
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Notifications") items:@[
         [self switchWithTitle:TGLocalized(@"OnegramSettings.NoMentionNotifications") key:TGOnegramSettingNotificationsNoMentions description:TGLocalized(@"OnegramSettings.NoMentionNotificationsInfo")],
         [self switchWithTitle:TGLocalized(@"OnegramSettings.NoPinnedNotifications") key:TGOnegramSettingNotificationsNoPinned description:TGLocalized(@"OnegramSettings.NoPinnedNotificationsInfo")],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.MentionsAlways") variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)[TGOnegramPeerRules peerIdsForKey:TGOnegramSettingNotificationsMentionsAlways].count] pressed:^
-        {
-            [weakSelf og_pushNotificationPeerSetWithTitle:TGLocalized(@"OnegramSettings.MentionsAlways") key:TGOnegramSettingNotificationsMentionsAlways footer:TGLocalized(@"OnegramSettings.MentionsAlwaysInfo")];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.MentionsNever") variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)[TGOnegramPeerRules peerIdsForKey:TGOnegramSettingNotificationsMentionsNever].count] pressed:^
-        {
-            [weakSelf og_pushNotificationPeerSetWithTitle:TGLocalized(@"OnegramSettings.MentionsNever") key:TGOnegramSettingNotificationsMentionsNever footer:TGLocalized(@"OnegramSettings.MentionsNeverInfo")];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.PinnedAlways") variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)[TGOnegramPeerRules peerIdsForKey:TGOnegramSettingNotificationsPinnedAlways].count] pressed:^
-        {
-            [weakSelf og_pushNotificationPeerSetWithTitle:TGLocalized(@"OnegramSettings.PinnedAlways") key:TGOnegramSettingNotificationsPinnedAlways footer:TGLocalized(@"OnegramSettings.PinnedAlwaysInfo")];
-        }],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.PinnedNever") variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)[TGOnegramPeerRules peerIdsForKey:TGOnegramSettingNotificationsPinnedNever].count] pressed:^
-        {
-            [weakSelf og_pushNotificationPeerSetWithTitle:TGLocalized(@"OnegramSettings.PinnedNever") key:TGOnegramSettingNotificationsPinnedNever footer:TGLocalized(@"OnegramSettings.PinnedNeverInfo")];
-        }]
-    ] footer:TGLocalized(@"OnegramSettings.NotificationsInfo")]];
-
-    [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Profile") items:@[
-        [self switchWithTitle:TGLocalized(@"OnegramStreamer.Title") key:TGOnegramSettingGeneralStreamerMode description:TGLocalized(@"OnegramStreamer.Info")],
-        [self switchWithTitle:TGLocalized(@"OnegramStreamer.Auto") key:TGOnegramSettingGeneralStreamerAuto description:TGLocalized(@"OnegramStreamer.AutoInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.HidePhone") key:TGOnegramSettingGeneralHidePhone description:TGLocalized(@"OnegramSettings.HidePhoneInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.ShowPeerIds") key:TGOnegramSettingGeneralShowPeerIds description:TGLocalized(@"OnegramSettings.ShowPeerIdsInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.MutualBadge") key:TGOnegramSettingContactsMutualBadge description:TGLocalized(@"OnegramSettings.MutualBadgeInfo")]
-    ] footer:nil]];
-
-    return sections;
+        [self notificationPeersItemWithTitle:TGLocalized(@"OnegramSettings.MentionsAlways") key:TGOnegramSettingNotificationsMentionsAlways footer:TGLocalized(@"OnegramSettings.MentionsAlwaysInfo")],
+        [self notificationPeersItemWithTitle:TGLocalized(@"OnegramSettings.MentionsNever") key:TGOnegramSettingNotificationsMentionsNever footer:TGLocalized(@"OnegramSettings.MentionsNeverInfo")],
+        [self notificationPeersItemWithTitle:TGLocalized(@"OnegramSettings.PinnedAlways") key:TGOnegramSettingNotificationsPinnedAlways footer:TGLocalized(@"OnegramSettings.PinnedAlwaysInfo")],
+        [self notificationPeersItemWithTitle:TGLocalized(@"OnegramSettings.PinnedNever") key:TGOnegramSettingNotificationsPinnedNever footer:TGLocalized(@"OnegramSettings.PinnedNeverInfo")]
+    ] footer:TGLocalized(@"OnegramSettings.NotificationsInfo")];
 }
 
-@end
-
-@implementation TGOnegramTranslatorSettingsController
-
-- (instancetype)init
+- (TGCollectionMenuSection *)profileSection
 {
-    return [super initWithTitle:TGLocalized(@"OnegramSettings.TranslateHeader")];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ExactLastSeen") key:TGOnegramSettingGeneralExactLastSeen description:TGLocalized(@"OnegramSettings.ExactLastSeenInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.HidePhone") key:TGOnegramSettingGeneralHidePhone description:TGLocalized(@"OnegramSettings.HidePhoneInfo")]];
+    [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.SharedMediaTab") key:TGOnegramSettingGeneralSharedMediaTab options:@[TGLocalized(@"SharedMedia.CategoryMedia"), TGLocalized(@"SharedMedia.CategoryDocs"), TGLocalized(@"SharedMedia.CategoryLinks"), TGLocalized(@"SharedMedia.CategoryOther")] description:TGLocalized(@"OnegramSettings.SharedMediaTabInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ShowPeerIds") key:TGOnegramSettingGeneralShowPeerIds description:TGLocalized(@"OnegramSettings.ShowPeerIdsInfo")]];
+    if ([TGOnegramSettings boolForKey:TGOnegramSettingGeneralShowPeerIds])
+        [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.PeerIdFormat") key:TGOnegramSettingGeneralBotAPIIds options:@[@"Telegram API", @"Bot API"] description:TGLocalized(@"OnegramSettings.PeerIdFormatInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.MutualBadge") key:TGOnegramSettingContactsMutualBadge description:TGLocalized(@"OnegramSettings.MutualBadgeInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramStreamer.Title") key:TGOnegramSettingGeneralStreamerMode description:TGLocalized(@"OnegramStreamer.Info")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramStreamer.Auto") key:TGOnegramSettingGeneralStreamerAuto description:TGLocalized(@"OnegramStreamer.AutoInfo")]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Profile") items:items footer:nil];
 }
 
-- (bool)rebuildsForSettingKey:(NSString *)key
+- (TGCollectionMenuSection *)archiveSection
 {
-    return [key hasPrefix:@"Onegram.Translator."] || [key hasPrefix:@"Onegram.AI."];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    bool alwaysOpensByPull = [TGPresentation messagesStyle];
+    if (!alwaysOpensByPull)
+        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.HideArchive") key:TGOnegramSettingGeneralHideArchive description:TGLocalized(@"OnegramSettings.HideArchiveInfo")]];
+    if (!alwaysOpensByPull && ![TGOnegramSettings boolForKey:TGOnegramSettingGeneralHideArchive])
+        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ArchivePull") key:TGOnegramSettingChatListArchivePull description:TGLocalized(@"OnegramSettings.ArchivePullInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.DisableUnarchiveSwipe") key:TGOnegramSettingGeneralDisableUnarchiveSwipe description:TGLocalized(@"OnegramSettings.DisableUnarchiveSwipeInfo")]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Archive") items:items footer:alwaysOpensByPull ? TGLocalized(@"OnegramSettings.ArchivePullInfo") : nil];
 }
 
 - (TGOnegramActionCollectionItem *)targetLanguageItem
 {
-    __weak TGOnegramTranslatorSettingsController *weakSelf = self;
+    __weak TGOnegramGeneralSettingsController *weakSelf = self;
     NSString *target = [TGOnegramSettings stringForKey:TGOnegramSettingTranslatorTargetLanguage];
     return [self actionWithTitle:TGLocalized(@"OnegramSettings.TranslateTarget") variant:target.length == 0 ? TGLocalized(@"OnegramSettings.TranslateTargetApp") : [TGOnegramTranslator displayNameForLanguage:target] description:TGLocalized(@"OnegramSettings.TranslateTargetInfo") pressed:^
     {
-        __strong TGOnegramTranslatorSettingsController *strongSelf = weakSelf;
+        __strong TGOnegramGeneralSettingsController *strongSelf = weakSelf;
         NSArray *codes = [TGOnegramTranslator languageCodes];
         NSMutableArray *options = [[NSMutableArray alloc] initWithObjects:TGLocalized(@"OnegramSettings.TranslateTargetApp"), nil];
         for (NSString *code in codes)
@@ -581,11 +520,11 @@ typedef enum
 
 - (TGOnegramActionCollectionItem *)outgoingLanguageItem
 {
-    __weak TGOnegramTranslatorSettingsController *weakSelf = self;
+    __weak TGOnegramGeneralSettingsController *weakSelf = self;
     NSString *outgoing = [TGOnegramSettings stringForKey:TGOnegramSettingTranslatorOutgoingLanguage];
     return [self actionWithTitle:TGLocalized(@"OnegramSettings.TranslateOutgoing") variant:[TGOnegramTranslator displayNameForLanguage:outgoing.length != 0 ? outgoing : @"en"] description:TGLocalized(@"OnegramSettings.TranslateOutgoingInfo") pressed:^
     {
-        __strong TGOnegramTranslatorSettingsController *strongSelf = weakSelf;
+        __strong TGOnegramGeneralSettingsController *strongSelf = weakSelf;
         NSArray *codes = [TGOnegramTranslator languageCodes];
         NSMutableArray *options = [[NSMutableArray alloc] init];
         for (NSString *code in codes)
@@ -601,11 +540,11 @@ typedef enum
 
 - (TGOnegramActionCollectionItem *)skippedLanguagesItem
 {
-    __weak TGOnegramTranslatorSettingsController *weakSelf = self;
+    __weak TGOnegramGeneralSettingsController *weakSelf = self;
     NSArray *skipped = [TGOnegramSettings arrayForKey:TGOnegramSettingTranslatorSkipLanguages];
     return [self actionWithTitle:TGLocalized(@"OnegramSettings.TranslateSkip") variant:skipped.count == 0 ? TGLocalized(@"OnegramSettings.None") : [[NSString alloc] initWithFormat:@"%d", (int)skipped.count] description:TGLocalized(@"OnegramSettings.TranslateSkipInfo") pressed:^
     {
-        __strong TGOnegramTranslatorSettingsController *strongSelf = weakSelf;
+        __strong TGOnegramGeneralSettingsController *strongSelf = weakSelf;
         NSArray *codes = [TGOnegramTranslator languageCodes];
         NSMutableArray *options = [[NSMutableArray alloc] init];
         NSMutableIndexSet *selected = [[NSMutableIndexSet alloc] init];
@@ -630,13 +569,14 @@ typedef enum
 
 - (TGCollectionMenuSection *)translatorSection
 {
-    __weak TGOnegramTranslatorSettingsController *weakSelf = self;
+    __weak TGOnegramGeneralSettingsController *weakSelf = self;
     NSMutableArray *items = [[NSMutableArray alloc] init];
     [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.TranslateButton") key:TGOnegramSettingTranslatorShowButton description:TGLocalized(@"OnegramSettings.TranslateButtonInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ChatTranslate") key:TGOnegramSettingMessagesChatTranslate description:TGLocalized(@"OnegramSettings.ChatTranslateInfo")]];
     [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.TranslateProvider") key:TGOnegramSettingTranslatorProvider options:[TGOnegramTranslator providerTitles] description:TGLocalized(@"OnegramSettings.TranslateProviderInfo")]];
-    [items addObject:[self targetLanguageItem]];
-    [items addObject:[self outgoingLanguageItem]];
-    [items addObject:[self skippedLanguagesItem]];
+    [items addObject:[self linkedItem:[self targetLanguageItem] settingKey:TGOnegramSettingTranslatorTargetLanguage]];
+    [items addObject:[self linkedItem:[self outgoingLanguageItem] settingKey:TGOnegramSettingTranslatorOutgoingLanguage]];
+    [items addObject:[self linkedItem:[self skippedLanguagesItem] settingKey:TGOnegramSettingTranslatorSkipLanguages]];
 
     NSUInteger cachedTranslations = [TGOnegramTranslator cachedTranslationsCount];
     [items addObject:[self actionWithTitle:TGLocalized(@"OnegramTranslator.ClearCache") variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)cachedTranslations] description:TGLocalized(@"OnegramTranslator.ClearCacheInfo") pressed:^
@@ -648,24 +588,54 @@ typedef enum
     TGOnegramTranslatorProvider provider = (TGOnegramTranslatorProvider)[TGOnegramSettings integerForKey:TGOnegramSettingTranslatorProvider];
     if (provider == TGOnegramTranslatorProviderDeepL)
         [items addObject:[self secretItemWithTitle:TGLocalized(@"OnegramSettings.TranslateKey") key:TGOnegramSecretTranslatorDeepLKey storedVariant:TGLocalized(@"OnegramSettings.KeySet") missingVariant:TGLocalized(@"OnegramSettings.KeyMissing") description:TGLocalized(@"OnegramSettings.TranslateKeyInfo") placeholder:TGLocalized(@"OnegramSettings.TranslateKeyPlaceholder") footer:TGLocalized(@"OnegramSettings.TranslateKeyDeepLInfo")]];
-    return [self sectionWithHeader:nil items:items footer:nil];
+    else if (provider == TGOnegramTranslatorProviderLLM)
+        [items addObject:[self pageItemWithTitle:TGLocalized(@"OnegramSettings.AI") variant:nil alias:nil pageClass:[TGOnegramAISettingsController class]]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.TranslateHeader") items:items footer:nil];
+}
+
+- (NSArray *)buildSections
+{
+    return @[
+        [self translatorSection],
+        [self generalSection],
+        [self transferSpeedSection],
+        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Transfers") items:@[[self automaticDownloadItem]] footer:nil],
+        [self notificationsSection],
+        [self profileSection],
+        [self archiveSection]
+    ];
+}
+
+@end
+
+@implementation TGOnegramAISettingsController
+
+- (instancetype)init
+{
+    return [super initWithTitle:TGLocalized(@"OnegramSettings.AI")];
+}
+
+- (bool)rebuildsForSettingKey:(NSString *)key
+{
+    return [key hasPrefix:@"Onegram.Translator."] || [key hasPrefix:@"Onegram.AI."];
 }
 
 - (TGCollectionMenuSection *)artificialIntelligenceSection
 {
-    __weak TGOnegramTranslatorSettingsController *weakSelf = self;
+    __weak TGOnegramAISettingsController *weakSelf = self;
     NSString *endpoint = [TGOnegramSettings stringForKey:TGOnegramSettingTranslatorLLMEndpoint];
     NSString *model = [TGOnegramSettings stringForKey:TGOnegramSettingTranslatorLLMModel];
     NSString *prompt = [TGOnegramSettings stringForKey:TGOnegramSettingTranslatorLLMPrompt];
 
     NSMutableArray *items = [[NSMutableArray alloc] init];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.AIEnabled") key:TGOnegramSettingAIEnabled description:TGLocalized(@"OnegramSettings.AIEnabledInfo")]];
     [items addObject:[self secretItemWithTitle:TGLocalized(@"OnegramSettings.TranslateKey") key:TGOnegramSecretTranslatorLLMKey storedVariant:TGLocalized(@"OnegramSettings.KeySet") missingVariant:TGLocalized(@"OnegramSettings.KeyMissing") description:TGLocalized(@"OnegramSettings.TranslateKeyInfo") placeholder:TGLocalized(@"OnegramSettings.TranslateKeyPlaceholder") footer:TGLocalized(@"OnegramSettings.TranslateKeyLLMInfo")]];
     [items addObject:[self textItemWithTitle:TGLocalized(@"OnegramSettings.TranslateEndpoint") key:TGOnegramSettingTranslatorLLMEndpoint variant:[[NSURL URLWithString:endpoint] host] ?: @"" description:TGLocalized(@"OnegramSettings.TranslateEndpointInfo") placeholder:@"https://api.openai.com/v1" footer:TGLocalized(@"OnegramSettings.TranslateEndpointInfo") emptyText:TGOnegramEmptyTextIsIgnored]];
     [items addObject:[self textItemWithTitle:TGLocalized(@"OnegramSettings.TranslateModel") key:TGOnegramSettingTranslatorLLMModel variant:model description:nil placeholder:@"gpt-4o-mini" footer:nil emptyText:TGOnegramEmptyTextIsIgnored]];
     [items addObject:[self textItemWithTitle:TGLocalized(@"OnegramAI.TranslationPrompt") key:TGOnegramSettingTranslatorLLMPrompt variant:prompt.length == 0 ? TGLocalized(@"OnegramAI.Default") : TGLocalized(@"OnegramAI.Custom") description:TGLocalized(@"OnegramAI.TranslationPromptInfo") placeholder:@"Translate into {language} as a native speaker would…" footer:TGLocalized(@"OnegramAI.TranslationPromptInfo") emptyText:TGOnegramEmptyTextIsStored]];
     [items addObject:[self actionWithTitle:TGLocalized(@"OnegramAI.Chat") variant:nil pressed:^
     {
-        __strong TGOnegramTranslatorSettingsController *strongSelf = weakSelf;
+        __strong TGOnegramAISettingsController *strongSelf = weakSelf;
         if (strongSelf == nil)
             return;
         if (![TGOnegramAI isConfigured])
@@ -679,7 +649,7 @@ typedef enum
     }]];
     [items addObject:[self actionWithTitle:TGLocalized(@"OnegramAI.Roles") variant:[[NSString alloc] initWithFormat:@"%lu", (unsigned long)[TGOnegramAI roles].count] pressed:^
     {
-        __strong TGOnegramTranslatorSettingsController *strongSelf = weakSelf;
+        __strong TGOnegramAISettingsController *strongSelf = weakSelf;
         if (strongSelf == nil)
             return;
         TGOnegramAIRolesController *controller = [[TGOnegramAIRolesController alloc] init];
@@ -691,110 +661,7 @@ typedef enum
 
 - (NSArray *)buildSections
 {
-    return @[[self translatorSection], [self artificialIntelligenceSection]];
-}
-
-@end
-
-@implementation TGOnegramChatListSettingsController
-
-- (instancetype)init
-{
-    return [super initWithTitle:TGLocalized(@"OnegramSettings.ChatList")];
-}
-
-- (bool)rebuildsForSettingKey:(NSString *)key
-{
-    return [key isEqualToString:TGOnegramSettingChatListTitleMode] || [key isEqualToString:TGOnegramSettingChatListCustomTitle];
-}
-
-- (NSArray *)buildSections
-{
-    __weak TGOnegramChatListSettingsController *weakSelf = self;
-    NSArray *titleOptions = @[TGLocalized(@"OnegramSettings.ChatListTitleChats"), TGLocalized(@"OnegramSettings.ChatListTitleUsername"), TGLocalized(@"OnegramSettings.ChatListTitleName"), TGLocalized(@"OnegramSettings.ChatListTitleCustom")];
-    NSInteger titleMode = [TGOnegramSettings integerForKey:TGOnegramSettingChatListTitleMode];
-    NSString *custom = [TGOnegramSettings stringForKey:TGOnegramSettingChatListCustomTitle];
-    TGOnegramActionCollectionItem *titleItem = [self choiceWithTitle:TGLocalized(@"OnegramSettings.ChatListTitle") key:TGOnegramSettingChatListTitleMode options:titleOptions description:TGLocalized(@"OnegramSettings.ChatListTitleInfo")];
-    NSMutableArray *headerItems = [[NSMutableArray alloc] initWithObjects:titleItem, nil];
-    if (titleMode == 3)
-    {
-        [headerItems addObject:[self actionWithTitle:TGLocalized(@"OnegramSettings.ChatListTitleText") variant:custom.length != 0 ? custom : TGLocalized(@"OnegramSettings.KeyMissing") pressed:^
-        {
-            __strong TGOnegramChatListSettingsController *strongSelf = weakSelf;
-            [strongSelf pushTextInputWithTitle:TGLocalized(@"OnegramSettings.ChatListTitleText") text:[TGOnegramSettings stringForKey:TGOnegramSettingChatListCustomTitle] placeholder:TGLocalized(@"OnegramSettings.ChatListTitlePlaceholder") secure:false footer:nil completion:^(NSString *text)
-            {
-                [TGOnegramSettings setString:text forKey:TGOnegramSettingChatListCustomTitle];
-            }];
-        }]];
-    }
-    [headerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListHideSearch") key:TGOnegramSettingChatListHideSearch description:TGLocalized(@"OnegramSettings.ChatListHideSearchInfo")]];
-    [headerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListHideAllChats") key:TGOnegramSettingChatListHideAllChatsTab description:TGLocalized(@"OnegramSettings.ChatListHideAllChatsInfo")]];
-    [headerItems addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.FolderTabStyle") key:TGOnegramSettingChatListFolderTabStyle options:@[TGLocalized(@"OnegramSettings.FolderTabStyleTitle"), TGLocalized(@"OnegramSettings.FolderTabStyleBoth"), TGLocalized(@"OnegramSettings.FolderTabStyleIcon")] description:TGLocalized(@"OnegramSettings.FolderTabStyleInfo")]];
-    [headerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.FolderTabsBottom") key:TGOnegramSettingChatListFolderTabsBottom description:TGLocalized(@"OnegramSettings.FolderTabsBottomInfo")]];
-    [headerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListFolderCounters") key:TGOnegramSettingChatListFolderCounters description:TGLocalized(@"OnegramSettings.ChatListFolderCountersInfo")]];
-    [headerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.FolderExplicitCounters") key:TGOnegramSettingChatListFolderExplicitCounters description:TGLocalized(@"OnegramSettings.FolderExplicitCountersInfo")]];
-
-    return @[
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.ChatListView") items:@[
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListCompact") key:TGOnegramSettingChatListCompact description:TGLocalized(@"OnegramSettings.ChatListCompactInfo")],
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListThreeLines") key:TGOnegramSettingChatListThreeLines description:TGLocalized(@"OnegramSettings.ChatListThreeLinesInfo")],
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListHideStories") key:TGOnegramSettingChatListHideStories description:TGLocalized(@"OnegramSettings.ChatListHideStoriesInfo")],
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListOnlineDot") key:TGOnegramSettingChatListOnlineDot description:TGLocalized(@"OnegramSettings.ChatListOnlineDotInfo")]
-        ] footer:nil],
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.ChatListHeader") items:headerItems footer:nil],
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Archive") items:@[
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.HideArchive") key:TGOnegramSettingGeneralHideArchive description:TGLocalized(@"OnegramSettings.HideArchiveInfo")],
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.DisableUnarchiveSwipe") key:TGOnegramSettingGeneralDisableUnarchiveSwipe description:TGLocalized(@"OnegramSettings.DisableUnarchiveSwipeInfo")]
-        ] footer:nil],
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.SwipeActions") items:@[
-            [self switchWithTitle:TGLocalized(@"DialogList.Pin") key:TGOnegramSettingSwipePin],
-            [self switchWithTitle:TGLocalized(@"Conversation.Mute") key:TGOnegramSettingSwipeMute],
-            [self switchWithTitle:TGLocalized(@"DialogList.Read") key:TGOnegramSettingSwipeRead],
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.SwipeArchive") key:TGOnegramSettingSwipeArchive]
-        ] footer:TGLocalized(@"OnegramSettings.SwipeActionsInfo")],
-        [self sectionWithHeader:nil items:@[
-            [self actionWithTitle:TGLocalized(@"OnegramSettings.ReadAllChats") variant:nil pressed:^
-            {
-                __strong TGOnegramChatListSettingsController *strongSelf = weakSelf;
-                [strongSelf readAllChatsPressed];
-            }]
-        ] footer:TGLocalized(@"OnegramSettings.ReadAllChatsInfo")]
-    ];
-}
-
-- (void)readAllChatsPressed
-{
-    [TGDatabaseInstance() loadUnreadConversationListFromDate:0 limit:100000 completion:^(NSArray *result)
-    {
-        NSMutableArray *conversations = [[NSMutableArray alloc] init];
-        for (TGConversation *conversation in result)
-        {
-            if (conversation.unreadCount > 0 || conversation.unreadMark || conversation.unreadMentionCount > 0)
-                [conversations addObject:conversation];
-        }
-        TGDispatchOnMainThread(^
-        {
-            if (conversations.count == 0)
-            {
-                TGOnegramShowMessage(TGLocalized(@"OnegramSettings.ReadAllChatsNothing"));
-                return;
-            }
-            NSString *message = [effectiveLocalization() getPluralized:@"OnegramSettings.ReadAllChatsConfirmation" count:(int32_t)conversations.count];
-            [TGCustomAlertView presentAlertWithTitle:nil message:message cancelButtonTitle:TGLocalized(@"Common.Cancel") okButtonTitle:TGLocalized(@"Common.OK") completionBlock:^(bool okButtonPressed)
-            {
-                if (!okButtonPressed)
-                    return;
-                NSMutableArray *requests = [[NSMutableArray alloc] initWithCapacity:conversations.count];
-                for (TGConversation *conversation in conversations)
-                {
-                    [requests addObject:[TGReadPeerMessagesRequest interactiveRequestWithPeerId:conversation.conversationId]];
-                    if (conversation.unreadMentionCount > 0)
-                        [[TGDownloadMessagesSignal clearUnseenMentions:conversation.conversationId] startWithNext:nil];
-                }
-                [TGDatabaseInstance() transactionReadHistoryForPeerIds:requests];
-            }];
-        });
-    }];
+    return @[[self artificialIntelligenceSection]];
 }
 
 @end
@@ -828,14 +695,464 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
     return message;
 }
 
-@implementation TGOnegramMessagesSettingsController
+static TGDocumentMediaAttachment *TGOnegramSharedPreviewSticker(void)
+{
+    static TGDocumentMediaAttachment *sticker = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        sticker = TGOnegramPreviewSticker();
+    });
+    return sticker;
+}
+
+static NSArray *TGOnegramStickerPreviewMessages(void)
+{
+    TGMessage *emojiMessage = TGOnegramPreviewMessage(4, 1, false, @"\U0001F44D", 18 * 60 + 21);
+    TGDocumentMediaAttachment *sticker = TGOnegramSharedPreviewSticker();
+    if (sticker == nil)
+        return @[emojiMessage];
+    TGMessage *stickerMessage = TGOnegramPreviewMessage(5, 2, true, @"", 18 * 60 + 22);
+    stickerMessage.mediaAttachments = @[sticker];
+    return @[stickerMessage, emojiMessage];
+}
+
+static NSArray *TGOnegramBubblePreviewMessages(void)
+{
+    TGMessage *replyMessage = TGOnegramPreviewMessage(1, 2, false, TGLocalized(@"OnegramSettings.PreviewReply"), 18 * 60 + 19);
+
+    TGReplyMessageMediaAttachment *replyAttachment = [[TGReplyMessageMediaAttachment alloc] init];
+    replyAttachment.replyMessageId = replyMessage.mid;
+    replyAttachment.replyMessage = replyMessage;
+
+    TGMessage *incomingMessage = TGOnegramPreviewMessage(2, 1, false, TGLocalized(@"OnegramSettings.PreviewIncoming"), 18 * 60 + 20);
+    incomingMessage.mediaAttachments = @[replyAttachment];
+
+    TGMessage *outgoingMessage = TGOnegramPreviewMessage(3, 2, true, TGLocalized(@"OnegramSettings.PreviewOutgoing"), 18 * 60 + 21);
+    outgoingMessage.isEdited = true;
+    outgoingMessage.editDate = outgoingMessage.date + 60;
+
+    return @[outgoingMessage, incomingMessage];
+}
+
+static void TGOnegramUpdateBubblePreview(TGAppearancePreviewCollectionItem *previewItem, NSString *key)
+{
+    if ([key isEqualToString:TGOnegramSettingMessagesReplyAuthorColor] || [key isEqualToString:TGOnegramSettingMessagesEditedPencil])
+        previewItem.messages = TGOnegramBubblePreviewMessages();
+}
+
+static void TGOnegramUpdateStickerPreview(TGAppearancePreviewCollectionItem *previewItem, NSString *key)
+{
+    if ([key isEqualToString:TGOnegramSettingMessagesStickerScale])
+        previewItem.stickerScale = 0.0f;
+    else if ([key isEqualToString:TGOnegramSettingMessagesHideStickerTime] || [key isEqualToString:TGOnegramSettingMessagesAnimatedEmoji] || [key isEqualToString:TGOnegramSettingMessagesAnimatedStickers] || [key isEqualToString:TGOnegramSettingMessagesStickerShape])
+        previewItem.messages = TGOnegramStickerPreviewMessages();
+}
+
+@interface TGOnegramSettingsController (PreviewedItems)
+
+- (TGAppearancePreviewCollectionItem *)messagePreviewItemWithMessages:(NSArray *)messages;
+- (NSArray *)avatarItems;
+- (NSArray *)bubbleItemsWithPreview:(TGAppearancePreviewCollectionItem *)previewItem;
+- (NSArray *)stickerItemsWithPreview:(TGAppearancePreviewCollectionItem *)previewItem;
+- (NSArray *)stickerPanelItemsWithPreview:(TGAppearancePreviewCollectionItem *)previewItem;
+
+@end
+
+@implementation TGOnegramSettingsController (PreviewedItems)
+
+- (TGAppearancePreviewCollectionItem *)messagePreviewItemWithMessages:(NSArray *)messages
+{
+    __weak TGOnegramSettingsController *weakSelf = self;
+    TGAppearancePreviewCollectionItem *previewItem = [[TGAppearancePreviewCollectionItem alloc] init];
+    previewItem.heightChanged = ^
+    {
+        __strong TGOnegramSettingsController *strongSelf = weakSelf;
+        [strongSelf.collectionLayout invalidateLayout];
+    };
+    previewItem.messages = messages;
+    return previewItem;
+}
+
+- (NSArray *)avatarItems
+{
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    if (TGCurrentInterfaceStyle() != 0)
+    {
+        TGOnegramAvatarPreviewCollectionItem *previewItem = [[TGOnegramAvatarPreviewCollectionItem alloc] init];
+        TGOnegramSliderCollectionItem *roundnessItem = [self sliderWithTitle:TGLocalized(@"OnegramSettings.AvatarRoundness") key:TGOnegramSettingAppearanceAvatarRoundness minimumValue:-1 maximumValue:100 formatter:^NSString *(NSInteger value)
+        {
+            return value < 0 ? TGLocalized(@"OnegramSettings.Default") : [[NSString alloc] initWithFormat:@"%d%%", (int)value];
+        }];
+        __weak TGOnegramAvatarPreviewCollectionItem *weakPreviewItem = previewItem;
+        roundnessItem.valueChanged = ^(NSInteger value)
+        {
+            [TGLetteredAvatarView setCornerRoundness:value < 0 ? -1.0f : (CGFloat)value / 100.0f];
+            [weakPreviewItem refresh];
+        };
+        [items addObjectsFromArray:@[roundnessItem, previewItem]];
+    }
+    if (![TGPresentation brandedIOS6Style])
+        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramAppearance.RoundChatAvatar") key:TGOnegramSettingAppearanceRoundChatAvatar]];
+    return items;
+}
+
+- (TGOnegramSliderCollectionItem *)bubbleRadiusItemWithPreview:(TGAppearancePreviewCollectionItem *)previewItem
+{
+    TGPresentationPallete *pallete = (self.presentation ?: [TGPresentation current]).pallete;
+    NSInteger themeRadius = (NSInteger)lroundf((float)[TGPresentationAssets defaultChatBubbleRadius]);
+    NSInteger maximumRadius = MAX((NSInteger)15, themeRadius);
+    NSInteger storedRadius = [TGOnegramSettings integerForKey:TGOnegramSettingMessagesBubbleRadius];
+    TGOnegramSliderCollectionItem *radiusItem = [[TGOnegramSliderCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramSettings.BubbleRadius") minimumValue:0 maximumValue:maximumRadius value:storedRadius < 0 ? themeRadius : MIN(storedRadius, maximumRadius)];
+    radiusItem.reversed = true;
+    radiusItem.valueFormatter = ^NSString *(NSInteger value)
+    {
+        return value == themeRadius ? TGLocalized(@"OnegramSettings.Default") : [[NSString alloc] initWithFormat:@"%d", (int)value];
+    };
+    __weak TGAppearancePreviewCollectionItem *weakPreviewItem = previewItem;
+    radiusItem.valueChanged = ^(NSInteger value)
+    {
+        weakPreviewItem.messagePresentation = [TGPresentation presentationWithPallete:pallete bubbleRadius:value == themeRadius ? -1 : value];
+    };
+    radiusItem.valueCommitted = ^(NSInteger value)
+    {
+        [TGOnegramSettings setInteger:value == themeRadius ? -1 : value forKey:TGOnegramSettingMessagesBubbleRadius];
+    };
+    return [self linkedItem:radiusItem settingKey:TGOnegramSettingMessagesBubbleRadius];
+}
+
+- (NSArray *)bubbleItemsWithPreview:(TGAppearancePreviewCollectionItem *)previewItem
+{
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:previewItem, nil];
+    if (TGCurrentInterfaceStyle() == 0)
+        [items addObject:[self bubbleRadiusItemWithPreview:previewItem]];
+    [items addObjectsFromArray:@[
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.WidePosts") key:TGOnegramSettingMessagesWidePosts description:TGLocalized(@"OnegramSettings.WidePostsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.BubbleTails") key:TGOnegramSettingMessagesBubbleTails description:TGLocalized(@"OnegramSettings.BubbleTailsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ReplyAuthorColor") key:TGOnegramSettingMessagesReplyAuthorColor description:TGLocalized(@"OnegramSettings.ReplyAuthorColorInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.EditedPencil") key:TGOnegramSettingMessagesEditedPencil description:TGLocalized(@"OnegramSettings.EditedPencilInfo")]
+    ]];
+    return items;
+}
+
+- (NSArray *)stickerItemsWithPreview:(TGAppearancePreviewCollectionItem *)previewItem
+{
+    __weak TGAppearancePreviewCollectionItem *weakPreviewItem = previewItem;
+    TGOnegramSliderCollectionItem *sizeItem = [self sliderWithTitle:TGLocalized(@"OnegramSettings.StickerSize") key:TGOnegramSettingMessagesStickerScale minimumValue:50 maximumValue:130 formatter:TGOnegramPercentFormatter];
+    sizeItem.step = 5;
+    sizeItem.stopTitles = @[TGLocalized(@"OnegramSettings.StickerSizeSmall"), TGLocalized(@"OnegramSettings.StickerSizeLarge")];
+    sizeItem.valueChanged = ^(NSInteger value)
+    {
+        weakPreviewItem.stickerScale = (CGFloat)value / 100.0f;
+    };
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:sizeItem, previewItem, nil];
+    if (![TGPresentation brandedIOS6Style])
+        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.HideStickerTime") key:TGOnegramSettingMessagesHideStickerTime description:TGLocalized(@"OnegramSettings.HideStickerTimeInfo")]];
+    [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.StickerShape") key:TGOnegramSettingMessagesStickerShape options:@[TGLocalized(@"OnegramSettings.StickerShapeDefault"), TGLocalized(@"OnegramSettings.StickerShapeRounded"), TGLocalized(@"OnegramSettings.StickerShapeMessage")] description:TGLocalized(@"OnegramSettings.StickerShapeInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.AnimatedStickers") key:TGOnegramSettingMessagesAnimatedStickers description:TGLocalized(@"OnegramSettings.AnimatedStickersInfo")]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.AnimatedEmoji") key:TGOnegramSettingMessagesAnimatedEmoji description:TGLocalized(@"OnegramSettings.AnimatedEmojiInfo")]];
+    return items;
+}
+
+- (TGOnegramActionCollectionItem *)emojiStyleItemWithPreview:(TGAppearancePreviewCollectionItem *)previewItem
+{
+    NSArray *modes = @[@(TGEmojiRenderModeStockOnly), @(TGEmojiRenderModeNewOnly), @(TGEmojiRenderModeCombined)];
+    NSArray *titles = @[TGLocalized(@"Appearance.EmojiStockOnly"), TGLocalized(@"Appearance.EmojiNewOnly"), TGLocalized(@"Appearance.EmojiCombined")];
+    NSUInteger currentIndex = [modes indexOfObject:@(TGCurrentEmojiRenderMode())];
+    NSString *title = TGLocalized(@"OnegramSettings.EmojiStyle");
+    __weak TGOnegramSettingsController *weakSelf = self;
+    __weak TGAppearancePreviewCollectionItem *weakPreviewItem = previewItem;
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:title variant:currentIndex == NSNotFound ? nil : titles[currentIndex] pressed:^
+    {
+        [weakSelf pushChoiceWithTitle:title options:titles selectedIndex:currentIndex == NSNotFound ? -1 : (NSInteger)currentIndex footer:nil completion:^(NSInteger index)
+        {
+            if (index < 0 || index >= (NSInteger)modes.count || index == (NSInteger)currentIndex)
+                return;
+            TGSetEmojiRenderMode((TGEmojiRenderMode)[modes[(NSUInteger)index] integerValue]);
+            [weakPreviewItem refreshMetrics];
+            [weakSelf rebuild];
+        }];
+    }];
+    return [self linkedItem:item alias:@"emojiStyle"];
+}
+
+- (NSArray *)hiddenReactionItems
+{
+    NSArray *items = [self switchGroupWithTitle:TGLocalized(@"OnegramSettings.HideReactions") alias:@"hideReactions" keys:@[TGOnegramSettingMessagesHideReactionsPrivate, TGOnegramSettingMessagesHideReactionsGroups, TGOnegramSettingMessagesHideReactionsChannels] titles:@[TGLocalized(@"OnegramSettings.HideReactionsPrivate"), TGLocalized(@"OnegramSettings.HideReactionsGroups"), TGLocalized(@"OnegramSettings.HideReactionsChannels")]];
+    ((TGSwitchCollectionItem *)items[0]).descriptionText = TGLocalized(@"OnegramSettings.HideReactionsInfo");
+    return items;
+}
+
+- (NSArray *)stickerPanelItemsWithPreview:(TGAppearancePreviewCollectionItem *)previewItem
+{
+    __weak TGOnegramSettingsController *weakSelf = self;
+    NSMutableArray *items = [[NSMutableArray alloc] initWithArray:@[
+        [self emojiStyleItemWithPreview:previewItem],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ExtendedRecentStickers") key:TGOnegramSettingStickersExtendedRecent description:TGLocalized(@"OnegramSettings.ExtendedRecentStickersInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ExtendedFavedStickers") key:TGOnegramSettingStickersExtendedFaved description:TGLocalized(@"OnegramSettings.ExtendedFavedStickersInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.StandardEmojiFirst") key:TGOnegramSettingStickersStandardEmojiFirst description:TGLocalized(@"OnegramSettings.StandardEmojiFirstInfo")]
+    ]];
+    [items addObjectsFromArray:[self hiddenReactionItems]];
+    [items addObject:[self actionWithTitle:TGLocalized(@"OnegramSettings.StickerPacks") variant:nil pressed:^
+    {
+        TGStickerPacksSettingsController *controller = [[TGStickerPacksSettingsController alloc] initWithEditing:false masksMode:false];
+        [weakSelf.navigationController pushViewController:controller animated:true];
+    }]];
+    return items;
+}
+
+@end
+
+@interface TGOnegramAppearanceSettingsController ()
+{
+    TGOnegramChatListPreviewCollectionItem *_chatListPreviewItem;
+    TGOnegramFolderTabsPreviewCollectionItem *_folderTabsPreviewItem;
+}
+
+@end
+
+@implementation TGOnegramAppearanceSettingsController
 
 - (instancetype)init
 {
-    self = [super initWithTitle:TGLocalized(@"OnegramSettings.Messages")];
+    self = [super initWithTitle:TGLocalized(@"OnegramSettings.Appearance")];
     if (self != nil)
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(offlineSpeechModelChanged:) name:TGOnegramOfflineSpeechModelDidChangeNotification object:nil];
+    {
+        __weak TGOnegramAppearanceSettingsController *weakSelf = self;
+        void (^heightChanged)(void) = ^
+        {
+            __strong TGOnegramAppearanceSettingsController *strongSelf = weakSelf;
+            [strongSelf.collectionLayout invalidateLayout];
+        };
+        _chatListPreviewItem = [[TGOnegramChatListPreviewCollectionItem alloc] init];
+        _chatListPreviewItem.heightChanged = heightChanged;
+        _folderTabsPreviewItem = [[TGOnegramFolderTabsPreviewCollectionItem alloc] init];
+        _folderTabsPreviewItem.heightChanged = heightChanged;
+    }
     return self;
+}
+
+- (bool)rebuildsForSettingKey:(NSString *)key
+{
+    return [key isEqualToString:TGOnegramSettingChatListTitleMode] || [key isEqualToString:TGOnegramSettingChatListCustomTitle] || [key isEqualToString:TGOnegramSettingChatListHideAllChatsTab] || [key isEqualToString:TGOnegramSettingChatListCompact];
+}
+
+- (void)settingDidChange:(NSString *)key
+{
+    if ([key isEqualToString:TGOnegramSettingAppearanceAvatarRoundness] || [key isEqualToString:TGOnegramSettingAppearanceSnowfall])
+        [_chatListPreviewItem refresh];
+    else if ([key hasPrefix:@"Onegram.ChatList."])
+    {
+        [_chatListPreviewItem refresh];
+        [_folderTabsPreviewItem refresh];
+    }
+}
+
+- (TGOnegramActionCollectionItem *)customTitleItem
+{
+    NSString *custom = [TGOnegramSettings stringForKey:TGOnegramSettingChatListCustomTitle];
+    __weak TGOnegramAppearanceSettingsController *weakSelf = self;
+    TGOnegramActionCollectionItem *item = [self actionWithTitle:TGLocalized(@"OnegramSettings.ChatListTitleText") variant:custom.length != 0 ? custom : TGLocalized(@"OnegramSettings.KeyMissing") pressed:^
+    {
+        __strong TGOnegramAppearanceSettingsController *strongSelf = weakSelf;
+        [strongSelf pushTextInputWithTitle:TGLocalized(@"OnegramSettings.ChatListTitleText") text:[TGOnegramSettings stringForKey:TGOnegramSettingChatListCustomTitle] placeholder:TGLocalized(@"OnegramSettings.ChatListTitlePlaceholder") secure:false footer:nil completion:^(NSString *text)
+        {
+            [TGOnegramSettings setString:text forKey:TGOnegramSettingChatListCustomTitle];
+        }];
+    }];
+    return [self linkedItem:item settingKey:TGOnegramSettingChatListCustomTitle];
+}
+
+- (TGSwitchCollectionItem *)snowfallItem
+{
+    TGSwitchCollectionItem *item = [self switchWithTitle:TGLocalized(@"OnegramAppearance.Snowfall") value:TGSnowfallSettingEnabled() toggled:^(bool value)
+    {
+        [TGOnegramSettings setInteger:value ? 1 : 0 forKey:TGOnegramSettingAppearanceSnowfall];
+    }];
+    item.descriptionText = TGLocalized(@"OnegramAppearance.SnowfallInfo");
+    return [self linkedItem:item settingKey:TGOnegramSettingAppearanceSnowfall];
+}
+
+- (NSArray *)chatListLayoutItems
+{
+    NSArray *titleOptions = @[TGLocalized(@"OnegramSettings.ChatListTitleChats"), TGLocalized(@"OnegramSettings.ChatListTitleUsername"), TGLocalized(@"OnegramSettings.ChatListTitleName"), TGLocalized(@"OnegramSettings.ChatListTitleCustom")];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    if (TGSnowflakesSupportedForPallete((self.presentation ?: [TGPresentation current]).pallete))
+        [items addObject:[self snowfallItem]];
+    [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.ChatListTitle") key:TGOnegramSettingChatListTitleMode options:titleOptions description:TGLocalized(@"OnegramSettings.ChatListTitleInfo")]];
+    if ([TGOnegramSettings integerForKey:TGOnegramSettingChatListTitleMode] == 3)
+        [items addObject:[self customTitleItem]];
+    if (TGOnegramModernInterfaceEnabled())
+        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListHideStories") key:TGOnegramSettingChatListHideStories description:TGLocalized(@"OnegramSettings.ChatListHideStoriesInfo")]];
+    [items addObjectsFromArray:@[
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListHideSearch") key:TGOnegramSettingChatListHideSearch description:TGLocalized(@"OnegramSettings.ChatListHideSearchInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListCompact") key:TGOnegramSettingChatListCompact description:TGLocalized(@"OnegramSettings.ChatListCompactInfo")]
+    ]];
+    if (![TGPresentation brandedIOS6Style] && ![TGPresentation materialStyle])
+    {
+        TGSwitchCollectionItem *threeLinesItem = [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListThreeLines") key:TGOnegramSettingChatListThreeLines description:TGLocalized(@"OnegramSettings.ChatListThreeLinesInfo")];
+        threeLinesItem.isEnabled = ![TGOnegramSettings boolForKey:TGOnegramSettingChatListCompact];
+        [items addObject:threeLinesItem];
+    }
+    return items;
+}
+
+- (TGCollectionMenuSection *)chatListSection
+{
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:_chatListPreviewItem, nil];
+    [items addObjectsFromArray:[self chatListLayoutItems]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListOnlineDot") key:TGOnegramSettingChatListOnlineDot description:TGLocalized(@"OnegramSettings.ChatListOnlineDotInfo")]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.ChatList") items:items footer:nil];
+}
+
+- (TGCollectionMenuSection *)foldersSection
+{
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    if ([TGOnegramFolderTabsPreviewCollectionItem hasContent])
+        [items addObject:_folderTabsPreviewItem];
+    [items addObjectsFromArray:@[
+        [self choiceWithTitle:TGLocalized(@"OnegramSettings.FolderTabStyle") key:TGOnegramSettingChatListFolderTabStyle options:@[TGLocalized(@"OnegramSettings.FolderTabStyleTitle"), TGLocalized(@"OnegramSettings.FolderTabStyleBoth"), TGLocalized(@"OnegramSettings.FolderTabStyleIcon")] description:TGLocalized(@"OnegramSettings.FolderTabStyleInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListFolderCounters") key:TGOnegramSettingChatListFolderCounters description:TGLocalized(@"OnegramSettings.ChatListFolderCountersInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.FolderExplicitCounters") key:TGOnegramSettingChatListFolderExplicitCounters description:TGLocalized(@"OnegramSettings.FolderExplicitCountersInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatListHideAllChats") key:TGOnegramSettingChatListHideAllChatsTab description:TGLocalized(@"OnegramSettings.ChatListHideAllChatsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.FolderTabsBottom") key:TGOnegramSettingChatListFolderTabsBottom description:TGLocalized(@"OnegramSettings.FolderTabsBottomInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.RememberFolder") key:TGOnegramSettingChatListRememberFolder description:TGLocalized(@"OnegramSettings.RememberFolderInfo")]
+    ]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Folders") items:items footer:nil];
+}
+
+- (TGCollectionMenuSection *)materialChatSection
+{
+    NSArray *options = @[TGLocalized(@"OnegramMaterial.ChatLookFloating"), TGLocalized(@"OnegramMaterial.ChatLookPersonal")];
+    return [self sectionWithHeader:nil items:@[
+        [self switchWithTitle:TGLocalized(@"OnegramMaterial.RotatingAvatars") key:TGOnegramSettingMaterialRotatingAvatars description:TGLocalized(@"OnegramMaterial.RotatingAvatarsInfo")],
+        [self choiceWithTitle:TGLocalized(@"OnegramMaterial.ChatLook") key:TGOnegramSettingMaterialChatLook options:options]
+    ] footer:TGLocalized(@"OnegramMaterial.ChatLookInfo")];
+}
+
+- (TGCollectionMenuSection *)materialDesignSection
+{
+    NSArray *items = [self switchGroupWithTitle:TGLocalized(@"OnegramMaterial.Title") alias:@"md3Styles" keys:[TGMaterialDesign settingKeys] titles:[TGMaterialDesign settingTitles]];
+    return [self sectionWithHeader:nil items:items footer:TGLocalized(@"OnegramMaterial.Info")];
+}
+
+- (TGCollectionMenuSection *)scaleSection
+{
+    __weak TGOnegramAppearanceSettingsController *weakSelf = self;
+    NSInteger storedScale = OGInterfaceScaleStoredPercent();
+    TGOnegramSliderCollectionItem *scaleItem = [[TGOnegramSliderCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramSettings.InterfaceScale") minimumValue:OGInterfaceScaleMinimumPercent() maximumValue:OGInterfaceScaleMaximumPercent() value:storedScale];
+    scaleItem.step = 5;
+    scaleItem.valueFormatter = TGOnegramPercentFormatter;
+    scaleItem.valueCommitted = ^(NSInteger value)
+    {
+        OGInterfaceScaleSetStoredPercent(value);
+        [weakSelf rebuild];
+    };
+    NSString *scaleFooter = TGLocalized(@"OnegramSettings.InterfaceScaleInfo");
+    if (storedScale != OGInterfaceScalePercent())
+        scaleFooter = [scaleFooter stringByAppendingFormat:@"\n\n%@", TGLocalized(@"OnegramSettings.InterfaceScaleRestart")];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Interface") items:@[[self linkedItem:scaleItem alias:@"interfaceScale"]] footer:scaleFooter];
+}
+
+- (TGCollectionMenuSection *)fontSection
+{
+    __weak TGOnegramAppearanceSettingsController *weakSelf = self;
+    NSString *fontFamily = [TGFont customFontFamily];
+    TGOnegramActionCollectionItem *fontItem = [self actionWithTitle:TGLocalized(@"OnegramSettings.FontFamily") variant:fontFamily.length != 0 ? fontFamily : TGLocalized(@"OnegramSettings.FontSystem") pressed:^
+    {
+        __strong TGOnegramAppearanceSettingsController *strongSelf = weakSelf;
+        NSArray *families = [TGFont availableFontFamilies];
+        NSMutableArray *options = [[NSMutableArray alloc] initWithObjects:TGLocalized(@"OnegramSettings.FontSystem"), nil];
+        [options addObjectsFromArray:families];
+        NSString *current = [TGFont customFontFamily];
+        NSUInteger currentIndex = current.length != 0 ? [families indexOfObject:current] : NSNotFound;
+        [strongSelf pushChoiceWithTitle:TGLocalized(@"OnegramSettings.FontFamily") options:options selectedIndex:currentIndex == NSNotFound ? 0 : (NSInteger)currentIndex + 1 footer:TGLocalized(@"OnegramSettings.FontInfo") completion:^(NSInteger index)
+        {
+            [TGFont setCustomFontFamily:index > 0 && index <= (NSInteger)families.count ? families[(NSUInteger)index - 1] : nil];
+            [weakSelf rebuild];
+            TGOnegramShowMessage(TGLocalized(@"OnegramSettings.FontRestart"));
+        }];
+    }];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Font") items:@[[self linkedItem:fontItem alias:@"font"]] footer:TGLocalized(@"OnegramSettings.FontInfo")];
+}
+
+- (NSArray *)buildSections
+{
+    NSMutableArray *sections = [[NSMutableArray alloc] init];
+    NSArray *avatarItems = [self avatarItems];
+    if (avatarItems.count != 0)
+        [sections addObject:[self sectionWithHeader:TGLocalized(@"OnegramSettings.Avatars") items:avatarItems footer:TGCurrentInterfaceStyle() != 0 ? TGLocalized(@"OnegramSettings.AvatarsInfo") : nil]];
+
+    TGOnegramActionCollectionItem *tabsItem = [self pageItemWithTitle:TGLocalized(@"OnegramTabBar.Title") variant:nil alias:@"tabs" pageClass:[TGOnegramTabBarSettingsController class]];
+    TGOnegramActionCollectionItem *appIconItem = [self pageItemWithTitle:TGLocalized(@"OnegramSettings.AppIcon") variant:nil alias:@"icon" pageClass:[TGOnegramAppIconSettingsController class]];
+    [sections addObjectsFromArray:@[
+        [self chatListSection],
+        [self foldersSection],
+        [self sectionWithHeader:nil items:@[
+            TGOnegramItemWithIcon(tabsItem, TGOnegramSettingsTabsTileIcon(), @"tab", TGLocalized(@"OnegramSettings.TabsPageInfo")),
+            TGOnegramItemWithIcon(appIconItem, TGOnegramSettingsImageTileIcon([[TGOnegramAppIcons currentIcon] previewImage]), nil, TGLocalized(@"OnegramSettings.AppIconPageInfo"))
+        ] footer:nil],
+        [self scaleSection],
+        [self fontSection]
+    ]];
+    TGCollectionMenuSection *materialSection = [TGMaterialDesign configurable] ? [self materialDesignSection] : [self materialChatSection];
+    [sections insertObject:materialSection atIndex:avatarItems.count != 0 ? 1 : 0];
+    return sections;
+}
+
+@end
+
+@interface TGOnegramChatsSettingsController ()
+{
+    TGAppearancePreviewCollectionItem *_stickerPreviewItem;
+    TGAppearancePreviewCollectionItem *_bubblePreviewItem;
+    TGAppearancePreviewCollectionItem *_gesturePreviewItem;
+}
+
+@end
+
+@implementation TGOnegramChatsSettingsController
+
+- (instancetype)init
+{
+    self = [super initWithTitle:TGLocalized(@"OnegramSettings.Chats")];
+    if (self != nil)
+    {
+        _stickerPreviewItem = [self messagePreviewItemWithMessages:TGOnegramStickerPreviewMessages()];
+        _bubblePreviewItem = [self messagePreviewItemWithMessages:TGOnegramBubblePreviewMessages()];
+        _gesturePreviewItem = [self messagePreviewItemWithMessages:[self gesturePreviewMessages]];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(offlineSpeechModelChanged:) name:TGOnegramOfflineSpeechModelDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(animatedEmojiStoreUpdated:) name:TGAnimatedEmojiStoreDidUpdateNotification object:nil];
+    }
+    return self;
+}
+
+- (void)animatedEmojiStoreUpdated:(NSNotification *)__unused notification
+{
+    TGOnegramUpdateStickerPreview(_stickerPreviewItem, TGOnegramSettingMessagesAnimatedEmoji);
+}
+
+- (void)settingDidChange:(NSString *)key
+{
+    TGOnegramUpdateStickerPreview(_stickerPreviewItem, key);
+    TGOnegramUpdateBubblePreview(_bubblePreviewItem, key);
+    if ([key isEqualToString:TGOnegramSettingMessagesDoubleTapIncoming] || [key isEqualToString:TGOnegramSettingMessagesDoubleTapOutgoing] || [key isEqualToString:TGOnegramSettingMessagesQuickReaction])
+        _gesturePreviewItem.messages = [self gesturePreviewMessages];
+}
+
+- (NSString *)gesturePreviewTextForOutgoing:(bool)outgoing
+{
+    NSArray *titles = [self doubleTapTitlesForOutgoing:outgoing];
+    NSInteger selected = [TGOnegramSettings integerForKey:outgoing ? TGOnegramSettingMessagesDoubleTapOutgoing : TGOnegramSettingMessagesDoubleTapIncoming];
+    return titles[(NSUInteger)MAX((NSInteger)0, MIN(selected, (NSInteger)titles.count - 1))];
+}
+
+- (NSArray *)gesturePreviewMessages
+{
+    return @[
+        TGOnegramPreviewMessage(7, 2, true, [self gesturePreviewTextForOutgoing:true], 18 * 60 + 23),
+        TGOnegramPreviewMessage(6, 1, false, [self gesturePreviewTextForOutgoing:false], 18 * 60 + 22)
+    ];
 }
 
 - (void)offlineSpeechModelChanged:(NSNotification *)__unused notification
@@ -886,17 +1203,17 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (bool)rebuildsForSettingKey:(NSString *)key
 {
-    return [key isEqualToString:TGOnegramSettingMessagesDoubleTapIncoming] || [key isEqualToString:TGOnegramSettingMessagesDoubleTapOutgoing] || [key isEqualToString:TGOnegramSettingMessagesQuickReaction] || [key isEqualToString:TGOnegramSettingGeneralNewChats] || [key isEqualToString:TGOnegramSettingGeneralMessageMenuStyle] || [key isEqualToString:TGOnegramSettingGeneralMessageMenuTelegramDesign] || [key isEqualToString:TGOnegramSettingPlayerMaterial] || [key isEqualToString:TGOnegramSettingMediaRoundCameraRemember] || [key isEqualToString:TGOnegramSettingMessagesTranscribeButton] || [key hasPrefix:@"Onegram.Transcription."];
+    return [key isEqualToString:TGOnegramSettingMessagesDoubleTapIncoming] || [key isEqualToString:TGOnegramSettingMessagesDoubleTapOutgoing] || [key isEqualToString:TGOnegramSettingMessagesQuickReaction] || [key isEqualToString:TGOnegramSettingPlayerMaterial] || [key isEqualToString:TGOnegramSettingMediaRoundCameraRemember] || [key isEqualToString:TGOnegramSettingMessagesTranscribeButton] || [key hasPrefix:@"Onegram.Transcription."];
 }
 
 - (void)chooseQuickReaction
 {
     TLRPCmessages_fetchReactionCatalog_manual *request = [[TLRPCmessages_fetchReactionCatalog_manual alloc] init];
     request.hashValue = 0;
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
     [[[[TGTelegramNetworking instance] requestSignal:request] deliverOn:[SQueue mainQueue]] startWithNext:^(TLReactionCatalog_manual *result)
     {
-        TGOnegramMessagesSettingsController *strongSelf = weakSelf;
+        TGOnegramChatsSettingsController *strongSelf = weakSelf;
         if (strongSelf == nil)
             return;
         NSArray *emojis = [result isKindOfClass:[TLReactionCatalog_manual class]] ? result.activeEmojis : nil;
@@ -941,101 +1258,135 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
     return titles;
 }
 
-- (TGCollectionMenuSection *)menuBehaviorSection
+- (TGCollectionMenuSection *)gesturesSection
 {
-    bool newChats = [TGOnegramSettings boolForKey:TGOnegramSettingGeneralNewChats];
-    NSMutableArray *items = [[NSMutableArray alloc] init];
-    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.NewChats") key:TGOnegramSettingGeneralNewChats description:TGLocalized(@"OnegramSettings.NewChatsInfo")]];
-    if (newChats && ![TGPresentation materialStyle])
-        [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.MessageMenuStyle") key:TGOnegramSettingGeneralMessageMenuStyle options:@[TGLocalized(@"OnegramSettings.MessageMenuStyleIOS"), TGLocalized(@"OnegramSettings.MessageMenuStyleAndroid")] description:TGLocalized(@"OnegramSettings.MessageMenuStyleInfo")]];
-    if (newChats && [TGMessageContextMenu currentStyle] == TGMessageContextMenuStyleIOS)
-        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.MessageMenuTelegramDesign") key:TGOnegramSettingGeneralMessageMenuTelegramDesign description:TGLocalized(@"OnegramSettings.MessageMenuTelegramDesignInfo")]];
-
-    TGMessageMenuPreviewCollectionItem *menuPreview = [[TGMessageMenuPreviewCollectionItem alloc] init];
-    menuPreview.menuScale = (CGFloat)[TGOnegramSettings integerForKey:TGOnegramSettingMessagesMenuScale] / 100.0f;
-    __weak TGMessageMenuPreviewCollectionItem *weakMenuPreview = menuPreview;
-    TGOnegramSliderCollectionItem *menuSize = [self sliderWithTitle:TGLocalized(@"OnegramSettings.MenuSize") key:TGOnegramSettingMessagesMenuScale minimumValue:70 maximumValue:130 formatter:TGOnegramPercentFormatter];
-    menuSize.step = 5;
-    menuSize.valueChanged = ^(NSInteger value)
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
+    TGOnegramActionCollectionItem *quickReactionItem = [self actionWithTitle:TGLocalized(@"OnegramSettings.QuickReaction") variant:[TGOnegramSettings stringForKey:TGOnegramSettingMessagesQuickReaction] description:TGLocalized(@"OnegramSettings.QuickReactionInfo") pressed:^
     {
-        weakMenuPreview.menuScale = (CGFloat)value / 100.0f;
-    };
-    [items addObjectsFromArray:@[menuPreview, menuSize]];
-    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.MessageMenu") items:items footer:TGLocalized(@"OnegramSettings.MenuSizeInfo")];
-}
-
-- (NSArray *)menuItemsWithIdentifiers:(NSArray *)identifiers key:(NSString *)key listedWhenEnabled:(bool)listedWhenEnabled
-{
-    NSArray *listedIdentifiers = [TGOnegramSettings arrayForKey:key];
-    NSMutableArray *items = [[NSMutableArray alloc] init];
-    for (NSString *identifier in identifiers)
-    {
-        bool listed = [listedIdentifiers containsObject:identifier];
-        [items addObject:[self switchWithTitle:TGOnegramMenuActionTitle(identifier) value:listed == listedWhenEnabled toggled:^(bool value)
-        {
-            NSMutableArray *updated = [[TGOnegramSettings arrayForKey:key] mutableCopy];
-            [updated removeObject:identifier];
-            if (value == listedWhenEnabled)
-                [updated addObject:identifier];
-            [TGOnegramSettings setArray:updated forKey:key];
-        }]];
-    }
-    return items;
-}
-
-- (TGCollectionMenuSection *)behaviorSection
-{
-    return [self sectionWithHeader:nil items:@[
-        [self choiceWithTitle:TGLocalized(@"OnegramSettings.SwipeAction") key:TGOnegramSettingMessagesSwipeAction options:@[TGLocalized(@"OnegramSettings.SwipeActionReply"), TGLocalized(@"OnegramSettings.SwipeActionForward"), TGLocalized(@"OnegramSettings.SwipeActionBookmark"), TGLocalized(@"OnegramSettings.SwipeActionCopy")] description:TGLocalized(@"OnegramSettings.SwipeActionInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.EmojiHints") key:TGOnegramSettingMessagesEmojiHints description:TGLocalized(@"OnegramSettings.EmojiHintsInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.RememberPressedButtons") key:TGOnegramSettingMessagesRememberPressedButtons description:TGLocalized(@"OnegramSettings.RememberPressedButtonsInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.SlowmodeAutoSend") key:TGOnegramSettingMessagesSlowmodeAutoSend description:TGLocalized(@"OnegramSettings.SlowmodeAutoSendInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.FactCheckInline") key:TGOnegramSettingMessagesFactCheckInline description:TGLocalized(@"OnegramSettings.FactCheckInlineInfo")],
-        [self choiceWithTitle:TGLocalized(@"OnegramChannel.BottomButton") key:TGOnegramSettingChannelBottomButton options:@[TGLocalized(@"OnegramChannel.BottomMute"), TGLocalized(@"OnegramChannel.BottomDiscuss"), TGLocalized(@"OnegramChannel.BottomSearch"), TGLocalized(@"OnegramChannel.BottomShare")] description:TGLocalized(@"OnegramChannel.BottomButtonInfo")]
-    ] footer:nil];
-}
-
-- (TGCollectionMenuSection *)doubleTapSection
-{
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
-    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.DoubleTap") items:@[
+        [weakSelf chooseQuickReaction];
+    }];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Gestures") items:@[
+        _gesturePreviewItem,
         [self choiceWithTitle:TGLocalized(@"OnegramSettings.DoubleTapIncoming") key:TGOnegramSettingMessagesDoubleTapIncoming options:[self doubleTapTitlesForOutgoing:false]],
         [self choiceWithTitle:TGLocalized(@"OnegramSettings.DoubleTapOutgoing") key:TGOnegramSettingMessagesDoubleTapOutgoing options:[self doubleTapTitlesForOutgoing:true]],
-        [self actionWithTitle:TGLocalized(@"OnegramSettings.QuickReaction") variant:[TGOnegramSettings stringForKey:TGOnegramSettingMessagesQuickReaction] description:TGLocalized(@"OnegramSettings.QuickReactionInfo") pressed:^
-        {
-            [weakSelf chooseQuickReaction];
-        }]
+        [self linkedItem:quickReactionItem settingKey:TGOnegramSettingMessagesQuickReaction],
+        [self choiceWithTitle:TGLocalized(@"OnegramSettings.SwipeAction") key:TGOnegramSettingMessagesSwipeAction options:@[TGLocalized(@"OnegramSettings.SwipeActionReply"), TGLocalized(@"OnegramSettings.SwipeActionForward"), TGLocalized(@"OnegramSettings.SwipeActionBookmark"), TGLocalized(@"OnegramSettings.SwipeActionCopy")] description:TGLocalized(@"OnegramSettings.SwipeActionInfo")]
     ] footer:TGLocalized(@"OnegramSettings.DoubleTapInfo")];
 }
 
-- (TGCollectionMenuSection *)hiddenReactionsSection
+- (TGCollectionMenuSection *)swipeActionsSection
 {
-    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.HideReactions") items:@[
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideReactionsPrivate") key:TGOnegramSettingMessagesHideReactionsPrivate],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideReactionsGroups") key:TGOnegramSettingMessagesHideReactionsGroups],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideReactionsChannels") key:TGOnegramSettingMessagesHideReactionsChannels]
-    ] footer:TGLocalized(@"OnegramSettings.HideReactionsInfo")];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.SwipeActions") items:@[
+        [self switchWithTitle:TGLocalized(@"DialogList.Pin") key:TGOnegramSettingSwipePin],
+        [self switchWithTitle:TGLocalized(@"Conversation.Mute") key:TGOnegramSettingSwipeMute],
+        [self switchWithTitle:TGLocalized(@"DialogList.Read") key:TGOnegramSettingSwipeRead],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.SwipeArchive") key:TGOnegramSettingSwipeArchive]
+    ] footer:TGLocalized(@"OnegramSettings.SwipeActionsInfo")];
 }
 
-- (TGCollectionMenuSection *)sendingSection
+- (NSArray *)quickSwipeItems
 {
-    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Sending") items:@[
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.NoLinkPreview") key:TGOnegramSettingMessagesNoLinkPreview description:TGLocalized(@"OnegramSettings.NoLinkPreviewInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.HDPhotos") key:TGOnegramSettingMessagesHDPhotos description:TGLocalized(@"OnegramSettings.HDPhotosInfo")],
+    NSArray *items = [self switchGroupWithTitle:TGLocalized(@"OnegramSettings.QuickSwipe") alias:@"quickSwipe" keys:@[TGOnegramSettingMessagesNextChannel, TGOnegramSettingMessagesNextTopic] titles:@[TGLocalized(@"OnegramSettings.QuickSwipeChannels"), TGLocalized(@"OnegramSettings.QuickSwipeTopics")]];
+    ((TGSwitchCollectionItem *)items[0]).descriptionText = TGLocalized(@"OnegramSettings.NextChannelInfo");
+    return items;
+}
+
+- (NSArray *)automaticPauseItems
+{
+    NSArray *items = [self switchGroupWithTitle:TGLocalized(@"OnegramSettings.AutoPause") alias:@"autoPause" keys:@[TGOnegramSettingMediaPauseVideoOnMinimize, TGOnegramSettingMessagesPauseRoundOnMinimize, TGOnegramSettingMessagesPauseVoiceOnMinimize] titles:@[TGLocalized(@"OnegramSettings.AutoPauseVideo"), TGLocalized(@"OnegramSettings.AutoPauseRound"), TGLocalized(@"OnegramSettings.AutoPauseVoice")]];
+    ((TGSwitchCollectionItem *)items[0]).descriptionText = TGLocalized(@"OnegramSettings.AutoPauseInfo");
+    return items;
+}
+
+- (TGCollectionMenuSection *)chatsSection
+{
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
+    TGOnegramActionCollectionItem *readAllItem = [self actionWithTitle:TGLocalized(@"OnegramSettings.ReadAllChats") variant:nil description:TGLocalized(@"OnegramSettings.ReadAllChatsInfo") pressed:^
+    {
+        [weakSelf readAllChatsPressed];
+    }];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramChannel.BottomButton") key:TGOnegramSettingChannelBottomButton options:@[TGLocalized(@"OnegramChannel.BottomMute"), TGLocalized(@"OnegramChannel.BottomDiscuss"), TGLocalized(@"OnegramChannel.BottomSearch"), TGLocalized(@"OnegramChannel.BottomShare")] description:TGLocalized(@"OnegramChannel.BottomButtonInfo")]];
+    [items addObjectsFromArray:[self quickSwipeItems]];
+    [items addObjectsFromArray:@[
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.AdminShortcuts") key:TGOnegramSettingMessagesAdminShortcuts description:TGLocalized(@"OnegramSettings.AdminShortcutsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideGreeting") key:TGOnegramSettingMessagesHideGreeting description:TGLocalized(@"OnegramSettings.HideGreetingInfo")],
         [self switchWithTitle:TGLocalized(@"OnegramSettings.HideKeyboardOnScroll") key:TGOnegramSettingMessagesHideKeyboardOnScroll],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.DeleteForMe") key:TGOnegramSettingMessagesDeleteForMe description:TGLocalized(@"OnegramSettings.DeleteForMeInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.CommaAfterMention") key:TGOnegramSettingMessagesCommaAfterMention description:TGLocalized(@"OnegramSettings.CommaAfterMentionInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideSendAs") key:TGOnegramSettingInputHideSendAs description:TGLocalized(@"OnegramSettings.HideSendAsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ChatThemes") key:TGOnegramSettingMessagesChatThemes description:TGLocalized(@"OnegramSettings.ChatThemesInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.EmojiHints") key:TGOnegramSettingMessagesEmojiHints description:TGLocalized(@"OnegramSettings.EmojiHintsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.SendWithReturn") key:TGOnegramSettingInputSendWithReturn description:TGLocalized(@"OnegramSettings.SendWithReturnInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.SlowmodeAutoSend") key:TGOnegramSettingMessagesSlowmodeAutoSend description:TGLocalized(@"OnegramSettings.SlowmodeAutoSendInfo")],
+        [self linkedItem:readAllItem alias:@"readAllChats"]
+    ]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Chats") items:items footer:nil];
+}
+
+- (TGCollectionMenuSection *)messagesSection
+{
+    NSMutableArray *items = [[NSMutableArray alloc] initWithArray:[self bubbleItemsWithPreview:_bubblePreviewItem]];
+    [items addObjectsFromArray:@[
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.ForwardCount") key:TGOnegramSettingMessagesForwardCount description:TGLocalized(@"OnegramSettings.ForwardCountInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideShareButton") key:TGOnegramSettingMessagesHideShareButton description:TGLocalized(@"OnegramSettings.HideShareButtonInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.PollResultsFirst") key:TGOnegramSettingMessagesPollResultsFirst description:TGLocalized(@"OnegramSettings.PollResultsFirstInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.FactCheckInline") key:TGOnegramSettingMessagesFactCheckInline description:TGLocalized(@"OnegramSettings.FactCheckInlineInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.RememberPressedButtons") key:TGOnegramSettingMessagesRememberPressedButtons description:TGLocalized(@"OnegramSettings.RememberPressedButtonsInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.NoLinkPreview") key:TGOnegramSettingMessagesNoLinkPreview description:TGLocalized(@"OnegramSettings.NoLinkPreviewInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.CleanLinks") key:TGOnegramSettingMessagesCleanLinks description:TGLocalized(@"OnegramSettings.CleanLinksInfo")],
         [self switchWithTitle:TGLocalized(@"OnegramSettings.ForwardNoAuthor") key:TGOnegramSettingMessagesForwardNoAuthor description:TGLocalized(@"OnegramSettings.ForwardNoAuthorInfo")],
         [self switchWithTitle:TGLocalized(@"OnegramSettings.ForwardNoCaption") key:TGOnegramSettingMessagesForwardNoCaption description:TGLocalized(@"OnegramSettings.ForwardNoCaptionInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.CleanLinks") key:TGOnegramSettingMessagesCleanLinks description:TGLocalized(@"OnegramSettings.CleanLinksInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.CommaAfterMention") key:TGOnegramSettingMessagesCommaAfterMention description:TGLocalized(@"OnegramSettings.CommaAfterMentionInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.DeleteForMe") key:TGOnegramSettingMessagesDeleteForMe description:TGLocalized(@"OnegramSettings.DeleteForMeInfo")],
         [self switchWithTitle:TGLocalized(@"OnegramSettings.DustDelete") key:TGOnegramSettingMessagesDustDelete description:TGLocalized(@"OnegramSettings.DustDeleteInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.SendWithReturn") key:TGOnegramSettingInputSendWithReturn description:TGLocalized(@"OnegramSettings.SendWithReturnInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideSendAs") key:TGOnegramSettingInputHideSendAs description:TGLocalized(@"OnegramSettings.HideSendAsInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.InlineCalculator") key:TGOnegramSettingInputCalculator description:TGLocalized(@"OnegramSettings.InlineCalculatorInfo")]
+        [self pageItemWithTitle:TGLocalized(@"OnegramSettings.MessageMenu") variant:nil alias:@"menu" pageClass:[TGOnegramMessageMenuSettingsController class]]
+    ]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Messages") items:items footer:nil];
+}
+
+- (TGCollectionMenuSection *)voiceSection
+{
+    NSMutableArray *items = [[NSMutableArray alloc] initWithArray:@[
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.NoAutoNextVoice") key:TGOnegramSettingMessagesNoAutoNextVoice description:TGLocalized(@"OnegramSettings.NoAutoNextVoiceInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.TranscribeButton") key:TGOnegramSettingMessagesTranscribeButton description:TGLocalized(@"OnegramSettings.TranscribeButtonInfo")]
+    ]];
+    if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesTranscribeButton])
+        [items addObjectsFromArray:[self transcriptionItems]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.VoiceMessages") items:items footer:nil];
+}
+
+- (TGCollectionMenuSection *)cameraSection
+{
+    TGOnegramActionCollectionItem *roundCameraItem = [self choiceWithTitle:TGLocalized(@"OnegramSettings.RoundCamera") key:TGOnegramSettingMediaRoundCamera options:@[TGLocalized(@"OnegramSettings.RoundCameraFront"), TGLocalized(@"OnegramSettings.RoundCameraBack")] description:TGLocalized(@"OnegramSettings.RoundCameraInfo")];
+    roundCameraItem.enabled = ![TGOnegramSettings boolForKey:TGOnegramSettingMediaRoundCameraRemember];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Camera") items:@[
+        roundCameraItem,
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.RoundCameraRemember") key:TGOnegramSettingMediaRoundCameraRemember description:TGLocalized(@"OnegramSettings.RoundCameraRememberInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.RoundZoom") key:TGOnegramSettingMediaRoundZoom description:TGLocalized(@"OnegramSettings.RoundZoomInfo")]
     ] footer:nil];
 }
 
-- (TGCollectionMenuSection *)playbackSection
+- (TGCollectionMenuSection *)photosSection
+{
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Photos") items:@[
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.HDPhotos") key:TGOnegramSettingMessagesHDPhotos description:TGLocalized(@"OnegramSettings.HDPhotosInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.HideCameraTile") key:TGOnegramSettingMediaHideCameraTile description:TGLocalized(@"OnegramSettings.HideCameraTileInfo")]
+    ] footer:nil];
+}
+
+- (TGCollectionMenuSection *)videosSection
+{
+    NSMutableArray *items = [[NSMutableArray alloc] initWithArray:@[
+        [self choiceWithTitle:TGLocalized(@"OnegramSettings.SeekInterval") key:TGOnegramSettingMediaSeekInterval options:@[@"5 s", @"10 s", @"15 s", @"30 s"] description:TGLocalized(@"OnegramSettings.SeekIntervalInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.OriginalQuality") key:TGOnegramSettingMediaOriginalQuality description:TGLocalized(@"OnegramSettings.OriginalQualityInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.PiPSwipe") key:TGOnegramSettingMediaPiPSwipe description:TGLocalized(@"OnegramSettings.PiPSwipeInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.VideoAutoPiP") key:TGOnegramSettingMediaVideoAutoPiP description:TGLocalized(@"OnegramSettings.VideoAutoPiPInfo")],
+        [self switchWithTitle:TGLocalized(@"OnegramSettings.VideoStartMuted") key:TGOnegramSettingMediaVideoStartMuted description:TGLocalized(@"OnegramSettings.VideoStartMutedInfo")]
+    ]];
+    [items addObjectsFromArray:[self automaticPauseItems]];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Videos") items:items footer:nil];
+}
+
+- (TGCollectionMenuSection *)playerSection
 {
     NSMutableArray *items = [[NSMutableArray alloc] init];
     if ([TGPresentation materialStyleAvailable])
@@ -1044,23 +1395,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
         if ([TGOnegramSettings boolForKey:TGOnegramSettingPlayerMaterial])
             [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.MaterialMiniPlayer") key:TGOnegramSettingPlayerMaterialMini description:TGLocalized(@"OnegramSettings.MaterialMiniPlayerInfo")]];
     }
-    TGOnegramActionCollectionItem *roundCameraItem = [self choiceWithTitle:TGLocalized(@"OnegramSettings.RoundCamera") key:TGOnegramSettingMediaRoundCamera options:@[TGLocalized(@"OnegramSettings.RoundCameraFront"), TGLocalized(@"OnegramSettings.RoundCameraBack")] description:TGLocalized(@"OnegramSettings.RoundCameraInfo")];
-    roundCameraItem.enabled = ![TGOnegramSettings boolForKey:TGOnegramSettingMediaRoundCameraRemember];
-    [items addObjectsFromArray:@[
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.PauseVoiceOnMinimize") key:TGOnegramSettingMessagesPauseVoiceOnMinimize description:TGLocalized(@"OnegramSettings.PauseVoiceOnMinimizeInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.PauseRoundOnMinimize") key:TGOnegramSettingMessagesPauseRoundOnMinimize description:TGLocalized(@"OnegramSettings.PauseRoundOnMinimizeInfo")],
-        roundCameraItem,
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.RoundCameraRemember") key:TGOnegramSettingMediaRoundCameraRemember description:TGLocalized(@"OnegramSettings.RoundCameraRememberInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.PauseVideoOnMinimize") key:TGOnegramSettingMediaPauseVideoOnMinimize description:TGLocalized(@"OnegramSettings.PauseVideoOnMinimizeInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.VideoStartMuted") key:TGOnegramSettingMediaVideoStartMuted description:TGLocalized(@"OnegramSettings.VideoStartMutedInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.VideoAutoPiP") key:TGOnegramSettingMediaVideoAutoPiP description:TGLocalized(@"OnegramSettings.VideoAutoPiPInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.PiPSwipe") key:TGOnegramSettingMediaPiPSwipe description:TGLocalized(@"OnegramSettings.PiPSwipeInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.FasterTransfers") key:TGOnegramSettingMediaFasterTransfers description:TGLocalized(@"OnegramSettings.FasterTransfersInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.PreservePitch") key:TGOnegramSettingPlayerPreservePitch description:TGLocalized(@"OnegramSettings.PreservePitchInfo")],
-        [self choiceWithTitle:TGLocalized(@"OnegramSettings.SeekInterval") key:TGOnegramSettingMediaSeekInterval options:@[@"5 s", @"10 s", @"15 s", @"30 s"] description:TGLocalized(@"OnegramSettings.SeekIntervalInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.NoAutoNextVoice") key:TGOnegramSettingMessagesNoAutoNextVoice description:TGLocalized(@"OnegramSettings.NoAutoNextVoiceInfo")],
-        [self switchWithTitle:TGLocalized(@"OnegramSettings.TranscribeButton") key:TGOnegramSettingMessagesTranscribeButton description:TGLocalized(@"OnegramSettings.TranscribeButtonInfo")]
-    ]];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.PreservePitch") key:TGOnegramSettingPlayerPreservePitch description:TGLocalized(@"OnegramSettings.PreservePitchInfo")]];
     TGOnegramSliderCollectionItem *crossfadeItem = [self sliderWithTitle:TGLocalized(@"OnegramSettings.Crossfade") key:TGOnegramSettingPlayerCrossfade minimumValue:0 maximumValue:12 formatter:^NSString *(NSInteger value)
     {
         return value == 0 ? TGLocalized(@"OnegramSettings.CrossfadeOff") : [NSString stringWithFormat:TGLocalized(@"OnegramSettings.CrossfadeSeconds"), (int)value];
@@ -1078,14 +1413,12 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
         [items addObject:pitchItem];
         [items addObject:[[TGCommentCollectionItem alloc] initWithFormattedText:TGLocalized(@"OnegramSettings.PlayerPitchInfo")]];
     }
-    if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesTranscribeButton])
-        [items addObjectsFromArray:[self transcriptionItems]];
-    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Playback") items:items footer:nil];
+    return [self sectionWithHeader:TGLocalized(@"OnegramSettings.Player") items:items footer:nil];
 }
 
 - (NSArray *)transcriptionItems
 {
-    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:[self transcriptionProviderItem], nil];
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:[self linkedItem:[self transcriptionProviderItem] settingKey:TGOnegramSettingTranscriptionProvider], nil];
     NSInteger provider = [TGOnegramSettings integerForKey:TGOnegramSettingTranscriptionProvider];
     if (provider == TGVoiceTranscriptionProviderOffline)
         [items addObject:[self offlineSpeechModelItem]];
@@ -1109,7 +1442,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
     [providerTitles addObject:TGLocalized(@"OnegramSettings.TranscriptionProviderOffline")];
     NSInteger currentProvider = [TGOnegramSettings integerForKey:TGOnegramSettingTranscriptionProvider];
     NSUInteger currentProviderIndex = [providerValues indexOfObject:@(currentProvider)];
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
     return [self actionWithTitle:TGLocalized(@"OnegramSettings.TranscriptionProvider") variant:currentProviderIndex == NSNotFound ? providerTitles[0] : providerTitles[currentProviderIndex] description:TGLocalized(@"OnegramSettings.TranscriptionProviderInfo") pressed:^
     {
         [weakSelf pushChoiceWithTitle:TGLocalized(@"OnegramSettings.TranscriptionProvider") options:providerTitles selectedIndex:currentProviderIndex == NSNotFound ? 0 : (NSInteger)currentProviderIndex footer:TGLocalized(@"OnegramSettings.TranscriptionProviderInfo") completion:^(NSInteger index)
@@ -1122,7 +1455,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (TGOnegramActionCollectionItem *)offlineSpeechModelItem
 {
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
     TGOnegramOfflineSpeech *engine = [TGOnegramOfflineSpeech sharedInstance];
     NSString *offlineInfo = [[NSString alloc] initWithFormat:TGLocalized(@"OnegramSettings.TranscriptionOfflineModelInfo"), TGOnegramLocaleTitle([engine modelLocaleIdentifier])];
     if (![engine deviceSupported])
@@ -1138,7 +1471,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (NSArray *)deviceTranscriptionItems
 {
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
     NSString *languageIdentifier = [TGOnegramSettings stringForKey:TGOnegramSettingTranscriptionLanguage];
     NSString *languageTitle = languageIdentifier.length != 0 ? TGOnegramLocaleTitle(languageIdentifier) : TGLocalized(@"OnegramSettings.TranscriptionLanguageAuto");
     TGOnegramActionCollectionItem *languageItem = [self actionWithTitle:TGLocalized(@"OnegramSettings.TranscriptionLanguage") variant:languageTitle pressed:^
@@ -1160,7 +1493,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
     if (![TGOnegramSpeechRecognizer onDeviceRecognitionSupportedForLocaleIdentifier:languageIdentifier])
         offlineInfo = [offlineInfo stringByAppendingFormat:@"\n\n%@", TGLocalized(@"OnegramSettings.TranscriptionOfflineUnavailable")];
     TGSwitchCollectionItem *offlineOnlyItem = [self switchWithTitle:TGLocalized(@"OnegramSettings.TranscriptionOfflineOnly") key:TGOnegramSettingTranscriptionOfflineOnly description:offlineInfo];
-    return @[languageItem, offlineOnlyItem];
+    return @[[self linkedItem:languageItem settingKey:TGOnegramSettingTranscriptionLanguage], offlineOnlyItem];
 }
 
 - (NSArray *)serviceTranscriptionItems
@@ -1177,7 +1510,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 - (TGCollectionMenuSection *)lastFMSection
 {
     NSMutableArray *items = [[NSMutableArray alloc] init];
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
     [items addObject:[self actionWithTitle:TGLocalized(@"OnegramLastFM.ApiKey") variant:[TGOnegramLastFM apiKey].length != 0 ? TGLocalized(@"OnegramSettings.TranscriptionKeySet") : TGLocalized(@"OnegramSettings.None") pressed:^
     {
         [weakSelf pushTextInputWithTitle:TGLocalized(@"OnegramLastFM.ApiKey") text:[TGOnegramLastFM apiKey] placeholder:@"API key" secure:false footer:TGLocalized(@"OnegramLastFM.ApiKeyInfo") completion:^(NSString *apiKey)
@@ -1216,7 +1549,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (void)presentLastFMLogin
 {
-    __weak TGOnegramMessagesSettingsController *weakSelf = self;
+    __weak TGOnegramChatsSettingsController *weakSelf = self;
     [TGOnegramTextPrompt presentLoginWithTitle:TGLocalized(@"OnegramLastFM.Login") login:[TGOnegramLastFM username] completion:^(NSString *login, NSString *password)
     {
         if (login.length == 0 || password.length == 0)
@@ -1239,18 +1572,162 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (NSArray *)buildSections
 {
+    TGOnegramActionCollectionItem *aiItem = [self pageItemWithTitle:TGLocalized(@"OnegramSettings.AI") variant:nil alias:@"ai" pageClass:[TGOnegramAISettingsController class]];
+    TGCollectionMenuSection *gesturesSection = [self gesturesSection];
+    NSMutableArray *sections = [[NSMutableArray alloc] initWithArray:@[
+        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Stickers") items:[self stickerItemsWithPreview:_stickerPreviewItem] footer:TGLocalized(@"OnegramSettings.StickersInfo")],
+        [self sectionWithHeader:nil items:@[
+            TGOnegramItemWithIcon(aiItem, TGImageNamed(@"SettingsFaqIcon.png"), @"smart_toy", TGLocalized(@"OnegramSettings.AIPageInfo")),
+            [self switchWithTitle:TGLocalized(@"OnegramSettings.InlineCalculator") key:TGOnegramSettingInputCalculator description:TGLocalized(@"OnegramSettings.InlineCalculatorInfo")]
+        ] footer:nil],
+        [self sectionWithHeader:TGLocalized(@"OnegramSettings.EmojiAndStickers") items:[self stickerPanelItemsWithPreview:_stickerPreviewItem] footer:nil],
+        gesturesSection,
+        [self chatsSection],
+        [self messagesSection],
+        [self voiceSection],
+        [self cameraSection],
+        [self photosSection],
+        [self videosSection],
+        [self playerSection],
+        [self lastFMSection]
+    ]];
+    if (![TGPresentation materialStyle])
+        [sections insertObject:[self swipeActionsSection] atIndex:[sections indexOfObject:gesturesSection] + 1];
+    return sections;
+}
+
+- (void)readAllChatsPressed
+{
+    [TGDatabaseInstance() loadUnreadConversationListFromDate:0 limit:100000 completion:^(NSArray *result)
+    {
+        NSMutableArray *conversations = [[NSMutableArray alloc] init];
+        for (TGConversation *conversation in result)
+        {
+            if (conversation.unreadCount > 0 || conversation.unreadMark || conversation.unreadMentionCount > 0)
+                [conversations addObject:conversation];
+        }
+        TGDispatchOnMainThread(^
+        {
+            if (conversations.count == 0)
+            {
+                TGOnegramShowMessage(TGLocalized(@"OnegramSettings.ReadAllChatsNothing"));
+                return;
+            }
+            NSString *message = [effectiveLocalization() getPluralized:@"OnegramSettings.ReadAllChatsConfirmation" count:(int32_t)conversations.count];
+            [TGCustomAlertView presentAlertWithTitle:nil message:message cancelButtonTitle:TGLocalized(@"Common.Cancel") okButtonTitle:TGLocalized(@"Common.OK") completionBlock:^(bool okButtonPressed)
+            {
+                if (!okButtonPressed)
+                    return;
+                NSMutableArray *requests = [[NSMutableArray alloc] initWithCapacity:conversations.count];
+                for (TGConversation *conversation in conversations)
+                {
+                    [requests addObject:[TGReadPeerMessagesRequest interactiveRequestWithPeerId:conversation.conversationId]];
+                    if (conversation.unreadMentionCount > 0)
+                        [[TGDownloadMessagesSignal clearUnseenMentions:conversation.conversationId] startWithNext:nil];
+                }
+                [TGDatabaseInstance() transactionReadHistoryForPeerIds:requests];
+            }];
+        });
+    }];
+}
+
+@end
+
+@implementation TGOnegramMessageMenuSettingsController
+
+- (instancetype)init
+{
+    return [super initWithTitle:TGLocalized(@"OnegramSettings.MessageMenu")];
+}
+
+- (bool)rebuildsForSettingKey:(NSString *)key
+{
+    return [key isEqualToString:TGOnegramSettingGeneralNewChats] || [key isEqualToString:TGOnegramSettingGeneralMessageMenuStyle] || [key isEqualToString:TGOnegramSettingGeneralMessageMenuTelegramDesign];
+}
+
+- (TGCollectionMenuSection *)menuBehaviorSection
+{
+    bool newChats = [TGOnegramSettings boolForKey:TGOnegramSettingGeneralNewChats];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.NewChats") key:TGOnegramSettingGeneralNewChats description:TGLocalized(@"OnegramSettings.NewChatsInfo")]];
+    if (newChats)
+        [items addObject:[self choiceWithTitle:TGLocalized(@"OnegramSettings.MessageMenuStyle") key:TGOnegramSettingGeneralMessageMenuStyle options:@[TGLocalized(@"OnegramSettings.MessageMenuStyleIOS"), TGLocalized(@"OnegramSettings.MessageMenuStyleAndroid")] description:TGLocalized(@"OnegramSettings.MessageMenuStyleInfo")]];
+    if (newChats && [TGMessageContextMenu currentStyle] == TGMessageContextMenuStyleIOS)
+        [items addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.MessageMenuTelegramDesign") key:TGOnegramSettingGeneralMessageMenuTelegramDesign description:TGLocalized(@"OnegramSettings.MessageMenuTelegramDesignInfo")]];
+
+    TGMessageMenuPreviewCollectionItem *menuPreview = [[TGMessageMenuPreviewCollectionItem alloc] init];
+    menuPreview.menuScale = (CGFloat)[TGOnegramSettings integerForKey:TGOnegramSettingMessagesMenuScale] / 100.0f;
+    __weak TGMessageMenuPreviewCollectionItem *weakMenuPreview = menuPreview;
+    TGOnegramSliderCollectionItem *menuSize = [self sliderWithTitle:TGLocalized(@"OnegramSettings.MenuSize") key:TGOnegramSettingMessagesMenuScale minimumValue:70 maximumValue:130 formatter:TGOnegramPercentFormatter];
+    menuSize.step = 5;
+    menuSize.valueChanged = ^(NSInteger value)
+    {
+        weakMenuPreview.menuScale = (CGFloat)value / 100.0f;
+    };
+    [items addObjectsFromArray:@[menuPreview, menuSize]];
+    return [self sectionWithHeader:nil items:items footer:TGLocalized(@"OnegramSettings.MenuSizeInfo")];
+}
+
+- (NSArray *)menuItemsWithIdentifiers:(NSArray *)identifiers key:(NSString *)key listedWhenEnabled:(bool)listedWhenEnabled
+{
+    NSArray *listedIdentifiers = [TGOnegramSettings arrayForKey:key];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    for (NSString *identifier in identifiers)
+    {
+        bool listed = [listedIdentifiers containsObject:identifier];
+        TGSwitchCollectionItem *item = [self switchWithTitle:TGOnegramMenuActionTitle(identifier) value:listed == listedWhenEnabled toggled:^(bool value)
+        {
+            NSMutableArray *updated = [[TGOnegramSettings arrayForKey:key] mutableCopy];
+            [updated removeObject:identifier];
+            if (value == listedWhenEnabled)
+                [updated addObject:identifier];
+            [TGOnegramSettings setArray:updated forKey:key];
+        }];
+        [items addObject:[self linkedItem:item alias:[@"menu" stringByAppendingFormat:@"%@%@", [[identifier substringToIndex:1] uppercaseString], [identifier substringFromIndex:1]]]];
+    }
+    return items;
+}
+
+- (NSArray *)buildSections
+{
     return @[
         [self menuBehaviorSection],
         [self sectionWithHeader:TGLocalized(@"OnegramSettings.MessageMenuItems") items:[self menuItemsWithIdentifiers:TGOnegramMenuActionIdentifiers() key:TGOnegramSettingMessagesMenuHiddenActions listedWhenEnabled:false] footer:TGLocalized(@"OnegramSettings.MessageMenuInfo")],
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.MessageMenuExtraItems") items:[self menuItemsWithIdentifiers:TGOnegramMenuExtraActionIdentifiers() key:TGOnegramSettingMessagesMenuExtraActions listedWhenEnabled:true] footer:TGLocalized(@"OnegramSettings.MessageMenuExtraInfo")],
-        [self behaviorSection],
-        [self doubleTapSection],
-        [self hiddenReactionsSection],
-        [self sendingSection],
-        [self playbackSection],
-        [self lastFMSection],
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Polls") items:@[
-            [self switchWithTitle:TGLocalized(@"OnegramSettings.PollResultsFirst") key:TGOnegramSettingMessagesPollResultsFirst description:TGLocalized(@"OnegramSettings.PollResultsFirstInfo")]
+        [self sectionWithHeader:TGLocalized(@"OnegramSettings.MessageMenuExtraItems") items:[self menuItemsWithIdentifiers:TGOnegramMenuExtraActionIdentifiers() key:TGOnegramSettingMessagesMenuExtraActions listedWhenEnabled:true] footer:TGLocalized(@"OnegramSettings.MessageMenuExtraInfo")]
+    ];
+}
+
+@end
+
+@implementation TGOnegramOtherSettingsController
+
+- (instancetype)init
+{
+    return [super initWithTitle:TGLocalized(@"OnegramSettings.Other")];
+}
+
+- (NSArray *)buildSections
+{
+    TGSwitchCollectionItem *crashReportsItem = [self switchWithTitle:TGLocalized(@"OnegramSettings.CrashReportsToggle") value:[TGCrashReportCenter reportsEnabled] toggled:^(bool value)
+    {
+        [TGCrashReportCenter setReportsEnabled:value];
+    }];
+    crashReportsItem.descriptionText = TGLocalized(@"OnegramSettings.CrashReportsInfo");
+
+    return @[
+        [self sectionWithHeader:nil items:@[
+            [self pageItemWithTitle:TGLocalized(@"OnegramGhost.Title") variant:nil alias:@"ghost" pageClass:[TGOnegramGhostSettingsController class]],
+            [self pageItemWithTitle:TGLocalized(@"OnegramFilters.Title") variant:nil alias:@"filters" pageClass:[TGOnegramFiltersSettingsController class]],
+            [self pageItemWithTitle:TGLocalized(@"OnegramSettings.Confirmations") variant:nil alias:@"confirmations" pageClass:[TGOnegramConfirmationsSettingsController class]],
+            [self pageItemWithTitle:TGLocalized(@"OnegramAccounts.ScopesTitle") variant:nil alias:@"accounts" pageClass:[TGOnegramAccountScopesController class]],
+            [self pageItemWithTitle:TGLocalized(@"OnegramPowerSaving.Title") variant:nil alias:@"power" pageClass:[TGOnegramPowerSavingSettingsController class]]
+        ] footer:nil],
+        [self sectionWithHeader:nil items:@[
+            [self pageItemWithTitle:TGLocalized(@"OnegramBackup.Title") variant:nil alias:@"backup" pageClass:[TGOnegramBackupSettingsController class]],
+            [self pageItemWithTitle:TGLocalized(@"OnegramUpdate.Title") variant:[TGOnegramUpdateController statusVariant] alias:@"update" pageClass:[TGOnegramUpdateController class]]
+        ] footer:nil],
+        [self sectionWithHeader:nil items:@[
+            [self linkedItem:crashReportsItem alias:@"crashReports"]
         ] footer:nil]
     ];
 }
@@ -1533,8 +2010,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
             [TGOnegramSettings setArray:@[] forKey:TGOnegramSettingInterfaceTabOrder];
         }]] footer:nil]];
     }
-    if (![TGPresentation materialStyle])
-        [sections addObject:[self chatsSection]];
+    [sections addObject:[self chatsSection]];
     return sections;
 }
 
@@ -2398,78 +2874,18 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 {
     self = [super initWithTitle:TGLocalized(@"OnegramSettings.Bubbles")];
     if (self != nil)
-    {
-        __weak TGOnegramBubblesSettingsController *weakSelf = self;
-        _bubblePreviewItem = [[TGAppearancePreviewCollectionItem alloc] init];
-        _bubblePreviewItem.heightChanged = ^
-        {
-            __strong TGOnegramBubblesSettingsController *strongSelf = weakSelf;
-            [strongSelf.collectionLayout invalidateLayout];
-        };
-        _bubblePreviewItem.messages = [self bubblePreviewMessages];
-    }
+        _bubblePreviewItem = [self messagePreviewItemWithMessages:TGOnegramBubblePreviewMessages()];
     return self;
-}
-
-- (NSArray *)bubblePreviewMessages
-{
-    TGMessage *replyMessage = TGOnegramPreviewMessage(1, 2, false, TGLocalized(@"OnegramSettings.PreviewReply"), 18 * 60 + 19);
-
-    TGReplyMessageMediaAttachment *replyAttachment = [[TGReplyMessageMediaAttachment alloc] init];
-    replyAttachment.replyMessageId = replyMessage.mid;
-    replyAttachment.replyMessage = replyMessage;
-
-    TGMessage *incomingMessage = TGOnegramPreviewMessage(2, 1, false, TGLocalized(@"OnegramSettings.PreviewIncoming"), 18 * 60 + 20);
-    incomingMessage.mediaAttachments = @[replyAttachment];
-
-    TGMessage *outgoingMessage = TGOnegramPreviewMessage(3, 2, true, TGLocalized(@"OnegramSettings.PreviewOutgoing"), 18 * 60 + 21);
-    outgoingMessage.isEdited = true;
-    outgoingMessage.editDate = outgoingMessage.date + 60;
-
-    return @[outgoingMessage, incomingMessage];
 }
 
 - (void)settingDidChange:(NSString *)key
 {
-    if ([key isEqualToString:TGOnegramSettingMessagesReplyAuthorColor] || [key isEqualToString:TGOnegramSettingMessagesEditedPencil])
-        _bubblePreviewItem.messages = [self bubblePreviewMessages];
+    TGOnegramUpdateBubblePreview(_bubblePreviewItem, key);
 }
 
 - (NSArray *)buildSections
 {
-    __weak TGOnegramBubblesSettingsController *weakSelf = self;
-
-    NSMutableArray *bubbleItems = [[NSMutableArray alloc] initWithObjects:_bubblePreviewItem, nil];
-    if (TGCurrentInterfaceStyle() == 0)
-    {
-        TGPresentationPallete *pallete = (self.presentation ?: [TGPresentation current]).pallete;
-        NSInteger themeRadius = (NSInteger)lroundf((float)[TGPresentationAssets defaultChatBubbleRadius]);
-        NSInteger maximumRadius = MAX((NSInteger)15, themeRadius);
-        NSInteger storedRadius = [TGOnegramSettings integerForKey:TGOnegramSettingMessagesBubbleRadius];
-        TGOnegramSliderCollectionItem *radiusItem = [[TGOnegramSliderCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramSettings.BubbleRadius") minimumValue:0 maximumValue:maximumRadius value:storedRadius < 0 ? themeRadius : MIN(storedRadius, maximumRadius)];
-        radiusItem.reversed = true;
-        radiusItem.valueFormatter = ^NSString *(NSInteger value)
-        {
-            return value == themeRadius ? TGLocalized(@"OnegramSettings.Default") : [[NSString alloc] initWithFormat:@"%d", (int)value];
-        };
-        radiusItem.valueChanged = ^(NSInteger value)
-        {
-            __strong TGOnegramBubblesSettingsController *strongSelf = weakSelf;
-            if (strongSelf != nil)
-                strongSelf->_bubblePreviewItem.messagePresentation = [TGPresentation presentationWithPallete:pallete bubbleRadius:value == themeRadius ? -1 : value];
-        };
-        radiusItem.valueCommitted = ^(NSInteger value)
-        {
-            [TGOnegramSettings setInteger:value == themeRadius ? -1 : value forKey:TGOnegramSettingMessagesBubbleRadius];
-        };
-        [bubbleItems addObject:radiusItem];
-    }
-    [bubbleItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.WidePosts") key:TGOnegramSettingMessagesWidePosts description:TGLocalized(@"OnegramSettings.WidePostsInfo")]];
-    [bubbleItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.BubbleTails") key:TGOnegramSettingMessagesBubbleTails description:TGLocalized(@"OnegramSettings.BubbleTailsInfo")]];
-    [bubbleItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ReplyAuthorColor") key:TGOnegramSettingMessagesReplyAuthorColor description:TGLocalized(@"OnegramSettings.ReplyAuthorColorInfo")]];
-    [bubbleItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.EditedPencil") key:TGOnegramSettingMessagesEditedPencil description:TGLocalized(@"OnegramSettings.EditedPencilInfo")]];
-
-    return @[[self sectionWithHeader:nil items:bubbleItems footer:TGLocalized(@"OnegramSettings.BubblesInfo")]];
+    return @[[self sectionWithHeader:nil items:[self bubbleItemsWithPreview:_bubblePreviewItem] footer:TGLocalized(@"OnegramSettings.BubblesInfo")]];
 }
 
 @end
@@ -2483,30 +2899,10 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (NSArray *)buildSections
 {
-    NSMutableArray *sections = [[NSMutableArray alloc] init];
-
-    if (TGCurrentInterfaceStyle() != 0)
-    {
-        TGOnegramAvatarPreviewCollectionItem *previewItem = [[TGOnegramAvatarPreviewCollectionItem alloc] init];
-        TGOnegramSliderCollectionItem *roundnessItem = [self sliderWithTitle:TGLocalized(@"OnegramSettings.AvatarRoundness") key:TGOnegramSettingAppearanceAvatarRoundness minimumValue:-1 maximumValue:100 formatter:^NSString *(NSInteger value)
-        {
-            return value < 0 ? TGLocalized(@"OnegramSettings.Default") : [[NSString alloc] initWithFormat:@"%d%%", (int)value];
-        }];
-        __weak TGOnegramAvatarPreviewCollectionItem *weakPreviewItem = previewItem;
-        roundnessItem.valueChanged = ^(NSInteger value)
-        {
-            [TGLetteredAvatarView setCornerRoundness:value < 0 ? -1.0f : (CGFloat)value / 100.0f];
-            [weakPreviewItem refresh];
-        };
-        [sections addObject:[self sectionWithHeader:nil items:@[previewItem, roundnessItem] footer:TGLocalized(@"OnegramSettings.AvatarsInfo")]];
-    }
-
-    if (![TGPresentation brandedIOS6Style])
-        [sections addObject:[self sectionWithHeader:nil items:@[
-            [self switchWithTitle:TGLocalized(@"OnegramAppearance.RoundChatAvatar") key:TGOnegramSettingAppearanceRoundChatAvatar]
-        ] footer:nil]];
-
-    return sections;
+    NSArray *items = [self avatarItems];
+    if (items.count == 0)
+        return @[];
+    return @[[self sectionWithHeader:nil items:items footer:TGCurrentInterfaceStyle() != 0 ? TGLocalized(@"OnegramSettings.AvatarsInfo") : nil]];
 }
 
 @end
@@ -2514,33 +2910,18 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 @interface TGOnegramEmojiAndStickersSettingsController ()
 {
     TGAppearancePreviewCollectionItem *_stickerPreviewItem;
-    TGDocumentMediaAttachment *_previewSticker;
 }
 
 @end
 
 @implementation TGOnegramEmojiAndStickersSettingsController
 
-- (void)dealloc
-{
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:TGAnimatedEmojiStoreDidUpdateNotification object:nil];
-}
-
 - (instancetype)init
 {
     self = [super initWithTitle:TGLocalized(@"OnegramSettings.EmojiAndStickers")];
     if (self != nil)
     {
-        __weak TGOnegramEmojiAndStickersSettingsController *weakSelf = self;
-        _previewSticker = TGOnegramPreviewSticker();
-        _stickerPreviewItem = [[TGAppearancePreviewCollectionItem alloc] init];
-        _stickerPreviewItem.heightChanged = ^
-        {
-            __strong TGOnegramEmojiAndStickersSettingsController *strongSelf = weakSelf;
-            [strongSelf.collectionLayout invalidateLayout];
-        };
-        _stickerPreviewItem.messages = [self stickerPreviewMessages];
-
+        _stickerPreviewItem = [self messagePreviewItemWithMessages:TGOnegramStickerPreviewMessages()];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(animatedEmojiStoreUpdated:) name:TGAnimatedEmojiStoreDidUpdateNotification object:nil];
     }
     return self;
@@ -2548,99 +2929,19 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
 - (void)animatedEmojiStoreUpdated:(NSNotification *)__unused notification
 {
-    if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesAnimatedEmoji])
-        _stickerPreviewItem.messages = [self stickerPreviewMessages];
-}
-
-- (NSArray *)stickerPreviewMessages
-{
-    TGMessage *emojiMessage = TGOnegramPreviewMessage(4, 1, false, @"\U0001F44D", 18 * 60 + 21);
-    if (_previewSticker == nil)
-        return @[emojiMessage];
-    TGMessage *stickerMessage = TGOnegramPreviewMessage(5, 2, true, @"", 18 * 60 + 22);
-    stickerMessage.mediaAttachments = @[_previewSticker];
-    return @[stickerMessage, emojiMessage];
+    TGOnegramUpdateStickerPreview(_stickerPreviewItem, TGOnegramSettingMessagesAnimatedEmoji);
 }
 
 - (void)settingDidChange:(NSString *)key
 {
-    if ([key isEqualToString:TGOnegramSettingMessagesStickerScale])
-        _stickerPreviewItem.stickerScale = 0.0f;
-    else if ([key isEqualToString:TGOnegramSettingMessagesHideStickerTime] || [key isEqualToString:TGOnegramSettingMessagesAnimatedEmoji] || [key isEqualToString:TGOnegramSettingMessagesAnimatedStickers])
-        _stickerPreviewItem.messages = [self stickerPreviewMessages];
-}
-
-- (void)setEmojiRenderMode:(TGEmojiRenderMode)mode
-{
-    if (TGCurrentEmojiRenderMode() == mode)
-        return;
-
-    TGSetEmojiRenderMode(mode);
-    [_stickerPreviewItem refreshMetrics];
-    [self rebuild];
-}
-
-- (void)emojiStockPressed
-{
-    [self setEmojiRenderMode:TGEmojiRenderModeStockOnly];
-}
-
-- (void)emojiNewPressed
-{
-    [self setEmojiRenderMode:TGEmojiRenderModeNewOnly];
-}
-
-- (void)emojiCombinedPressed
-{
-    [self setEmojiRenderMode:TGEmojiRenderModeCombined];
-}
-
-- (void)stickerPacksPressed
-{
-    TGStickerPacksSettingsController *controller = [[TGStickerPacksSettingsController alloc] initWithEditing:false masksMode:false];
-    [self.navigationController pushViewController:controller animated:true];
+    TGOnegramUpdateStickerPreview(_stickerPreviewItem, key);
 }
 
 - (NSArray *)buildSections
 {
-    __weak TGOnegramEmojiAndStickersSettingsController *weakSelf = self;
-
-    TGEmojiRenderMode emojiMode = TGCurrentEmojiRenderMode();
-    TGCheckCollectionItem *emojiStockItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"Appearance.EmojiStockOnly") action:@selector(emojiStockPressed)];
-    emojiStockItem.isChecked = emojiMode == TGEmojiRenderModeStockOnly;
-    TGCheckCollectionItem *emojiNewItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"Appearance.EmojiNewOnly") action:@selector(emojiNewPressed)];
-    emojiNewItem.isChecked = emojiMode == TGEmojiRenderModeNewOnly;
-    TGCheckCollectionItem *emojiCombinedItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"Appearance.EmojiCombined") action:@selector(emojiCombinedPressed)];
-    emojiCombinedItem.isChecked = emojiMode == TGEmojiRenderModeCombined;
-
-    NSMutableArray *stickerItems = [[NSMutableArray alloc] init];
-    [stickerItems addObject:_stickerPreviewItem];
-    TGOnegramSliderCollectionItem *stickerItem = [self sliderWithTitle:TGLocalized(@"OnegramSettings.StickerSize") key:TGOnegramSettingMessagesStickerScale minimumValue:50 maximumValue:130 formatter:TGOnegramPercentFormatter];
-    stickerItem.step = 5;
-    stickerItem.valueChanged = ^(NSInteger value)
-    {
-        __strong TGOnegramEmojiAndStickersSettingsController *strongSelf = weakSelf;
-        if (strongSelf != nil)
-            strongSelf->_stickerPreviewItem.stickerScale = (CGFloat)value / 100.0f;
-    };
-    [stickerItems addObject:stickerItem];
-    if (![TGPresentation brandedIOS6Style])
-        [stickerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.HideStickerTime") key:TGOnegramSettingMessagesHideStickerTime description:TGLocalized(@"OnegramSettings.HideStickerTimeInfo")]];
-    [stickerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.AnimatedStickers") key:TGOnegramSettingMessagesAnimatedStickers description:TGLocalized(@"OnegramSettings.AnimatedStickersInfo")]];
-    [stickerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.AnimatedEmoji") key:TGOnegramSettingMessagesAnimatedEmoji description:TGLocalized(@"OnegramSettings.AnimatedEmojiInfo")]];
-    [stickerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ExtendedRecentStickers") key:TGOnegramSettingStickersExtendedRecent description:TGLocalized(@"OnegramSettings.ExtendedRecentStickersInfo")]];
-    [stickerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.ExtendedFavedStickers") key:TGOnegramSettingStickersExtendedFaved description:TGLocalized(@"OnegramSettings.ExtendedFavedStickersInfo")]];
-    [stickerItems addObject:[self switchWithTitle:TGLocalized(@"OnegramSettings.StandardEmojiFirst") key:TGOnegramSettingStickersStandardEmojiFirst description:TGLocalized(@"OnegramSettings.StandardEmojiFirstInfo")]];
-
     return @[
-        [self sectionWithHeader:TGLocalized(@"Appearance.Emoji") items:@[emojiStockItem, emojiNewItem, emojiCombinedItem] footer:nil],
-        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Stickers") items:stickerItems footer:TGLocalized(@"OnegramSettings.StickersInfo")],
-        [self sectionWithHeader:nil items:@[
-            [self actionWithTitle:TGLocalized(@"OnegramSettings.StickerPacks") variant:nil pressed:^
-            {
-                [weakSelf stickerPacksPressed];
-            }]
-        ] footer:nil]
+        [self sectionWithHeader:TGLocalized(@"OnegramSettings.Stickers") items:[self stickerItemsWithPreview:_stickerPreviewItem] footer:TGLocalized(@"OnegramSettings.StickersInfo")],
+        [self sectionWithHeader:nil items:[self stickerPanelItemsWithPreview:_stickerPreviewItem] footer:nil]
     ];
 }
 
@@ -2707,14 +3008,14 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 
     _applying = true;
     TGProgressWindow *progressWindow = nil;
-    if (switching == TGOnegramAppIconSwitchingRewrite)
+    if (switching != TGOnegramAppIconSwitchingNative)
     {
         progressWindow = [[TGProgressWindow alloc] init];
         [progressWindow showWithDelay:0.1];
     }
 
     __weak TGOnegramAppIconSettingsController *weakSelf = self;
-    [TGOnegramAppIcons selectIcon:icon completion:^(bool succeeded)
+    [TGOnegramAppIcons selectIcon:icon completion:^(bool succeeded, bool homeScreenUpdated)
     {
         [progressWindow dismiss:true];
         __strong TGOnegramAppIconSettingsController *strongSelf = weakSelf;
@@ -2734,7 +3035,7 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
             return;
         }
 
-        if (switching != TGOnegramAppIconSwitchingRewrite)
+        if (homeScreenUpdated)
             return;
 
         if ([TGOnegramAppIcons canRestartHomeScreen])
@@ -2754,3 +3055,138 @@ static TGMessage *TGOnegramPreviewMessage(int32_t mid, int32_t fromUid, bool out
 }
 
 @end
+
+static NSDictionary *TGOnegramSettingsPageClasses(void)
+{
+    static NSDictionary *classes = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        NSMutableDictionary *pages = [[NSMutableDictionary alloc] initWithDictionary:@{
+            @"general": [TGOnegramGeneralSettingsController class],
+            @"appearance": [TGOnegramAppearanceSettingsController class],
+            @"chats": [TGOnegramChatsSettingsController class],
+            @"messages": [TGOnegramChatsSettingsController class],
+            @"other": [TGOnegramOtherSettingsController class],
+            @"menu": [TGOnegramMessageMenuSettingsController class],
+            @"translator": [TGOnegramGeneralSettingsController class],
+            @"ai": [TGOnegramAISettingsController class],
+            @"tabs": [TGOnegramTabBarSettingsController class],
+            @"power": [TGOnegramPowerSavingSettingsController class],
+            @"filters": [TGOnegramFiltersSettingsController class],
+            @"ghost": [TGOnegramGhostSettingsController class],
+            @"accounts": [TGOnegramAccountScopesController class],
+            @"confirmations": [TGOnegramConfirmationsSettingsController class],
+            @"backup": [TGOnegramBackupSettingsController class],
+            @"update": [TGOnegramUpdateController class],
+            @"bubbles": [TGOnegramBubblesSettingsController class],
+            @"avatars": [TGOnegramAvatarsSettingsController class],
+            @"stickers": [TGOnegramEmojiAndStickersSettingsController class],
+            @"icon": [TGOnegramAppIconSettingsController class]
+        }];
+#if OG_PLUGINS_AVAILABLE
+        pages[@"plugins"] = [TGPluginsController class];
+#endif
+        classes = pages;
+    });
+    return classes;
+}
+
+NSArray *TGOnegramSettingsSearchPageNames(void)
+{
+    return @[@"general", @"appearance", @"chats", @"plugins", @"other", @"menu", @"ai", @"tabs", @"power", @"filters", @"ghost", @"accounts", @"confirmations", @"backup", @"update", @"bubbles", @"avatars", @"stickers", @"icon"];
+}
+
+bool TGOnegramSettingsPageHasSearchableItems(NSString *name)
+{
+    return ![@[@"plugins", @"tabs", @"accounts", @"update", @"icon"] containsObject:name];
+}
+
+static NSArray *TGOnegramSettingsPagesWithLinkedItems(void)
+{
+    return @[@"general", @"appearance", @"chats", @"other", @"menu", @"ai", @"ghost", @"filters", @"confirmations", @"power", @"accounts", @"plugins"];
+}
+
+static NSDictionary *TGOnegramSettingsExteraGramAliases(void)
+{
+    static NSDictionary *aliases = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        aliases = @{
+            @"showtranslatebutton": @"translatorshowbutton",
+            @"showtranslatechatbutton": @"chattranslate",
+            @"translationprovider": @"translatorprovider",
+            @"translationtargetlanguage": @"translatortargetlanguage",
+            @"donottranslatelanguages": @"translatorskiplanguages",
+            @"disablenumberrounding": @"exactnumbers",
+            @"formattimewithseconds": @"showseconds",
+            @"downloadspeedboost": @"fastertransfers",
+            @"uploadspeedboost": @"fasteruploads",
+            @"relativelastseen": @"exactlastseen",
+            @"hidephonenumber": @"hidephone",
+            @"defaultprofiletab": @"sharedmediatab",
+            @"showidanddc": @"showpeerids",
+            @"hidearchivefolder": @"hidearchive",
+            @"archiveonpull": @"archivepull",
+            @"avatarcorners": @"avatarroundness",
+            @"hidedialogssearchbar": @"hidesearch",
+            @"actionbartitle": @"titlemode",
+            @"tabtitlestyle": @"foldertabstyle",
+            @"tabcounter": @"foldercounters",
+            @"hideallchats": @"hideallchatstab",
+            @"appnavigationsettings": @"tabs",
+            @"appicon": @"icon",
+            @"usesystemfonts": @"font",
+            @"stickersize": @"stickerscale",
+            @"stickertime": @"hidestickertime",
+            @"aichat": @"aienabled",
+            @"inlinemathresult": @"calculator",
+            @"unlimitedrecentstickers": @"extendedrecent",
+            @"swipeactions": @"swipeaction",
+            @"disablegreetingsticker": @"hidegreeting",
+            @"addcommaaftermention": @"commaaftermention",
+            @"hidesendaspeer": @"hidesendas",
+            @"removemessagetail": @"bubbletails",
+            @"replaceeditedwithicon": @"editedpencil",
+            @"showforwardscount": @"forwardcount",
+            @"showresultsbeforevoting": @"pollresultsfirst",
+            @"groupmessagemenu": @"menu",
+            @"recognitionlanguage": @"transcriptionlanguage",
+            @"videomessagescamera": @"roundcamera",
+            @"rememberlastusedcamera": @"roundcameraremember",
+            @"zoomslider": @"roundzoom",
+            @"alwayssendinhd": @"hdphotos",
+            @"doubletapseekduration": @"seekinterval",
+            @"preferoriginalquality": @"originalquality",
+            @"swipetopip": @"pipswipe",
+            @"exportsettings": @"backup",
+            @"resetsettings": @"backup"
+        };
+    });
+    return aliases;
+}
+
+TGOnegramSettingsController *TGOnegramSettingsPageNamed(NSString *name)
+{
+    Class pageClass = TGOnegramSettingsPageClasses()[[name lowercaseString] ?: @""];
+    return pageClass == Nil ? nil : [[pageClass alloc] init];
+}
+
+TGOnegramSettingsController *TGOnegramSettingsPageForLinkAlias(NSString *linkAlias)
+{
+    NSString *alias = [linkAlias lowercaseString];
+    if (alias.length == 0)
+        return nil;
+    alias = TGOnegramSettingsExteraGramAliases()[alias] ?: alias;
+    TGOnegramSettingsController *namedPage = TGOnegramSettingsPageNamed(alias);
+    if (namedPage != nil)
+        return namedPage;
+    for (NSString *name in TGOnegramSettingsPagesWithLinkedItems())
+    {
+        TGOnegramSettingsController *page = TGOnegramSettingsPageNamed(name);
+        if ([page focusItemWithLinkAlias:alias])
+            return page;
+    }
+    return nil;
+}

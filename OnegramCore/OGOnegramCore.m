@@ -3,19 +3,16 @@
 #import "OGTorBridges.h"
 #import "OGTorSettings.h"
 #import "OGTorCircumvention.h"
-#ifdef ONEGRAM_ARMV6
-static const OGOnegramCoreMode OGCoreLastMode = OGOnegramCoreModeVLESS;
-#else
-static const OGOnegramCoreMode OGCoreLastMode = OGOnegramCoreModeTor;
-#endif
 #import "AWGConfig.h"
 #import "OGVLESSTunnel.h"
+#import "OGPublicServers.h"
 #import "VLESSSubscriptions.h"
 #import "AWGCrypto.h"
 #import "AWGTunnel.h"
 #import "AWGWarpRegistrar.h"
 #import "OGMASQUEIdentity.h"
 #import "OGCoreSocket.h"
+#import "OGCoreHTTPSFetch.h"
 #import <Security/Security.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #include <ifaddrs.h>
@@ -78,10 +75,19 @@ static NSArray *OGMASQUEHosts(OGMASQUEIdentity *identity, BOOL http3)
 
 static NSString * const OGWarpIdentityRenewedKey = @"OGWarpIdentityRenewed";
 static const NSUInteger OGWarpSilentRaces = 2;
+static const NSTimeInterval OGWarpVerificationDelay = 2;
 static const NSTimeInterval OGWarpIdentityRenewInterval = 86400;
 static const NSTimeInterval OGWarpIdentityRenewRetry = 600;
 static const NSTimeInterval OGWarpMASQUEEnrollRetry = 30;
 static const NSTimeInterval OGWarpMASQUEEnrollRetryLimit = 600;
+
+static BOOL OGCoreModeSupported(OGOnegramCoreMode mode)
+{
+#ifdef ONEGRAM_ARMV6
+    if (mode == OGOnegramCoreModeTor) return NO;
+#endif
+    return mode >= OGOnegramCoreModeNone && mode <= OGOnegramCoreModeTor;
+}
 
 static NSMutableDictionary *OGWarpKeychainQuery(NSString *account)
 {
@@ -91,10 +97,18 @@ static NSMutableDictionary *OGWarpKeychainQuery(NSString *account)
             account, (id)kSecAttrAccount, nil];
 }
 
-static BOOL OGWarpKeychainArchive(NSString *account, id object, NSError **error)
+static NSData *OGWarpKeychainData(NSString *account)
 {
     NSMutableDictionary *query = OGWarpKeychainQuery(account);
-    NSData *data = [NSKeyedArchiver archivedDataWithRootObject:object];
+    [query setObject:(id)kCFBooleanTrue forKey:(id)kSecReturnData];
+    CFTypeRef result = NULL;
+    if (SecItemCopyMatching((CFDictionaryRef)query, &result) != errSecSuccess) return nil;
+    return [(NSData *)result autorelease];
+}
+
+static BOOL OGWarpKeychainStore(NSString *account, NSData *data, NSError **error)
+{
+    NSMutableDictionary *query = OGWarpKeychainQuery(account);
     NSDictionary *attributes = [NSDictionary dictionaryWithObject:data forKey:(id)kSecValueData];
     OSStatus status = SecItemUpdate((CFDictionaryRef)query, (CFDictionaryRef)attributes);
     if (status == errSecItemNotFound) {
@@ -104,6 +118,11 @@ static BOOL OGWarpKeychainArchive(NSString *account, id object, NSError **error)
     if (status != errSecSuccess && error)
         *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];
     return status == errSecSuccess;
+}
+
+static BOOL OGWarpKeychainArchive(NSString *account, id object, NSError **error)
+{
+    return OGWarpKeychainStore(account, [NSKeyedArchiver archivedDataWithRootObject:object], error);
 }
 
 static AWGConfig *OGLoadWarpConfig(NSError **error)
@@ -272,13 +291,14 @@ static void OGRouteChanged(SCNetworkReachabilityRef __unused target, SCNetworkRe
             [defaults synchronize];
         }
         NSInteger stored = [defaults integerForKey:OGCoreModeKey];
-        _mode = stored >= OGOnegramCoreModeNone && stored <= OGCoreLastMode ? stored : OGOnegramCoreModeNone;
+        _mode = OGCoreModeSupported(stored) ? stored : OGOnegramCoreModeNone;
         NSInteger preferred = [defaults objectForKey:OGCorePreferredModeKey] != nil ? [defaults integerForKey:OGCorePreferredModeKey] : _mode;
-        _preferredMode = preferred > OGOnegramCoreModeNone && preferred <= OGCoreLastMode ? preferred : OGOnegramCoreModeWebSocket;
+        _preferredMode = preferred != OGOnegramCoreModeNone && OGCoreModeSupported(preferred) ? preferred : OGOnegramCoreModeWebSocket;
         _state = _mode == OGOnegramCoreModeNone ? OGOnegramCoreStateDisabled : OGOnegramCoreStateConnecting;
         if (OGCoreUsesSOCKS(_mode)) [self startListener];
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(vlessSettingsChanged:) name:VLESSSubscriptionsDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(vlessSettingsChanged:) name:OGPublicServersDidChangeNotification object:nil];
 #ifndef ONEGRAM_ARMV6
         [center addObserver:self selector:@selector(torSettingsChanged:) name:OGTorSettingsDidChangeNotification object:nil];
 #endif
@@ -562,7 +582,7 @@ static NSString *OGCoreModeName(OGOnegramCoreMode mode)
 
 - (void)setMode:(OGOnegramCoreMode)mode
 {
-    if (mode < OGOnegramCoreModeNone || mode > OGCoreLastMode) return;
+    if (!OGCoreModeSupported(mode)) return;
     [_condition lock];
     DLog(@"[core] mode %@ -> %@, restarting the connection", OGCoreModeName(_mode), OGCoreModeName(mode));
     _warpInactiveAt = 0;
@@ -602,9 +622,36 @@ static NSString *OGCoreModeName(OGOnegramCoreMode mode)
     [self notifyChange];
 }
 
++ (NSDictionary *)warpIdentities
+{
+    NSMutableDictionary *identities = [NSMutableDictionary dictionary];
+    if (!OGLoadWarpConfig(NULL)) return identities;
+    for (NSString *account in [NSArray arrayWithObjects:OGWarpKeychainAccount, OGWarpMASQUEKeychainAccount, nil]) {
+        NSData *data = OGWarpKeychainData(account);
+        if (data) [identities setObject:data forKey:account];
+    }
+    return identities;
+}
+
++ (BOOL)restoreWarpIdentities:(NSDictionary *)identities error:(NSError **)error
+{
+    NSData *identity = [identities objectForKey:OGWarpKeychainAccount];
+    if (!identity || OGWarpKeychainData(OGWarpKeychainAccount)) return YES;
+    if (!OGWarpKeychainStore(OGWarpKeychainAccount, identity, error)) return NO;
+    if (!OGLoadWarpConfig(error)) {
+        SecItemDelete((CFDictionaryRef)OGWarpKeychainQuery(OGWarpKeychainAccount));
+        return NO;
+    }
+    NSData *masque = [identities objectForKey:OGWarpMASQUEKeychainAccount];
+    if (!masque) return YES;
+    if (!OGWarpKeychainStore(OGWarpMASQUEKeychainAccount, masque, error)) return NO;
+    if (!OGLoadMASQUEIdentity()) OGDeleteMASQUEIdentity();
+    return YES;
+}
+
 - (void)setPreferredMode:(OGOnegramCoreMode)mode
 {
-    if (mode <= OGOnegramCoreModeNone || mode > OGCoreLastMode) return;
+    if (mode == OGOnegramCoreModeNone || !OGCoreModeSupported(mode)) return;
     [_condition lock];
     BOOL changed = _preferredMode != mode;
     _preferredMode = mode;
@@ -666,6 +713,10 @@ static NSString *OGCoreModeName(OGOnegramCoreMode mode)
     }
     if (restart && _mode == OGOnegramCoreModeTor) [self restartTorLocked];
     else if (restart) [self restartWarpLocked];
+    else if (changed && (flags & kSCNetworkReachabilityFlagsReachable) && _mode == OGOnegramCoreModeVLESS) {
+        _vlessProbeRequested = YES;
+        [_condition broadcast];
+    }
     [_condition unlock];
     if (restart) [self notifyChange];
 }
@@ -753,7 +804,13 @@ static NSString *OGCoreModeName(OGOnegramCoreMode mode)
 #endif
 
 - (void)vlessSettingsChanged:(NSNotification *)notification {
-    if (self.mode == OGOnegramCoreModeVLESS) [self reconnect];
+    if (self.mode != OGOnegramCoreModeVLESS) return;
+    [_condition lock];
+    OGVLESSTunnel *active = [_activeVLESS retain];
+    [_condition unlock];
+    BOOL keeps = [notification.name isEqualToString:VLESSSubscriptionsDidChangeNotification] && [active keepsServerOf:[VLESSSubscriptions shared]];
+    [active release];
+    if (!keeps) [self reconnect];
 }
 
 - (void)warpInactive:(NSNotification *)notification
@@ -1188,10 +1245,11 @@ static const NSTimeInterval kVLESSProbeInterval = 30.0;
     while (connected && generation == _generation && _mode == OGOnegramCoreModeVLESS && vlessTunnel.connected) {
         NSAutoreleasePool *iteration = [[NSAutoreleasePool alloc] init];
         [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
-        if ((_vlessProbeRequested || [NSDate timeIntervalSinceReferenceDate] >= nextProbeAt) && generation == _generation) {
+        if ((_vlessProbeRequested || vlessTunnel.needsCheck || [NSDate timeIntervalSinceReferenceDate] >= nextProbeAt) && generation == _generation &&
+            (!vlessTunnel.usesPublicServers || OGCoreSocketHasNetwork())) {
             _vlessProbeRequested = NO;
             [_condition unlock];
-            [vlessTunnel checkHealth];
+            if ([vlessTunnel checkHealth] && vlessTunnel.usesPublicServers) [[OGPublicServers shared] prepareReserve];
             nextProbeAt = [NSDate timeIntervalSinceReferenceDate] + kVLESSProbeInterval;
             [_condition lock];
         }
@@ -1208,14 +1266,14 @@ static const NSTimeInterval kVLESSProbeInterval = 30.0;
     }
     [_condition unlock];
     [vlessTunnel stop];
-    [vlessTunnel release];
     [self notifyChange];
     [_condition lock];
-    NSDate *retryAt = [NSDate dateWithTimeIntervalSinceNow:10];
+    NSDate *retryAt = [NSDate dateWithTimeIntervalSinceNow:connected ? (vlessTunnel.usesPublicServers ? 0 : 2) : 10];
     while (generation == _generation && _mode == OGOnegramCoreModeVLESS && !_vlessProbeRequested && [retryAt timeIntervalSinceNow] > 0)
         [_condition waitUntilDate:retryAt];
     _vlessProbeRequested = NO;
     [_condition unlock];
+    [vlessTunnel release];
 }
 
 - (void)vlessWorker
@@ -1226,7 +1284,12 @@ static const NSTimeInterval kVLESSProbeInterval = 30.0;
         while (_mode != OGOnegramCoreModeVLESS) [_condition wait];
         NSUInteger generation = _generation;
         [_condition unlock];
-        [self runVLESSGeneration:generation];
+        if (OGCoreSocketHasNetwork()) [self runVLESSGeneration:generation];
+        else {
+            [_condition lock];
+            if (generation == _generation) [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:3]];
+            [_condition unlock];
+        }
         [pool drain];
     }
 }
@@ -1240,6 +1303,44 @@ static unsigned int OGWarpConnectSeconds(NSString *key, AWGWarpTransport transpo
     double previous = [[NSUserDefaults standardUserDefaults] doubleForKey:key];
     if (previous <= 0 || previous >= limit) return attempts == 0 ? limit : floorSeconds;
     return MIN(limit, MAX(floorSeconds, (unsigned int)(previous * 3.0 + 2.0)));
+}
+
+static int OGWarpVerificationReceive(void *context, const uint8_t *bytes, size_t length, int64_t expected)
+{
+    (void)bytes;
+    (void)expected;
+    *(uint64_t *)context += length;
+    return 0;
+}
+
+- (void)verifyWarpPath:(NSNumber *)number
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    [_condition lock];
+    uint16_t port = [number unsignedIntegerValue] == _generation && _mode == OGOnegramCoreModeWARP ? _socksPort : 0;
+    [_condition unlock];
+    if (port) {
+        uint64_t received = 0;
+        OGCoreFetchRequest request;
+        OGCoreFetchHead head;
+        memset(&request, 0, sizeof(request));
+        memset(&head, 0, sizeof(head));
+        request.host = "speed.cloudflare.com";
+        request.port = 80;
+        request.path = "/__down?bytes=98304";
+        request.cleartext = 1;
+        request.idleTimeoutSeconds = 10;
+        request.maximumBodyLength = 131072;
+        request.receiveBody = OGWarpVerificationReceive;
+        request.context = &received;
+        request.socksPort = port;
+        OGCoreFetchStatus status = OGCoreHTTPSFetch(&request, &head);
+        DLog(@"[warp] path check: status %d, HTTP %d, %llu bytes", (int)status, head.statusCode, received);
+        [_condition lock];
+        [_condition broadcast];
+        [_condition unlock];
+    }
+    [pool drain];
 }
 
 - (void)worker
@@ -1506,6 +1607,7 @@ static unsigned int OGWarpConnectSeconds(NSString *key, AWGWarpTransport transpo
         [_condition unlock];
         [self notifyChange];
         BOOL confirmed = NO;
+        BOOL verified = NO;
         [_condition lock];
         while (tunnel && generation == _generation && _mode == OGOnegramCoreModeWARP &&
                tunnel.state == AWGTunnelStateConnected) {
@@ -1525,6 +1627,10 @@ static unsigned int OGWarpConnectSeconds(NSString *key, AWGWarpTransport transpo
                 if (transport == AWGWarpTransportWireGuard) OGSaveWarpConfig(working, NULL);
                 [_condition lock];
                 continue;
+            }
+            if (!confirmed && !verified && [NSDate timeIntervalSinceReferenceDate] - _warpStarted >= OGWarpVerificationDelay) {
+                verified = YES;
+                [NSThread detachNewThreadSelector:@selector(verifyWarpPath:) toTarget:self withObject:[NSNumber numberWithUnsignedInteger:generation]];
             }
             NSDate *deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:(confirmed ? 30 : 1)];
             [_condition waitUntilDate:deadline];

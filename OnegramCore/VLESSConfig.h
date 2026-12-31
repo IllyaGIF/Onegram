@@ -10,7 +10,9 @@ typedef NS_ENUM(NSInteger, VLProtocol) {
     VLProtocolSOCKS,
     VLProtocolHTTP,
     VLProtocolWireGuard,
-    VLProtocolHysteria2
+    VLProtocolHysteria2,
+    VLProtocolTUIC,
+    VLProtocolAnyTLS
 };
 
 @class AWGConfig;
@@ -70,18 +72,32 @@ typedef NS_ENUM(NSInteger, VLTransport) {
 @property (nonatomic, assign) NSInteger alterID;
 @property (nonatomic, copy)   NSDictionary *wireGuard;
 @property (nonatomic, copy)   NSString *obfsPassword;
+@property (nonatomic, assign) NSInteger obfsPacketMinimum;
+@property (nonatomic, assign) NSInteger obfsPacketMaximum;
+@property (nonatomic, copy)   NSString *udpRelayMode;
+@property (nonatomic, assign) BOOL hidesServerName;
 @property (nonatomic, copy)   NSString *pinnedCertificate;
 @property (nonatomic, copy)   NSString *hopPorts;
 @property (nonatomic, assign) NSInteger hopInterval;
+@property (nonatomic, assign) uint64_t uploadRate;
+@property (nonatomic, assign) uint64_t downloadRate;
 @property (nonatomic, assign) NSInteger earlyData;
 @property (nonatomic, copy)   NSString *earlyDataHeader;
 @property (nonatomic, assign) NSInteger heartbeatPeriod;
+@property (nonatomic, copy)   NSString *identityLine;
+@property (nonatomic, assign) BOOL udpOverTCP;
+@property (nonatomic, assign) NSInteger shadowTLSVersion;
+@property (nonatomic, copy)   NSString *shadowTLSHost;
+@property (nonatomic, copy)   NSString *shadowTLSPassword;
+@property (nonatomic, copy)   NSString *shadowTLSAddress;
+@property (nonatomic, assign) uint16_t shadowTLSPort;
 
 + (instancetype)configFromURI:(NSString *)uri;
 
 + (NSArray *)linesFromText:(NSString *)text;
 + (NSArray *)linesFromText:(NSString *)text skipped:(NSString **)skipped;
 + (NSString *)line:(NSString *)line named:(NSString *)name;
++ (NSString *)identityOfLine:(NSString *)line;
 
 - (BOOL)isSupported;
 - (NSString *)unsupportedReason;
@@ -90,6 +106,9 @@ typedef NS_ENUM(NSInteger, VLTransport) {
 - (NSString *)tags;
 
 - (NSString *)connectionIdentity;
+- (NSString *)carrierIdentity;
+- (BOOL)usesDatagramCarrier;
+- (BOOL)usesShadowTLS;
 - (BOOL)usesHTTPTransport;
 - (VLXHTTPMode)resolvedXHTTPMode;
 - (VLESSConfig *)downloadConfig;

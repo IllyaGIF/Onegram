@@ -515,6 +515,7 @@ static NSArray *TGMessageImageDustBehaviors(void)
     self.viewStateIdentifier = nil;
     
     [_timestampView setDisplayProgress:false];
+    [self setSpoilerCovered:false animated:false];
     
     [self reset];
     
@@ -700,9 +701,17 @@ static NSArray *TGMessageImageDustBehaviors(void)
     _dustView.cornerRadius = dustCornerRadius;
 }
 
+- (void)setSpoilerCovered:(bool)spoilerCovered animated:(bool)animated
+{
+    if (_spoilerCovered == spoilerCovered)
+        return;
+    _spoilerCovered = spoilerCovered;
+    [self _updateDustAnimated:animated];
+}
+
 - (void)_updateDustAnimated:(bool)animated
 {
-    bool visible = _overlayType == TGMessageImageViewOverlaySecret || _overlayType == TGMessageImageViewOverlaySecretViewOnce;
+    bool visible = _spoilerCovered || _overlayType == TGMessageImageViewOverlaySecret || _overlayType == TGMessageImageViewOverlaySecretViewOnce;
     if (visible)
     {
         if (_dustView == nil)

@@ -1,6 +1,7 @@
 #import "TLMessageAction$messageActionPhoneCall.h"
 #import "TLMessage$modernMessageService.h"
 #import "TGTLDynamic.h"
+#import "TGStructuredServiceMessage.h"
 
 #import "TLMetaClassStore.h"
 #import "TLMessageAction.h"
@@ -177,6 +178,10 @@ static int32_t OGServiceReadReplyHeader(NSInputStream *is, id<TLSerializationEnv
 
 @end
 
+@implementation TGStructuredTLMessageAction
+
+@end
+
 @implementation TLMessage$modernMessageService
 
 - (void)TLserialize:(NSOutputStream *)__unused os
@@ -272,6 +277,15 @@ static int32_t OGServiceReadReplyHeader(NSInputStream *is, id<TLSerializationEnv
             break;
         }
         default:
+            if ([TGStructuredServiceMessage handlesConstructor:[TGTLDynamicObject constructorNameForSignature:actionSignature]])
+            {
+                TGStructuredTLMessageAction *action = [[TGStructuredTLMessageAction alloc] init];
+                action.action = [TGTLDynamicObject parseObjectFromStream:is signature:actionSignature error:error];
+                if (action.action == nil)
+                    return nil;
+                result.action = action;
+                break;
+            }
             result.action = OGServiceConstruct(is, actionSignature, environment, error);
             if (OGServiceFailed(error))
                 return nil;

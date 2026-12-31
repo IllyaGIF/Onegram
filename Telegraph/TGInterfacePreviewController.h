@@ -10,6 +10,7 @@ typedef enum {
     TGInterfacePreviewFocusBottom
 } TGInterfacePreviewFocus;
 
+FOUNDATION_EXPORT const CGFloat TGInterfacePreviewHeaderHeight;
 FOUNDATION_EXPORT const CGFloat TGInterfacePreviewButtonHeight;
 FOUNDATION_EXPORT const CGFloat TGInterfacePreviewContentMaximumWidth;
 
@@ -32,6 +33,8 @@ FOUNDATION_EXPORT UILabel *TGInterfacePreviewLabel(UIFont *font);
 - (instancetype)initWithPreviewWindow:(UIWindow *)previewWindow completion:(dispatch_block_t)completion;
 - (void)restorePreviewWindow;
 - (void)dismissPreview;
+- (void)completePreview;
+- (void)continuePreviewFromController:(TGInterfacePreviewController *)controller;
 
 - (TGPresentationPallete *)pallete;
 - (UIColor *)panelColor;

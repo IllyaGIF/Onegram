@@ -81,6 +81,13 @@
 
 @end
 
+@interface TLMessageEntity$messageEntityFormattedDate : TLMessageEntity
+
+@property (nonatomic) int32_t flags;
+@property (nonatomic) int32_t date;
+
+@end
+
 @interface TLMessageEntity$messageEntityCustomEmoji : TLMessageEntity
 
 @property (assign, nonatomic) int64_t document_id;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dom/element.h"
+#include "image/image.h"
 #include "layout/layout_unit.h"
 #include "style/computed_style.h"
 
@@ -54,6 +55,14 @@ enum BoxFlag : u32 {
     kBoxClippedTableSpan = 1u << 22,
     kBoxOverflowValid = 1u << 23,
     kBoxCounterScope = 1u << 24,
+    kBoxCounterReader = 1u << 25,
+    kBoxButton = 1u << 26,
+    kBoxFieldset = 1u << 27,
+    kBoxPaintsScrollerWhole = 1u << 28,
+    kBoxPaintsScrollerApart = 1u << 29,
+    kBoxPaintsInlineLayer = kBoxPaintsScrollerApart,
+    kBoxMultiColumn = 1u << 30,
+    kBoxColumnSpan = 1u << 31,
 };
 
 struct InlineContent;
@@ -68,6 +77,8 @@ struct Box {
     Box* lastChild;
     Box* previous;
     Box* next;
+    const dom::ElementData* styleOwner;
+    Box* previousForStyleOwner;
     Box* nextForStyleOwner;
     LayoutUnit x;
     LayoutUnit y;
@@ -82,6 +93,9 @@ struct Box {
     LayoutUnit intrinsicMinimum;
     LayoutUnit intrinsicMaximum;
     u32 intrinsicPass;
+    LayoutUnit contentMinimum;
+    LayoutUnit contentMaximum;
+    u32 contentIntrinsicPass;
     LayoutUnit naturalHeight;
     LayoutUnit naturalHeightWidth;
     LayoutUnit naturalHeightContaining;
@@ -89,7 +103,8 @@ struct Box {
     u32 naturalHeightPass;
 
     bool has(u32 flag) const { return flags & flag; }
-    bool supportsPaintRecords() const { return kind == BoxKind::Block || kind == BoxKind::Flex || kind == BoxKind::Grid; }
+    bool hasFlowStorage() const { return kind == BoxKind::Block || kind == BoxKind::Flex || kind == BoxKind::Grid; }
+    bool supportsPaintRecords() const { return hasFlowStorage() || kind == BoxKind::Replaced; }
     bool isInlineLevel() const { return flags & kBoxInlineLevel; }
     bool isAtomicInline() const { return (flags & kBoxInlineLevel) && kind != BoxKind::Inline && kind != BoxKind::Text && kind != BoxKind::LineBreak; }
     bool isOutOfFlow() const { return flags & kBoxOutOfFlow; }
@@ -104,6 +119,7 @@ struct Box {
     LayoutUnit marginBoxHeight() const { return height + margin.vertical(); }
 
     void invalidateGeometry();
+    void forgetIntrinsicSizes() { intrinsicPass = contentIntrinsicPass = naturalHeightPass = 0; }
     void invalidatePaint();
     void appendChild(Box* child);
     void insertBefore(Box* child, Box* reference);
@@ -152,17 +168,20 @@ struct OverflowBounds {
     }
 };
 
-struct FlowBox : Box {
+struct PaintRecordBox : Box {
+    u32 contentRecord;
+    u32 decorationRecord;
+
+    void clearPaintRecords() { contentRecord = decorationRecord = 0; }
+};
+
+struct FlowBox : PaintRecordBox {
     OverflowBounds overflow;
     LayoutUnit measuredWidth;
     LayoutUnit measuredHeight;
     LayoutUnit containingHeight;
     LayoutUnit fixedHeight;
     BoxStrut measuredPadding;
-    u32 contentRecord;
-    u32 decorationRecord;
-
-    void clearPaintRecords() { contentRecord = decorationRecord = 0; }
 };
 
 struct BlockBox : FlowBox {
@@ -188,6 +207,29 @@ struct TableBox : Box {
     Vector<CollapsedBorderSegment, Pool::Layout> collapsedBorders;
 };
 
+struct GridRowItem {
+    Box* box;
+    i32 start;
+    i32 span;
+    LayoutUnit height;
+};
+
+struct InheritedTracks {
+    i32 line { 0 };
+    i32 span { 0 };
+    Vector<LayoutUnit, Pool::Layout> edges {};
+};
+
+struct GridBox : FlowBox {
+    Vector<LayoutUnit, Pool::Layout> columnSizes;
+    Vector<LayoutUnit, Pool::Layout> rowSizes;
+    u32 implicitColumns;
+    u32 implicitRows;
+    InheritedTracks inheritedWidths;
+    InheritedTracks inheritedHeights;
+    Vector<GridRowItem, Pool::Layout> rowItems;
+};
+
 struct TextBox : Box {
     const char* text;
     u32 length;
@@ -196,15 +238,20 @@ struct TextBox : Box {
     bool owned;
 };
 
-struct ReplacedBox : Box {
+struct ReplacedBox : PaintRecordBox {
     LayoutUnit intrinsicWidth;
     LayoutUnit intrinsicHeight;
     float intrinsicRatio;
     bool hasIntrinsicWidth;
     bool hasIntrinsicHeight;
+    u32 generatedIndex;
+    style::TreeRef generatedTree;
+    const css::Value* generatedImage;
+    Ref<image::Image> picture;
 };
 
 Box* createBox(BoxKind kind, StyleRef style, dom::Node* node);
+void setText(TextBox& box, StringView text);
 void destroyBox(Box* box);
 void destroyTree(Box* root);
 

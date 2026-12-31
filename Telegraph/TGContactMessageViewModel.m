@@ -291,6 +291,7 @@
             _messageViewsModel.presentation = context.presentation;
             _messageViewsModel.type = _incomingAppearance ? TGMessageViewsViewTypeIncoming : TGMessageViewsViewTypeOutgoing;
             _messageViewsModel.count = _messageViews.viewCount;
+            _messageViewsModel.forwardCount = _messageViews.forwardCount;
             [self addSubmodel:_messageViewsModel];
             _messageViewsModel.hidden = _deliveryState != TGMessageDeliveryStateDelivered;
         }
@@ -543,6 +544,7 @@
     
     if (_messageViewsModel != nil) {
         _messageViewsModel.count = message.viewCount.viewCount;
+        _messageViewsModel.forwardCount = message.viewCount.forwardCount;
     }
     
     bool messageUnread = [_context isMessageUnread:message];
@@ -692,7 +694,10 @@
                 
                 _progressModel = [[TGModernClockProgressViewModel alloc] initWithType:_incomingAppearance ? TGModernClockProgressTypeIncomingClock : TGModernClockProgressTypeOutgoingClock];
                 _progressModel.presentation = _context.presentation;
-                if (_incomingAppearance) {
+                if ([TGPresentation materialStyle]) {
+                    CGPoint progressOrigin = [self materialStatusLayout].progressOrigin;
+                    _progressModel.frame = CGRectMake(progressOrigin.x, progressOrigin.y, 15.0f, 15.0f);
+                } else if (_incomingAppearance) {
                     _progressModel.frame = CGRectMake(CGRectGetMaxX(_backgroundModel.frame) - _dateModel.frame.size.width - 27.0f - layoutConstants->rightInset - unsentOffset + (TGIsPad() ? 12.0f : 0.0f) - signatureSize, _contentModel.frame.origin.y + _contentModel.frame.size.height - 17 + 1.0f, 15, 15);
                 } else {
                     _progressModel.frame = CGRectMake(CGRectGetMaxX(_backgroundModel.frame) - 23.0f - layoutConstants->rightInset - unsentOffset + (TGIsPad() ? 12.0f : 0.0f) - signatureSize, _contentModel.frame.origin.y + _contentModel.frame.size.height - 17 + 1.0f, 15, 15);
@@ -1096,6 +1101,12 @@
     [_context.companionHandle requestAction:@"showContactMessageMenu" options:@{@"contact": _contact, @"addMode": @(true)}];
 }
 
+- (TGMaterialMessageStatusLayout)materialStatusLayout
+{
+    CGFloat capHeight = (CGFloat)CTFontGetCapHeight([TGModernDateViewModel dateFont]);
+    return TGMaterialMessageStatusLayoutMake(_backgroundModel.frame, !_incomingAppearance, _checkFirstModel != nil, _dateModel.frame.size, capHeight, 0.0f);
+}
+
 - (void)layoutForContainerSize:(CGSize)containerSize
 {
     bool isPost = _authorPeer != nil && [_authorPeer isKindOfClass:[TGConversation class]];
@@ -1258,6 +1269,13 @@
     }
     
     _dateModel.frame = CGRectMake(_contentModel.frame.size.width - (_incomingAppearance ? (3 + TGRetinaPixel) : 20.0f) - _dateModel.frame.size.width, _contentModel.frame.size.height - 18.0f - (TGIsLocaleArabic() ? 1.0f : 0.0f), _dateModel.frame.size.width, _dateModel.frame.size.height);
+    bool materialStatusLayout = [TGPresentation materialStyle];
+    TGMaterialMessageStatusLayout materialStatus = {};
+    if (materialStatusLayout)
+    {
+        materialStatus = [self materialStatusLayout];
+        _dateModel.frame = CGRectMake(materialStatus.dateOrigin.x - _contentModel.frame.origin.x, materialStatus.dateOrigin.y - _contentModel.frame.origin.y, _dateModel.frame.size.width, _dateModel.frame.size.height);
+    }
 
     if (_brandedDeliveryPlateModel != nil)
     {
@@ -1274,7 +1292,9 @@
     CGFloat signatureSize = (hasSignature ? (_authorSignatureModel.frame.size.width + 8.0f) : 0.0f);
     
     if (_progressModel != nil) {
-        if (_incomingAppearance) {
+        if (materialStatusLayout) {
+            _progressModel.frame = CGRectMake(materialStatus.progressOrigin.x, materialStatus.progressOrigin.y, 15.0f, 15.0f);
+        } else if (_incomingAppearance) {
             _progressModel.frame = CGRectMake(CGRectGetMaxX(_backgroundModel.frame) - _dateModel.frame.size.width - 27.0f - layoutConstants->rightInset - unsentOffset + (TGIsPad() ? 12.0f : 0.0f) - signatureSize, _contentModel.frame.origin.y + _contentModel.frame.size.height - 17 + 1.0f, 15, 15);
         } else {
             _progressModel.frame = CGRectMake(CGRectGetMaxX(_backgroundModel.frame) - 23.0f - layoutConstants->rightInset - unsentOffset + (TGIsPad() ? 12.0f : 0.0f) - signatureSize, _contentModel.frame.origin.y + _contentModel.frame.size.height - 17 + 1.0f, 15, 15);
@@ -1297,6 +1317,14 @@
     
     if (_checkSecondModel != nil)
         _checkSecondModel.frame = CGRectMake((_checkSecondEmbeddedInContent ? 0.0f : stateOffset.x) + _contentModel.frame.size.width - 13, (_checkSecondEmbeddedInContent ? 0.0f : stateOffset.y) + _contentModel.frame.size.height - 13, 12, 11);
+    
+    if (materialStatusLayout)
+    {
+        CGPoint firstCheckOffset = _checkFirstEmbeddedInContent ? _contentModel.frame.origin : CGPointZero;
+        CGPoint secondCheckOffset = _checkSecondEmbeddedInContent ? _contentModel.frame.origin : CGPointZero;
+        _checkFirstModel.frame = CGRectMake(materialStatus.firstCheckOrigin.x - firstCheckOffset.x, materialStatus.firstCheckOrigin.y - firstCheckOffset.y, 12.0f, 11.0f);
+        _checkSecondModel.frame = CGRectMake(materialStatus.secondCheckOrigin.x - secondCheckOffset.x, materialStatus.secondCheckOrigin.y - secondCheckOffset.y, 12.0f, 11.0f);
+    }
     
     if (_unsentButtonModel != nil)
     {

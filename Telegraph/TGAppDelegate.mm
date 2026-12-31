@@ -4,11 +4,19 @@
 #import "../OnegramPlatform/OGPlatformMedia.h"
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponentsGlobals.h"
 #import "TGAppDelegate.h"
+#import "TGEmojiText.h"
+#import "TGRingtoneStore.h"
+#import "TGIconBadge.h"
+#import "TGExtendedNotificationSignals.h"
 #import "TGDownloadManager.h"
 #import "TGNetworkTypeManager.h"
 #import "TGAlertView.h"
 #import "TGRichMessageMediaAttachment.h"
 #import "TGPollMediaAttachment.h"
+#import "TGDiceMediaAttachment.h"
+#import "TGTodoMediaAttachment.h"
+#import "TGGiveawayMediaAttachment.h"
+#import "TGStoryMediaAttachment.h"
 
 #import <unistd.h>
 #import <sys/utsname.h>
@@ -27,6 +35,10 @@
 #include <execinfo.h>
 #include <stdint.h>
 #include <vector>
+#include <exception>
+#include <typeinfo>
+#include <cxxabi.h>
+#include <sys/mman.h>
 #include <sys/xattr.h>
 
 
@@ -48,13 +60,16 @@
 #import "../OnegramPlatform/OGPlatformDispatch.h"
 #import "../OnegramPlatform/OGPlatformVersion.h"
 #import "../OnegramPlatform/OGPlatformGraphics.h"
+#import "../OnegramPlatform/OGPlatformGraphicsDevice.h"
 #import "../OnegramPlatform/OGPlatformText.h"
 #import "../OnegramPlatform/OGMemoryCache.h"
+#import "../OnegramPlatform/OGResourcePack.h"
 #import "../OnegramRuntime/OGRuntime.h"
 #import "../OnegramRuntime/OGApplicationGroup.h"
 #import "TGSiriIntegration.h"
 #import "../OnegramRuntime/OGRemoteClock.h"
 #import "../OnegramRuntime/OGCrashSections.h"
+#import "../OnegramRuntime/OGCrashSymbols.h"
 #include <libkern/OSAtomic.h>
 #import "../OnegramRuntime/OGDatabaseRuntime.h"
 #import "../legacy/TL/TLMetaClassStore.h"
@@ -215,6 +230,8 @@ bool OGAPNsNotificationsEnabled(void)
 #import "TGLoginPasswordController.h"
 #import "TGLoginQRController.h"
 #import "TGOnegramWelcomeController.h"
+#import "TGExteriaSettings.h"
+#import "TGExteriaTransferController.h"
 #import "TGTabBarEditorView.h"
 #import "TGAuthSessionsController.h"
 #import "TGLoginCodeController.h"
@@ -238,6 +255,7 @@ bool OGAPNsNotificationsEnabled(void)
 #import "../submodules/LegacyComponents/LegacyComponents/TGTimerTarget.h"
 
 #import "TGCustomAlertView.h"
+#import "TGOnegramCoreTransfer.h"
 #import "TGLocalizationSignals.h"
 #import "TGStarGift.h"
 #import "TGStarGiftsSignals.h"
@@ -277,12 +295,11 @@ static bool TGClassicImageStemNamesScale(NSString *stem, NSString *scaleSuffix)
 
 static NSString *TGClassicImagePath(NSString *stem, NSString *extension, bool retinaScreen)
 {
-    NSBundle *bundle = [NSBundle mainBundle];
     bool scaleIsFixed = TGClassicImageStemNamesScale(stem, @"@2x") || TGClassicImageStemNamesScale(stem, @"@3x");
-    NSString *exactPath = scaleIsFixed || !retinaScreen ? [bundle pathForResource:stem ofType:extension inDirectory:@"ClassicIOS6"] : nil;
+    NSString *exactPath = scaleIsFixed || !retinaScreen ? OGPlatformResourcePath(stem, extension, @"ClassicIOS6") : nil;
     if (exactPath.length != 0 || scaleIsFixed)
         return exactPath;
-    return [bundle pathForResource:[stem stringByAppendingString:@"@2x"] ofType:extension inDirectory:@"ClassicIOS6"];
+    return OGPlatformResourcePath([stem stringByAppendingString:@"@2x"], extension, @"ClassicIOS6");
 }
 
 static UIImage *TGClassicImageFromFile(NSString *path)
@@ -1108,13 +1125,98 @@ static void TGDiagnosticLogRawStack(double delay)
     OGPlatformDiagnosticLog(@"%@", line);
 }
 
-enum { TGDiagnosticStallFrameCapacity = 24, TGDiagnosticStallThreadCapacity = 48 };
+static bool TGIOS6ReadCrashMemory(uintptr_t address, void *buffer, size_t length)
+{
+    if (address == 0 || length == 0 || address > UINTPTR_MAX - length)
+        return false;
+
+#if __IPHONE_OS_VERSION_MAX_ALLOWED < 40000
+    mach_vm_size_t bytesRead = 0;
+#else
+    vm_size_t bytesRead = 0;
+#endif
+    kern_return_t result = vm_read_overwrite(mach_task_self(), (vm_address_t)address,
+        (vm_size_t)length, (vm_address_t)buffer, &bytesRead);
+    return result == KERN_SUCCESS && bytesRead == length;
+}
+
+static size_t TGIOS6CopyCrashText(uintptr_t address, char *buffer, size_t capacity)
+{
+    size_t length = 0;
+    while (length + 1 < capacity)
+    {
+        char character = 0;
+        if (!TGIOS6ReadCrashMemory(address + length, &character, 1) || character == 0)
+            break;
+        buffer[length++] = character;
+    }
+    buffer[length] = 0;
+    return length;
+}
+
+typedef struct {
+    uint64_t userTime;
+    uint64_t systemTime;
+    int32_t processorUsage;
+    int32_t policy;
+    int32_t runState;
+    int32_t flags;
+    int32_t sleepTime;
+    int32_t currentPriority;
+    int32_t priority;
+    int32_t maximumPriority;
+    char name[64];
+} TGCrashKernelThreadDetails;
+
+typedef struct {
+    char name[64];
+    char queue[128];
+} TGCrashThreadIdentity;
+
+enum { TGCrashKernelThreadDetailsFlavor = 5 };
+static int (*TGCrashKernelProcessInfo)(int, int, uint64_t, void *, int) = NULL;
+static const char *(*TGCrashQueueLabel)(const void *) = NULL;
+
+static void TGCrashPrepareThreadIdentities()
+{
+    TGCrashKernelProcessInfo = (int (*)(int, int, uint64_t, void *, int))dlsym(RTLD_DEFAULT, "proc_pidinfo");
+#if !defined(ONEGRAM_ARMV6)
+    TGCrashQueueLabel = (const char *(*)(const void *))dlsym(RTLD_DEFAULT, "dispatch_queue_get_label");
+#endif
+}
+
+static void TGCrashReadThreadIdentity(thread_t thread, TGCrashThreadIdentity *identity)
+{
+    memset(identity, 0, sizeof(*identity));
+#ifdef THREAD_IDENTIFIER_INFO
+    thread_identifier_info_data_t identifier;
+    mach_msg_type_number_t count = THREAD_IDENTIFIER_INFO_COUNT;
+    if (thread_info(thread, THREAD_IDENTIFIER_INFO, (thread_info_t)&identifier, &count) != KERN_SUCCESS)
+        return;
+    TGCrashKernelThreadDetails details;
+    memset(&details, 0, sizeof(details));
+    if (TGCrashKernelProcessInfo != NULL && TGCrashKernelProcessInfo(getpid(), TGCrashKernelThreadDetailsFlavor, identifier.thread_handle, &details, sizeof(details)) == (int)sizeof(details))
+    {
+        memcpy(identity->name, details.name, sizeof(identity->name));
+        identity->name[sizeof(identity->name) - 1] = 0;
+    }
+    uintptr_t queue = 0;
+    uintptr_t queueContents[16];
+    if (TGCrashQueueLabel != NULL && identifier.dispatch_qaddr != 0 &&
+        TGIOS6ReadCrashMemory((uintptr_t)identifier.dispatch_qaddr, &queue, sizeof(queue)) &&
+        queue != 0 && TGIOS6ReadCrashMemory(queue, queueContents, sizeof(queueContents)))
+        TGIOS6CopyCrashText((uintptr_t)TGCrashQueueLabel((const void *)queue), identity->queue, sizeof(identity->queue));
+#endif
+}
+
+enum { TGDiagnosticStallFrameCapacity = 40, TGDiagnosticStallThreadCapacity = 64 };
 
 typedef struct {
     thread_t port;
     integer_t runState;
     int count;
     uintptr_t frames[TGDiagnosticStallFrameCapacity];
+    TGCrashThreadIdentity identity;
 } TGDiagnosticThreadStack;
 
 static bool TGDiagnosticReadFrame(uintptr_t pointer, uintptr_t *next, uintptr_t *address)
@@ -1139,8 +1241,10 @@ static void TGDiagnosticSampleThread(thread_t port, TGDiagnosticThreadStack *sta
     if (thread_info(port, THREAD_BASIC_INFO, (thread_info_t)&info, &infoCount) == KERN_SUCCESS)
         stack->runState = info.run_state;
 
+    memset(&stack->identity, 0, sizeof(stack->identity));
     if (thread_suspend(port) != KERN_SUCCESS)
         return;
+    TGCrashReadThreadIdentity(port, &stack->identity);
     uintptr_t pointer = 0;
 #if defined(__arm64__)
     arm_thread_state64_t state;
@@ -1200,7 +1304,7 @@ static int TGDiagnosticSampleAllThreads(bool boostPriority, mach_msg_type_number
 
 static NSString *TGDiagnosticThreadStackLine(NSString *prefix, const TGDiagnosticThreadStack *stack)
 {
-    NSMutableString *line = [[NSMutableString alloc] initWithFormat:@"%@ thread=#%x%@ state=%d frames=", prefix, (unsigned int)stack->port, stack->port == TGDiagnosticMainThreadPort ? @"(main)" : @"", (int)stack->runState];
+    NSMutableString *line = [[NSMutableString alloc] initWithFormat:@"%@ thread=#%x%@ state=%d name=\"%s\" queue=\"%s\" frames=", prefix, (unsigned int)stack->port, stack->port == TGDiagnosticMainThreadPort ? @"(main)" : @"", (int)stack->runState, stack->identity.name, stack->identity.queue];
     for (int frame = 0; frame < stack->count; frame++) {
         uintptr_t address = stack->frames[frame] & ~(uintptr_t)1;
         Dl_info info;
@@ -1241,6 +1345,26 @@ void TGCrashLogThreadStacks(NSString *reason)
         TGDiagnosticLog(@"IOS6 HANGSTACK end");
     }
     pthread_mutex_unlock(&TGDiagnosticThreadStacksLock);
+}
+
+void TGCrashLogCurrentThreadStack(NSString *reason)
+{
+    NSArray *addresses = [NSThread callStackReturnAddresses];
+    thread_t current = mach_thread_self();
+    pthread_mutex_lock(&TGDiagnosticThreadStacksLock);
+    TGDiagnosticThreadStack *stack = &TGDiagnosticThreadStacks[0];
+    stack->port = current;
+    stack->runState = TH_STATE_RUNNING;
+    stack->count = 0;
+    TGCrashReadThreadIdentity(current, &stack->identity);
+    for (NSNumber *address in addresses)
+    {
+        if (stack->count < TGDiagnosticStallFrameCapacity)
+            stack->frames[stack->count++] = (uintptr_t)[address unsignedLongLongValue];
+    }
+    TGDiagnosticLog(@"%@", TGDiagnosticThreadStackLine([@"IOS6 STACK " stringByAppendingString:reason], stack));
+    pthread_mutex_unlock(&TGDiagnosticThreadStacksLock);
+    mach_port_deallocate(mach_task_self(), current);
 }
 
 static void TGDiagnosticSendQueueProbes(void)
@@ -1641,15 +1765,17 @@ static bool OGCompatReportAccepted(NSHTTPURLResponse *response, NSError *error)
 static NSUncaughtExceptionHandler *TGIOS6PreviousUncaughtExceptionHandler = NULL;
 static char TGIOS6SignalCrashPath[PATH_MAX] = {0};
 static char TGIOS6SignalBreadcrumbPath[PATH_MAX] = {0};
+static char TGIOS6TerminateDescription[512] = {0};
 static char TGIOS6CrashEnvironment[2048] = {0};
 static size_t TGIOS6CrashEnvironmentLength = 0;
 static uintptr_t TGIOS6ExecutableImageBase = 0;
 static uintptr_t TGIOS6ExecutableImageEnd = 0;
 static intptr_t TGIOS6ExecutableImageSlide = 0;
-static volatile sig_atomic_t TGIOS6HandlingFatalSignal = 0;
+static volatile int32_t TGIOS6HandlingFatalSignal = 0;
+static volatile thread_t TGIOS6FatalSignalThread = MACH_PORT_NULL;
 static volatile sig_atomic_t TGIOS6ExceptionRecordedThisRun = 0;
 
-#define TGIOS6_CRASH_IMAGE_MAX 512
+#define TGIOS6_CRASH_IMAGE_MAX 1024
 #define TGIOS6_CRASH_IMAGE_NAME_MAX 96
 
 typedef struct
@@ -1660,6 +1786,7 @@ typedef struct
     size_t nameLength;
     intptr_t slide;
     char uuid[37];
+    uintptr_t annotations;
     volatile sig_atomic_t loaded;
 } TGIOS6CrashImageRange;
 
@@ -1670,9 +1797,8 @@ static void TGIOS6WriteHexPointer(int fd, const void *pointer);
 
 static void TGIOS6PrepareExecutableImageRange()
 {
-    const struct mach_header *header = _dyld_get_image_header(0);
+    const struct mach_header *header = OGPlatformExecutableImage(&TGIOS6ExecutableImageSlide);
     TGIOS6ExecutableImageBase = (uintptr_t)header;
-    TGIOS6ExecutableImageSlide = _dyld_get_image_vmaddr_slide(0);
     TGIOS6ExecutableImageEnd = TGIOS6ExecutableImageBase;
     if (header == NULL)
         return;
@@ -1704,6 +1830,19 @@ static void TGIOS6PrepareExecutableImageRange()
     }
 }
 
+template <typename Segment, typename Section>
+static uintptr_t TGIOS6CrashAnnotationsAddress(const Segment *segment, intptr_t slide)
+{
+    const Section *sections = (const Section *)(segment + 1);
+    size_t capacity = (segment->cmdsize - sizeof(Segment)) / sizeof(Section);
+    for (uint32_t index = 0; index < segment->nsects && index < capacity; index++)
+    {
+        if (strncmp(sections[index].sectname, "__crash_info", sizeof(sections[index].sectname)) == 0 && sections[index].size >= 2 * sizeof(uint64_t))
+            return (uintptr_t)sections[index].addr + slide;
+    }
+    return 0;
+}
+
 static void TGIOS6RecordLoadedImage(const struct mach_header *header, intptr_t slide)
 {
     if (header == NULL || TGIOS6CrashImageRangeCount >= TGIOS6_CRASH_IMAGE_MAX)
@@ -1720,6 +1859,8 @@ static void TGIOS6RecordLoadedImage(const struct mach_header *header, intptr_t s
         if (command->cmd == LC_SEGMENT && command->cmdsize >= sizeof(struct segment_command))
         {
             const struct segment_command *segment = (const struct segment_command *)command;
+            if (range->annotations == 0)
+                range->annotations = TGIOS6CrashAnnotationsAddress<struct segment_command, struct section>(segment, slide);
             if (strncmp(segment->segname, SEG_TEXT, sizeof(segment->segname)) == 0)
             {
                 range->start = (uintptr_t)segment->vmaddr + slide;
@@ -1729,6 +1870,8 @@ static void TGIOS6RecordLoadedImage(const struct mach_header *header, intptr_t s
         else if (command->cmd == LC_SEGMENT_64 && command->cmdsize >= sizeof(struct segment_command_64))
         {
             const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+            if (range->annotations == 0)
+                range->annotations = TGIOS6CrashAnnotationsAddress<struct segment_command_64, struct section_64>(segment, slide);
             if (strncmp(segment->segname, SEG_TEXT, sizeof(segment->segname)) == 0)
             {
                 range->start = (uintptr_t)segment->vmaddr + slide;
@@ -1753,6 +1896,9 @@ static void TGIOS6RecordLoadedImage(const struct mach_header *header, intptr_t s
         memset(range, 0, sizeof(*range));
         return;
     }
+    Dl_info imageInfo;
+    if (name[0] == '?' && dladdr(header, &imageInfo) != 0 && imageInfo.dli_fname != NULL)
+        name = imageInfo.dli_fname;
     const char *slash = strrchr(name, '/');
     if (slash != NULL && slash[1] != 0)
         name = slash + 1;
@@ -1805,6 +1951,8 @@ static void TGIOS6PrepareCrashEnvironment()
     TGIOS6PrepareExecutableImageRange();
     _dyld_register_func_for_add_image(TGIOS6RecordLoadedImage);
     _dyld_register_func_for_remove_image(TGIOS6RecordUnloadedImage);
+    const TGIOS6CrashImageRange *executable = TGIOS6CrashImageRangeForAddress(TGIOS6ExecutableImageBase);
+    NSString *buildIdentifier = [info objectForKey:@"OGOnegramBuildIdentifier"] ?: @"?";
 
 #if defined(ONEGRAM_ARMV6)
     const char *architecture = "armv6";
@@ -1831,7 +1979,9 @@ static void TGIOS6PrepareCrashEnvironment()
         "CRASH pid=%d\n"
         "CRASH image_base=0x%lx\n"
         "CRASH image_end=0x%lx\n"
-        "CRASH image_slide=0x%lx\n",
+        "CRASH image_slide=0x%lx\n"
+        "CRASH build_identifier=%s\n"
+        "CRASH executable_uuid=%s\n",
         [displayName UTF8String],
         [version UTF8String],
         [build UTF8String],
@@ -1842,7 +1992,9 @@ static void TGIOS6PrepareCrashEnvironment()
         (int)getpid(),
         (unsigned long)TGIOS6ExecutableImageBase,
         (unsigned long)TGIOS6ExecutableImageEnd,
-        (unsigned long)TGIOS6ExecutableImageSlide);
+        (unsigned long)TGIOS6ExecutableImageSlide,
+        [buildIdentifier UTF8String],
+        executable != NULL ? executable->uuid : "");
     if (length < 0)
         length = 0;
     if ((size_t)length >= sizeof(TGIOS6CrashEnvironment))
@@ -1857,6 +2009,140 @@ static void TGIOS6WriteRegisterLine(int fd, const char *name, uintptr_t value)
     write(fd, "=", 1);
     TGIOS6WriteHexPointer(fd, (const void *)value);
     write(fd, "\n", 1);
+}
+
+static void TGIOS6WriteTextLine(int fd, const char *name, char *text)
+{
+    size_t length = strlen(text);
+    if (length == 0)
+        return;
+    for (size_t index = 0; index < length; index++)
+    {
+        if ((unsigned char)text[index] < ' ')
+            text[index] = ' ';
+    }
+    write(fd, "CRASH ", 6);
+    write(fd, name, strlen(name));
+    write(fd, "=", 1);
+    write(fd, text, length);
+    write(fd, "\n", 1);
+}
+
+static void TGIOS6WriteThreadIdentity(int fd, thread_t thread)
+{
+    TGCrashThreadIdentity identity;
+    TGCrashReadThreadIdentity(thread, &identity);
+    TGIOS6WriteTextLine(fd, "thread_name", identity.name);
+    TGIOS6WriteTextLine(fd, "thread_queue", identity.queue);
+}
+
+static bool TGIOS6CrashTextIsIdentifier(const char *text, size_t length, bool isSelector)
+{
+    if (length < 3)
+        return false;
+    for (size_t index = 0; index < length; index++)
+    {
+        char character = text[index];
+        bool isLetter = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || character == '_';
+        bool isFollowing = (character >= '0' && character <= '9') || character == '.' || character == '$' || (isSelector && character == ':');
+        if (!isLetter && (index == 0 || !isFollowing))
+            return false;
+    }
+    return true;
+}
+
+#if defined(__LP64__)
+static uintptr_t TGIOS6ClassPointerMask = 0x1fffffff8;
+static const uintptr_t TGIOS6ClassDataMask = 0x7ffffffff8;
+static const size_t TGIOS6ClassNameOffset = 24;
+#else
+static uintptr_t TGIOS6ClassPointerMask = ~(uintptr_t)3;
+static const uintptr_t TGIOS6ClassDataMask = ~(uintptr_t)3;
+static const size_t TGIOS6ClassNameOffset = 16;
+#endif
+
+static void TGIOS6PrepareClassPointerMask()
+{
+#if defined(__LP64__)
+    const uintptr_t *mask = (const uintptr_t *)dlsym(RTLD_DEFAULT, "objc_debug_isa_class_mask");
+    if (mask != NULL && *mask != 0)
+        TGIOS6ClassPointerMask = *mask;
+#endif
+}
+
+static bool TGIOS6CopyObjectClassName(uintptr_t object, char *buffer, size_t capacity)
+{
+    const size_t word = sizeof(uintptr_t);
+    const uint32_t realizedFlag = UINT32_C(1) << 31;
+    uintptr_t objectClass = 0;
+    if (object < 4096 || (object & (word - 1)) != 0 || !TGIOS6ReadCrashMemory(object, &objectClass, word))
+        return false;
+    objectClass &= TGIOS6ClassPointerMask;
+    uintptr_t classData = 0;
+    if (objectClass < 4096 || (objectClass & (word - 1)) != 0 || !TGIOS6ReadCrashMemory(objectClass + 4 * word, &classData, word))
+        return false;
+    classData &= TGIOS6ClassDataMask;
+    uint32_t flags = 0;
+    if (!TGIOS6ReadCrashMemory(classData, &flags, sizeof(flags)))
+        return false;
+    if ((flags & realizedFlag) != 0)
+    {
+        if (!TGIOS6ReadCrashMemory(classData + 2 * sizeof(uint32_t), &classData, word))
+            return false;
+        if ((classData & 1) != 0 && !TGIOS6ReadCrashMemory(classData & TGIOS6ClassDataMask, &classData, word))
+            return false;
+        classData &= TGIOS6ClassDataMask;
+    }
+    uintptr_t name = 0;
+    if (!TGIOS6ReadCrashMemory(classData + TGIOS6ClassNameOffset, &name, word))
+        return false;
+    size_t length = TGIOS6CopyCrashText(name, buffer, capacity);
+    return length + 1 < capacity && TGIOS6CrashTextIsIdentifier(buffer, length, false);
+}
+
+static void TGIOS6WriteObjectRegisterLine(int fd, const char *name, uintptr_t value)
+{
+    TGIOS6WriteRegisterLine(fd, name, value);
+    char className[192];
+    if (!TGIOS6CopyObjectClassName(value, className, sizeof(className)))
+        return;
+    char key[24];
+    size_t length = MIN(strlen(name), sizeof(key) - sizeof("_class"));
+    memcpy(key, name, length);
+    memcpy(key + length, "_class", sizeof("_class"));
+    TGIOS6WriteTextLine(fd, key, className);
+}
+
+static void TGIOS6WriteSelectorLine(int fd, const char *name, uintptr_t address)
+{
+    char selector[256];
+    size_t length = TGIOS6CopyCrashText(address, selector, sizeof(selector));
+    if (length + 1 < sizeof(selector) && TGIOS6CrashTextIsIdentifier(selector, length, true))
+        TGIOS6WriteTextLine(fd, name, selector);
+}
+
+static bool TGIOS6CrashAddressIsInMessenger(uintptr_t address)
+{
+    const TGIOS6CrashImageRange *range = TGIOS6CrashImageRangeForAddress(address);
+    return range != NULL && strcmp(range->name, "libobjc.A.dylib") == 0;
+}
+
+static void TGIOS6WriteLibraryMessages(int fd)
+{
+    sig_atomic_t count = TGIOS6CrashImageRangeCount;
+    __sync_synchronize();
+    for (sig_atomic_t index = 0; index < count; index++)
+    {
+        const TGIOS6CrashImageRange *range = &TGIOS6CrashImageRanges[index];
+        uint64_t annotations[2];
+        if (!range->loaded || range->annotations == 0 || !TGIOS6ReadCrashMemory(range->annotations, annotations, sizeof(annotations)) || annotations[0] == 0 || annotations[1] == 0)
+            continue;
+        char message[512];
+        if (TGIOS6CopyCrashText((uintptr_t)annotations[1], message, sizeof(message)) == 0)
+            continue;
+        TGIOS6WriteTextLine(fd, "library", (char *)range->name);
+        TGIOS6WriteTextLine(fd, "library_message", message);
+    }
 }
 
 static void TGIOS6WriteImageAddressLine(int fd, const char *name, uintptr_t address)
@@ -1906,21 +2192,6 @@ static void TGIOS6WriteImageTable(int fd)
     write(fd, end, sizeof(end) - 1);
 }
 
-static bool TGIOS6ReadCrashMemory(uintptr_t address, void *buffer, size_t length)
-{
-    if (address == 0 || length == 0 || address > UINTPTR_MAX - length)
-        return false;
-
-#if __IPHONE_OS_VERSION_MAX_ALLOWED < 40000
-    mach_vm_size_t bytesRead = 0;
-#else
-    vm_size_t bytesRead = 0;
-#endif
-    kern_return_t result = vm_read_overwrite(mach_task_self(), (vm_address_t)address,
-        (vm_size_t)length, (vm_address_t)buffer, &bytesRead);
-    return result == KERN_SUCCESS && bytesRead == length;
-}
-
 static void TGIOS6WriteSignalStack(int fd, uintptr_t pc, uintptr_t lr, uintptr_t sp)
 {
     TGIOS6WriteImageAddressLine(fd, "pc_image", pc);
@@ -1938,20 +2209,21 @@ static void TGIOS6WriteSignalStack(int fd, uintptr_t pc, uintptr_t lr, uintptr_t
     int stackAppCount = 0;
     int stackImageCount = 0;
     uintptr_t previousImageCandidate = 0;
-    for (size_t i = 0; i < 64; i++)
+    for (size_t i = 0; i < 512; i++)
     {
         size_t offset = i * sizeof(uintptr_t);
         uintptr_t candidate = 0;
         if (sp > UINTPTR_MAX - offset || !TGIOS6ReadCrashMemory(sp + offset, &candidate, sizeof(candidate)))
             break;
         uintptr_t normalizedCandidate = candidate & ~(uintptr_t)1;
-        TGIOS6WriteRegisterLine(fd, "stack_raw", candidate);
-        if (TGIOS6ExecutableImageBase != 0 && normalizedCandidate >= TGIOS6ExecutableImageBase && normalizedCandidate < TGIOS6ExecutableImageEnd && TGIOS6CrashImageRangeForAddress(normalizedCandidate) != NULL && stackAppCount < 20)
+        if (i < 64)
+            TGIOS6WriteRegisterLine(fd, "stack_raw", candidate);
+        if (TGIOS6ExecutableImageBase != 0 && normalizedCandidate >= TGIOS6ExecutableImageBase && normalizedCandidate < TGIOS6ExecutableImageEnd && TGIOS6CrashImageRangeForAddress(normalizedCandidate) != NULL && stackAppCount < 64)
         {
             TGIOS6WriteRegisterLine(fd, "stack_candidate_app", (uintptr_t)((intptr_t)normalizedCandidate - TGIOS6ExecutableImageSlide));
             stackAppCount++;
         }
-        if (stackImageCount < 32 && normalizedCandidate != previousImageCandidate && TGIOS6CrashImageRangeForAddress(normalizedCandidate) != NULL)
+        if (stackImageCount < 128 && normalizedCandidate != previousImageCandidate && TGIOS6CrashImageRangeForAddress(normalizedCandidate) != NULL)
         {
             TGIOS6WriteImageAddressLine(fd, "stack_candidate_image", normalizedCandidate);
             previousImageCandidate = normalizedCandidate;
@@ -1963,7 +2235,7 @@ static void TGIOS6WriteSignalStack(int fd, uintptr_t pc, uintptr_t lr, uintptr_t
 #if defined(__arm64__) || defined(__arm__)
 static void TGIOS6WriteFrameChain(int fd, uintptr_t fp, uintptr_t sp, const char *addressKey, const char *imageKey, const char *appKey)
 {
-    for (int i = 0; i < 32; i++)
+    for (int i = 0; i < 128; i++)
     {
         if (sp == 0 || fp < sp || fp - sp > 8 * 1024 * 1024 || (fp & (sizeof(uintptr_t) - 1)) != 0)
             break;
@@ -2001,7 +2273,7 @@ static void TGIOS6WriteOtherThreadStacks(int fd)
     for (mach_msg_type_number_t index = 0; index < threadCount; index++)
     {
         thread_t thread = threads[index];
-        if (thread == current || written >= 48 || thread_suspend(thread) != KERN_SUCCESS)
+        if (thread == current || written >= 128 || thread_suspend(thread) != KERN_SUCCESS)
             continue;
         uintptr_t pc = 0;
         uintptr_t lr = 0;
@@ -2037,6 +2309,7 @@ static void TGIOS6WriteOtherThreadStacks(int fd)
             static const char end[] = "CRASH thread-end\n";
             write(fd, begin, sizeof(begin) - 1);
             write(fd, thread == TGDiagnosticMainThreadPort ? "1\n" : "0\n", 2);
+            TGIOS6WriteThreadIdentity(fd, thread);
             TGIOS6WriteImageAddressLine(fd, "thread_pc", pc);
             TGIOS6WriteImageAddressLine(fd, "thread_lr", lr);
             TGIOS6WriteFrameChain(fd, fp, sp, NULL, "thread_frame", NULL);
@@ -2249,6 +2522,11 @@ static void OGCompatUncaughtExceptionHandler(NSException *exception)
     int fd = open(TGIOS6SignalCrashPath, O_WRONLY | O_APPEND);
     if (fd >= 0)
     {
+        thread_t thread = mach_thread_self();
+        TGIOS6WriteThreadIdentity(fd, thread);
+        mach_port_deallocate(mach_task_self(), thread);
+        for (NSNumber *address in exception.callStackReturnAddresses)
+            TGIOS6WriteImageAddressLine(fd, "exception_frame", (uintptr_t)[address unsignedLongLongValue]);
         TGIOS6WriteImageTable(fd);
         TGIOS6WriteBreadcrumbTail(fd);
         fsync(fd);
@@ -2260,6 +2538,81 @@ static void OGCompatUncaughtExceptionHandler(NSException *exception)
     {
         TGIOS6PreviousUncaughtExceptionHandler(exception);
     }
+}
+
+static std::terminate_handler TGIOS6PreviousTerminateHandler = NULL;
+
+static void TGIOS6TerminateHandler()
+{
+    const std::type_info *type = abi::__cxa_current_exception_type();
+    if (type != NULL && objc_getClass(type->name()) == nil)
+    {
+        snprintf(TGIOS6TerminateDescription, sizeof(TGIOS6TerminateDescription), "%s", type->name());
+        try
+        {
+            throw;
+        }
+        catch (const std::exception &exception)
+        {
+            snprintf(TGIOS6TerminateDescription, sizeof(TGIOS6TerminateDescription), "%s: %s", type->name(), exception.what());
+        }
+        catch (...)
+        {
+        }
+    }
+    if (TGIOS6PreviousTerminateHandler != NULL)
+        TGIOS6PreviousTerminateHandler();
+    abort();
+}
+
+typedef void (*TGIOS6ThreadIntrospectionHook)(unsigned int event, pthread_t thread, void *address, size_t size);
+
+enum { TGIOS6ThreadStartEvent = 2, TGIOS6SignalStackSize = 64 * 1024 };
+static TGIOS6ThreadIntrospectionHook TGIOS6PreviousThreadIntrospectionHook = NULL;
+static pthread_key_t TGIOS6SignalStackKey;
+
+static void TGIOS6ReleaseThreadSignalStack(void *address)
+{
+    stack_t current;
+    memset(&current, 0, sizeof(current));
+    if (sigaltstack(NULL, &current) == 0 && current.ss_sp == address)
+    {
+        current.ss_flags = SS_DISABLE;
+        if (sigaltstack(&current, NULL) != 0)
+            return;
+    }
+    munmap(address, TGIOS6SignalStackSize);
+}
+
+static void TGIOS6InstallThreadSignalStack()
+{
+    void *address = mmap(NULL, TGIOS6SignalStackSize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (address == MAP_FAILED)
+        return;
+    stack_t stack;
+    memset(&stack, 0, sizeof(stack));
+    stack.ss_sp = (__typeof__(stack.ss_sp))address;
+    stack.ss_size = TGIOS6SignalStackSize;
+    if (pthread_setspecific(TGIOS6SignalStackKey, address) != 0)
+        munmap(address, TGIOS6SignalStackSize);
+    else
+        sigaltstack(&stack, NULL);
+}
+
+static void TGIOS6ThreadIntrospection(unsigned int event, pthread_t thread, void *address, size_t size)
+{
+    if (event == TGIOS6ThreadStartEvent)
+        TGIOS6InstallThreadSignalStack();
+    if (TGIOS6PreviousThreadIntrospectionHook != NULL)
+        TGIOS6PreviousThreadIntrospectionHook(event, thread, address, size);
+}
+
+static void TGIOS6InstallThreadSignalStacks()
+{
+    typedef TGIOS6ThreadIntrospectionHook (*InstallHook)(TGIOS6ThreadIntrospectionHook);
+    InstallHook install = (InstallHook)dlsym(RTLD_DEFAULT, "pthread_introspection_hook_install");
+    if (install != NULL && pthread_key_create(&TGIOS6SignalStackKey, TGIOS6ReleaseThreadSignalStack) == 0)
+        TGIOS6PreviousThreadIntrospectionHook = install(TGIOS6ThreadIntrospection);
 }
 
 static void TGIOS6WriteSignalNumber(int fd, int value)
@@ -2312,9 +2665,14 @@ static void TGIOS6WriteHexPointer(int fd, const void *pointer)
 
 static void TGIOS6FatalSignalHandler(int signalNumber, siginfo_t *signalInfo, void *context)
 {
-    if (TGIOS6HandlingFatalSignal)
+    thread_t signalThread = mach_thread_self();
+    if (!OSAtomicCompareAndSwap32Barrier(0, 1, &TGIOS6HandlingFatalSignal))
+    {
+        for (int second = 0; second < 15 && TGIOS6FatalSignalThread != signalThread; second++)
+            sleep(1);
         _exit(128 + signalNumber);
-    TGIOS6HandlingFatalSignal = 1;
+    }
+    TGIOS6FatalSignalThread = signalThread;
 
     siginfo_t capturedInfo;
     signalInfo = TGIOS6ReadCrashMemory((uintptr_t)signalInfo, &capturedInfo, sizeof(capturedInfo)) ? &capturedInfo : NULL;
@@ -2357,7 +2715,16 @@ static void TGIOS6FatalSignalHandler(int signalNumber, siginfo_t *signalInfo, vo
             TGIOS6WriteSignalNumber(fd, TGTLParserVectorItemIndex);
             write(fd, "\nCRASH tl_vector_count=", 23);
             TGIOS6WriteSignalNumber(fd, TGTLParserVectorItemCount);
-            write(fd, "\n", 1);
+            write(fd, "\nCRASH time=", 12);
+            TGIOS6WriteSignalNumber(fd, (int)time(NULL));
+            write(fd, signalThread == TGDiagnosticMainThreadPort ? "\nCRASH main_thread=1\n" : "\nCRASH main_thread=0\n", 21);
+            TGIOS6WriteThreadIdentity(fd, signalThread);
+            TGIOS6WriteTextLine(fd, "cpp_exception", TGIOS6TerminateDescription);
+            TGIOS6WriteLibraryMessages(fd);
+            task_basic_info_data_t memory;
+            mach_msg_type_number_t memoryCount = TASK_BASIC_INFO_COUNT;
+            if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&memory, &memoryCount) == KERN_SUCCESS)
+                TGIOS6WriteRegisterLine(fd, "resident_bytes_at_crash", (uintptr_t)memory.resident_size);
 
             if (context != NULL && ((ucontext_t *)context)->uc_mcontext != NULL)
             {
@@ -2371,18 +2738,18 @@ static void TGIOS6FatalSignalHandler(int signalNumber, siginfo_t *signalInfo, vo
                 TGIOS6WriteRegisterLine(fd, "lr", lr);
                 TGIOS6WriteRegisterLine(fd, "sp", sp);
                 TGIOS6WriteRegisterLine(fd, "fp", (uintptr_t)ucontext->uc_mcontext->__ss.__r[7]);
-                TGIOS6WriteRegisterLine(fd, "r0", (uintptr_t)ucontext->uc_mcontext->__ss.__r[0]);
-                TGIOS6WriteRegisterLine(fd, "r1", (uintptr_t)ucontext->uc_mcontext->__ss.__r[1]);
-                TGIOS6WriteRegisterLine(fd, "r2", (uintptr_t)ucontext->uc_mcontext->__ss.__r[2]);
-                TGIOS6WriteRegisterLine(fd, "r3", (uintptr_t)ucontext->uc_mcontext->__ss.__r[3]);
-                TGIOS6WriteRegisterLine(fd, "r4", (uintptr_t)ucontext->uc_mcontext->__ss.__r[4]);
-                TGIOS6WriteRegisterLine(fd, "r5", (uintptr_t)ucontext->uc_mcontext->__ss.__r[5]);
-                TGIOS6WriteRegisterLine(fd, "r6", (uintptr_t)ucontext->uc_mcontext->__ss.__r[6]);
-                TGIOS6WriteRegisterLine(fd, "r8", (uintptr_t)ucontext->uc_mcontext->__ss.__r[8]);
-                TGIOS6WriteRegisterLine(fd, "r9", (uintptr_t)ucontext->uc_mcontext->__ss.__r[9]);
-                TGIOS6WriteRegisterLine(fd, "r10", (uintptr_t)ucontext->uc_mcontext->__ss.__r[10]);
-                TGIOS6WriteRegisterLine(fd, "r11", (uintptr_t)ucontext->uc_mcontext->__ss.__r[11]);
-                TGIOS6WriteRegisterLine(fd, "r12", (uintptr_t)ucontext->uc_mcontext->__ss.__r[12]);
+                TGIOS6WriteObjectRegisterLine(fd, "r0", (uintptr_t)ucontext->uc_mcontext->__ss.__r[0]);
+                TGIOS6WriteObjectRegisterLine(fd, "r1", (uintptr_t)ucontext->uc_mcontext->__ss.__r[1]);
+                TGIOS6WriteObjectRegisterLine(fd, "r2", (uintptr_t)ucontext->uc_mcontext->__ss.__r[2]);
+                TGIOS6WriteObjectRegisterLine(fd, "r3", (uintptr_t)ucontext->uc_mcontext->__ss.__r[3]);
+                TGIOS6WriteObjectRegisterLine(fd, "r4", (uintptr_t)ucontext->uc_mcontext->__ss.__r[4]);
+                TGIOS6WriteObjectRegisterLine(fd, "r5", (uintptr_t)ucontext->uc_mcontext->__ss.__r[5]);
+                TGIOS6WriteObjectRegisterLine(fd, "r6", (uintptr_t)ucontext->uc_mcontext->__ss.__r[6]);
+                TGIOS6WriteObjectRegisterLine(fd, "r8", (uintptr_t)ucontext->uc_mcontext->__ss.__r[8]);
+                TGIOS6WriteObjectRegisterLine(fd, "r9", (uintptr_t)ucontext->uc_mcontext->__ss.__r[9]);
+                TGIOS6WriteObjectRegisterLine(fd, "r10", (uintptr_t)ucontext->uc_mcontext->__ss.__r[10]);
+                TGIOS6WriteObjectRegisterLine(fd, "r11", (uintptr_t)ucontext->uc_mcontext->__ss.__r[11]);
+                TGIOS6WriteObjectRegisterLine(fd, "r12", (uintptr_t)ucontext->uc_mcontext->__ss.__r[12]);
 #else
                 uintptr_t pc = (uintptr_t)ucontext->uc_mcontext->ss.pc;
                 uintptr_t lr = (uintptr_t)ucontext->uc_mcontext->ss.lr;
@@ -2391,19 +2758,29 @@ static void TGIOS6FatalSignalHandler(int signalNumber, siginfo_t *signalInfo, vo
                 TGIOS6WriteRegisterLine(fd, "lr", lr);
                 TGIOS6WriteRegisterLine(fd, "sp", sp);
                 TGIOS6WriteRegisterLine(fd, "fp", (uintptr_t)ucontext->uc_mcontext->ss.r[7]);
-                TGIOS6WriteRegisterLine(fd, "r0", (uintptr_t)ucontext->uc_mcontext->ss.r[0]);
-                TGIOS6WriteRegisterLine(fd, "r1", (uintptr_t)ucontext->uc_mcontext->ss.r[1]);
-                TGIOS6WriteRegisterLine(fd, "r2", (uintptr_t)ucontext->uc_mcontext->ss.r[2]);
-                TGIOS6WriteRegisterLine(fd, "r3", (uintptr_t)ucontext->uc_mcontext->ss.r[3]);
-                TGIOS6WriteRegisterLine(fd, "r4", (uintptr_t)ucontext->uc_mcontext->ss.r[4]);
-                TGIOS6WriteRegisterLine(fd, "r5", (uintptr_t)ucontext->uc_mcontext->ss.r[5]);
-                TGIOS6WriteRegisterLine(fd, "r6", (uintptr_t)ucontext->uc_mcontext->ss.r[6]);
-                TGIOS6WriteRegisterLine(fd, "r8", (uintptr_t)ucontext->uc_mcontext->ss.r[8]);
-                TGIOS6WriteRegisterLine(fd, "r9", (uintptr_t)ucontext->uc_mcontext->ss.r[9]);
-                TGIOS6WriteRegisterLine(fd, "r10", (uintptr_t)ucontext->uc_mcontext->ss.r[10]);
-                TGIOS6WriteRegisterLine(fd, "r11", (uintptr_t)ucontext->uc_mcontext->ss.r[11]);
-                TGIOS6WriteRegisterLine(fd, "r12", (uintptr_t)ucontext->uc_mcontext->ss.r[12]);
+                TGIOS6WriteObjectRegisterLine(fd, "r0", (uintptr_t)ucontext->uc_mcontext->ss.r[0]);
+                TGIOS6WriteObjectRegisterLine(fd, "r1", (uintptr_t)ucontext->uc_mcontext->ss.r[1]);
+                TGIOS6WriteObjectRegisterLine(fd, "r2", (uintptr_t)ucontext->uc_mcontext->ss.r[2]);
+                TGIOS6WriteObjectRegisterLine(fd, "r3", (uintptr_t)ucontext->uc_mcontext->ss.r[3]);
+                TGIOS6WriteObjectRegisterLine(fd, "r4", (uintptr_t)ucontext->uc_mcontext->ss.r[4]);
+                TGIOS6WriteObjectRegisterLine(fd, "r5", (uintptr_t)ucontext->uc_mcontext->ss.r[5]);
+                TGIOS6WriteObjectRegisterLine(fd, "r6", (uintptr_t)ucontext->uc_mcontext->ss.r[6]);
+                TGIOS6WriteObjectRegisterLine(fd, "r8", (uintptr_t)ucontext->uc_mcontext->ss.r[8]);
+                TGIOS6WriteObjectRegisterLine(fd, "r9", (uintptr_t)ucontext->uc_mcontext->ss.r[9]);
+                TGIOS6WriteObjectRegisterLine(fd, "r10", (uintptr_t)ucontext->uc_mcontext->ss.r[10]);
+                TGIOS6WriteObjectRegisterLine(fd, "r11", (uintptr_t)ucontext->uc_mcontext->ss.r[11]);
+                TGIOS6WriteObjectRegisterLine(fd, "r12", (uintptr_t)ucontext->uc_mcontext->ss.r[12]);
 #endif
+                if (TGIOS6CrashAddressIsInMessenger(pc))
+                {
+#if __DARWIN_UNIX03
+                    TGIOS6WriteSelectorLine(fd, "selector", (uintptr_t)ucontext->uc_mcontext->__ss.__r[1]);
+                    TGIOS6WriteSelectorLine(fd, "selector_struct_return", (uintptr_t)ucontext->uc_mcontext->__ss.__r[2]);
+#else
+                    TGIOS6WriteSelectorLine(fd, "selector", (uintptr_t)ucontext->uc_mcontext->ss.r[1]);
+                    TGIOS6WriteSelectorLine(fd, "selector_struct_return", (uintptr_t)ucontext->uc_mcontext->ss.r[2]);
+#endif
+                }
                 TGIOS6WriteSignalStack(fd, pc, lr, sp);
 #if __DARWIN_UNIX03
                 TGIOS6WriteFrames(fd, (uintptr_t)ucontext->uc_mcontext->__ss.__r[7], sp);
@@ -2444,8 +2821,10 @@ static void TGIOS6FatalSignalHandler(int signalNumber, siginfo_t *signalInfo, vo
                         name[1] = name[2];
                         name[2] = 0;
                     }
-                    TGIOS6WriteRegisterLine(fd, name, (uintptr_t)registers[i]);
+                    TGIOS6WriteObjectRegisterLine(fd, name, (uintptr_t)registers[i]);
                 }
+                if (TGIOS6CrashAddressIsInMessenger(pc))
+                    TGIOS6WriteSelectorLine(fd, "selector", (uintptr_t)registers[1]);
                 TGIOS6WriteSignalStack(fd, pc, lr, sp);
                 TGIOS6WriteFrames(fd, fp, sp);
 #elif defined(__i386__)
@@ -2512,9 +2891,12 @@ static void OGCompatInstallCrashReporter()
     if (TGDiagnosticMainThreadPort == MACH_PORT_NULL && pthread_main_np())
         TGDiagnosticMainThreadPort = pthread_mach_thread_np(pthread_self());
     TGIOS6PrepareCrashEnvironment();
+    TGCrashPrepareThreadIdentities();
+    TGIOS6PrepareClassPointerMask();
     TGIOS6PrepareDiagnosticBreadcrumbs();
     TGIOS6PreviousUncaughtExceptionHandler = NSGetUncaughtExceptionHandler();
     NSSetUncaughtExceptionHandler(&OGCompatUncaughtExceptionHandler);
+    TGIOS6PreviousTerminateHandler = std::set_terminate(TGIOS6TerminateHandler);
 
     const char *crashPath = [OGCompatPendingReportPath() fileSystemRepresentation];
     if (crashPath != NULL)
@@ -2534,7 +2916,7 @@ static void OGCompatInstallCrashReporter()
     sigemptyset(&action.sa_mask);
     action.sa_sigaction = TGIOS6FatalSignalHandler;
     action.sa_flags = SA_SIGINFO;
-    static unsigned char alternateStack[64 * 1024] __attribute__((aligned(16)));
+    static unsigned char alternateStack[TGIOS6SignalStackSize] __attribute__((aligned(16)));
     stack_t stack;
     memset(&stack, 0, sizeof(stack));
     stack.ss_sp = alternateStack;
@@ -2547,12 +2929,14 @@ static void OGCompatInstallCrashReporter()
     sigaction(SIGBUS, &action, NULL);
     sigaction(SIGILL, &action, NULL);
     sigaction(SIGFPE, &action, NULL);
+    sigaction(SIGSYS, &action, NULL);
     struct sigaction previousPipeAction;
     if (OGDiagnosticsEnabled() && sigaction(SIGPIPE, NULL, &previousPipeAction) == 0 && previousPipeAction.sa_handler == SIG_DFL)
         sigaction(SIGPIPE, &action, NULL);
 #ifdef SIGTRAP
     sigaction(SIGTRAP, &action, NULL);
 #endif
+    TGIOS6InstallThreadSignalStacks();
 }
 
 static void OGCompatOpenPeerFromNotification(int64_t peerId)
@@ -2564,123 +2948,21 @@ static void OGCompatOpenPeerFromNotification(int64_t peerId)
     [interfaceManager navigateToConversationWithId:peerId conversation:nil performActions:nil atMessage:nil clearStack:true openKeyboard:false canOpenKeyboardWhileInTransition:false animated:false];
 }
 
-static uintptr_t TGIOS6CrashRegisterValue(NSString *message, NSString *name)
-{
-    NSString *prefix = [NSString stringWithFormat:@"CRASH %@=0x", name];
-    NSRange range = [message rangeOfString:prefix];
-    if (range.location == NSNotFound)
-        return 0;
-    NSUInteger start = range.location + range.length;
-    NSUInteger end = start;
-    NSCharacterSet *hexSet = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
-    while (end < message.length && [hexSet characterIsMember:[message characterAtIndex:end]])
-        end++;
-    if (end == start)
-        return 0;
-    NSString *hexString = [message substringWithRange:NSMakeRange(start, end - start)];
-    return (uintptr_t)strtoull([hexString UTF8String], NULL, 16);
-}
-
-static NSString *TGIOS6CrashSelectorName(uintptr_t selectorAddress)
-{
-    if (selectorAddress == 0)
-        return nil;
-    int classCount = objc_getClassList(NULL, 0);
-    if (classCount <= 0)
-        return nil;
-    Class *classes = (Class *)malloc(sizeof(Class) * (NSUInteger)classCount);
-    if (classes == NULL)
-        return nil;
-    classCount = objc_getClassList(classes, classCount);
-    NSString *result = nil;
-    for (int i = 0; i < classCount && result == nil; i++)
-    {
-        Class pair[2] = { classes[i], object_getClass(classes[i]) };
-        for (int j = 0; j < 2 && result == nil; j++)
-        {
-            unsigned int count = 0;
-            Method *methods = class_copyMethodList(pair[j], &count);
-            for (unsigned int k = 0; k < count; k++)
-            {
-                SEL selector = method_getName(methods[k]);
-                if ((uintptr_t)selector == selectorAddress)
-                {
-                    result = NSStringFromSelector(selector);
-                    break;
-                }
-            }
-            if (methods != NULL)
-                free(methods);
-        }
-    }
-    free(classes);
-    return result;
-}
-
-static NSString *TGIOS6CrashResolvedSystemAddress(NSString *report, NSString *label, uintptr_t address, uintptr_t previousImageBase, uintptr_t previousImageEnd)
-{
-    uintptr_t normalizedAddress = address & ~(uintptr_t)1;
-    if (normalizedAddress == 0 || (previousImageBase != 0 && normalizedAddress >= previousImageBase && normalizedAddress < previousImageEnd))
-        return nil;
-
-    const TGIOS6CrashImageRange *range = TGIOS6CrashImageRangeForAddress(normalizedAddress);
-    if (range == NULL || range->uuid[0] == 0)
-        return nil;
-    NSString *identity = [NSString stringWithFormat:@"\n%s 0x%lx-0x%lx slide=0x%lx uuid=%s\n", range->name, (unsigned long)range->start, (unsigned long)range->end, (unsigned long)range->slide, range->uuid];
-    if ([report rangeOfString:identity].location == NSNotFound)
-        return nil;
-
-    Dl_info info;
-    memset(&info, 0, sizeof(info));
-    if (dladdr((const void *)normalizedAddress, &info) == 0 || info.dli_fname == NULL || info.dli_fbase == NULL)
-        return nil;
-
-    NSString *path = [NSString stringWithUTF8String:info.dli_fname];
-    if (![path hasPrefix:@"/System/"] && ![path hasPrefix:@"/usr/lib/"])
-        return nil;
-
-    NSString *image = [path lastPathComponent];
-    uintptr_t imageBase = (uintptr_t)info.dli_fbase;
-    uintptr_t imageOffset = normalizedAddress >= imageBase ? normalizedAddress - imageBase : 0;
-    if (info.dli_sname != NULL && info.dli_saddr != NULL)
-    {
-        NSString *symbol = [NSString stringWithUTF8String:info.dli_sname];
-        uintptr_t symbolAddress = (uintptr_t)info.dli_saddr;
-        uintptr_t symbolOffset = normalizedAddress >= symbolAddress ? normalizedAddress - symbolAddress : 0;
-        return [NSString stringWithFormat:@"CRASH %@_resolved=%@+0x%lx %@+0x%lx\n", label, image ?: @"?", (unsigned long)imageOffset, symbol ?: @"?", (unsigned long)symbolOffset];
-    }
-    return [NSString stringWithFormat:@"CRASH %@_resolved=%@+0x%lx\n", label, image ?: @"?", (unsigned long)imageOffset];
-}
-
 static void OGCompatFlushPendingCrashReport()
 {
     NSString *localPath = OGCompatPendingReportPath();
-    NSString *localMessage = [NSString stringWithContentsOfFile:localPath encoding:NSUTF8StringEncoding error:nil];
+    NSString *localMessage = OGCrashTextFromData([NSData dataWithContentsOfFile:localPath]);
     if (localMessage.length != 0)
     {
-        uintptr_t selectorAddress = TGIOS6CrashRegisterValue(localMessage, @"x1");
-        if (selectorAddress == 0)
-            selectorAddress = TGIOS6CrashRegisterValue(localMessage, @"r1");
-        NSString *selectorName = TGIOS6CrashSelectorName(selectorAddress);
-        if (selectorName.length != 0)
-            localMessage = [localMessage stringByAppendingFormat:@"CRASH selector_candidate_current_process=%@\n", selectorName];
-
-        uintptr_t previousImageBase = TGIOS6CrashRegisterValue(localMessage, @"image_base");
-        uintptr_t previousImageEnd = TGIOS6CrashRegisterValue(localMessage, @"image_end");
-        uintptr_t pc = TGIOS6CrashRegisterValue(localMessage, @"pc");
-        uintptr_t lr = TGIOS6CrashRegisterValue(localMessage, @"lr");
-        NSString *pcResolved = TGIOS6CrashResolvedSystemAddress(localMessage, @"pc", pc, previousImageBase, previousImageEnd);
-        NSString *lrResolved = TGIOS6CrashResolvedSystemAddress(localMessage, @"lr", lr, previousImageBase, previousImageEnd);
-        if (pcResolved.length != 0)
-            localMessage = [localMessage stringByAppendingString:pcResolved];
-        if (lrResolved.length != 0)
-            localMessage = [localMessage stringByAppendingString:lrResolved];
-
         NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:localPath error:nil];
         NSString *archivedPath = TGArchiveCrashLogText(localMessage, [attributes objectForKey:NSFileModificationDate]);
-        TGLog(@"CRASH previous-begin\n%@CRASH previous-end", localMessage);
         if (archivedPath != nil)
             [[NSFileManager defaultManager] removeItemAtPath:localPath error:nil];
+        NSString *symbolicatedMessage = OGCrashSymbolicatedText(localMessage);
+        TGLog(@"CRASH previous-begin\n%@CRASH previous-end", symbolicatedMessage);
+        NSDate *date = [attributes objectForKey:NSFileModificationDate];
+        if (archivedPath != nil && [symbolicatedMessage writeToFile:archivedPath atomically:true encoding:NSUTF8StringEncoding error:nil] && date != nil)
+            [[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate: date} ofItemAtPath:archivedPath error:nil];
     }
     [TGCrashReportCenter archiveDidFinish];
     return;
@@ -3587,6 +3869,7 @@ static void OGRunKeychainProbe(void)
     [TGTelegramNetworking cleanupLegacyCredentialFiles];
     [TGTelegramNetworking updateOnegramHelperApplicationState:application.applicationState == UIApplicationStateBackground ? TGOnegramHelperApplicationStateFinishing : TGOnegramHelperApplicationStateReceiving];
     OGPlatformInstallUIKitGuards();
+    TGEmojiTextInstall();
     TGEarlyLaunchPerf(@"didFinish.uikitGuards");
     [self updateBackgroundFetchAvailability:application];
     dispatch_block_t prepareFormatters = ^
@@ -3599,6 +3882,8 @@ static void OGRunKeychainProbe(void)
     else
         OGRuntimeDispatchAfterFirstFrame(OGRuntimePriorityUserInitiated, prepareFormatters);
     bool launchedInBackground = application.applicationState == UIApplicationStateBackground;
+    if (!launchedInBackground)
+        OGPlatformKeepGraphicsDeviceAlive();
     bool coldBackgroundApplicationLaunch = OGPlatformSupportsBackgroundVoipTransport() && launchedInBackground;
     bool pushKitColdBackgroundLaunch = launchedInBackground && [self usesPushKitNotifications];
     if (pushKitColdBackgroundLaunch)
@@ -3682,6 +3967,11 @@ static void OGRunKeychainProbe(void)
         dispatch_async(dispatch_get_main_queue(), ^
         {
             [(TGOnegramLastFM *)[TGOnegramLastFM instance] start];
+            if (TGTelegraphInstance.clientUserId != 0)
+            {
+                [TGRingtoneStore downloadSavedSounds];
+                [TGExtendedNotificationSignals refreshCachedStorySettings];
+            }
         });
     });
     if (OGDiagnosticsEnabled())
@@ -3718,6 +4008,10 @@ static void OGRunKeychainProbe(void)
     [TGMessage registerMediaAttachmentParser:TGAuthorSignatureMediaAttachmentType parser:[[TGAuthorSignatureMediaAttachment alloc] init]];
     [TGMessage registerMediaAttachmentParser:TGRichMessageMediaAttachmentType parser:[[TGRichMessageMediaAttachment alloc] init]];
     [TGMessage registerMediaAttachmentParser:TGPollMediaAttachmentType parser:[[TGPollMediaAttachment alloc] init]];
+    [TGMessage registerMediaAttachmentParser:TGStoryMediaAttachmentType parser:[[TGStoryMediaAttachment alloc] init]];
+    [TGMessage registerMediaAttachmentParser:TGDiceMediaAttachmentType parser:[[TGDiceMediaAttachment alloc] init]];
+    [TGMessage registerMediaAttachmentParser:TGTodoMediaAttachmentType parser:[[TGTodoMediaAttachment alloc] init]];
+    [TGMessage registerMediaAttachmentParser:TGGiveawayMediaAttachmentType parser:[[TGGiveawayMediaAttachment alloc] init]];
     TGEarlyLaunchPerf(@"didFinish.mediaParsers");
 
     
@@ -4001,6 +4295,8 @@ static void OGRunKeychainProbe(void)
     telegraph = [[TGTelegraph alloc] init];
     TGEarlyLaunchPerf(@"didFinish.afterTelegraph");
 
+    [TGRemoteImageView setSharedCache:[[TGCache alloc] init]];
+
     [TGHacks hackSetAnimationDuration];
     
     [self loadShowCallsTab];
@@ -4090,9 +4386,6 @@ static void OGRunKeychainProbe(void)
 
     if (_rootController != nil && [TGKeyCommandController keyCommandsSupported])
         _keyCommandController = [[TGKeyCommandController alloc] initWithRootController:_rootController];
-    
-    TGCache *sharedCache = [[TGCache alloc] init];
-    [TGRemoteImageView setSharedCache:sharedCache];
     
     if (!pushKitColdBackgroundLaunch && (launchAuthorized || !OGPlatformUsesConstrainedBackgroundExecution()) && ![TGDatabaseInstance() isEncryptionEnabled])
     {
@@ -4557,7 +4850,7 @@ static void OGRunKeychainProbe(void)
         int unreadCount = MAX(0, unreadChatsCount) + MAX(0, unreadChannelsCount);
         dispatch_async(dispatch_get_main_queue(), ^
         {
-            [[UIApplication sharedApplication] setApplicationIconBadgeNumber:unreadCount];
+            [TGIconBadge updateWithUnreadChatsCount:unreadCount];
         });
     } synchronous:false];
     
@@ -5497,6 +5790,7 @@ static void OGRunKeychainProbe(void)
 
 - (void)applicationWillEnterForeground:(UIApplication *)application
 {
+    OGPlatformKeepGraphicsDeviceAlive();
     if (self.window.hidden)
         [self.window makeKeyAndVisible];
     if (_pushForegroundBootstrap != nil)
@@ -5897,7 +6191,14 @@ static void OGRunKeychainProbe(void)
         return;
     }
     [self markWelcomeSetupPresented];
-    [self presentWelcomeSetup];
+    __weak TGAppDelegate *weakSelf = self;
+    [TGExteriaSettings loadInstalledSettings:^(TGExteriaSettings *settings)
+    {
+        if (settings.sections.count == 0)
+            [weakSelf presentWelcomeSetup];
+        else
+            [weakSelf presentExteriaTransferWithSettings:settings];
+    }];
 }
 
 - (void)offerWelcomeSetup
@@ -5959,6 +6260,30 @@ static void OGRunKeychainProbe(void)
     {
         return [[TGOnegramWelcomeController alloc] initWithPreviewWindow:previewWindow completion:completion];
     }];
+}
+
+- (void)presentExteriaTransferWithSettings:(TGExteriaSettings *)settings
+{
+    __weak TGAppDelegate *weakSelf = self;
+    [self presentInterfacePreview:^TGInterfacePreviewController *(UIWindow *previewWindow, __unused dispatch_block_t completion)
+    {
+        return [[TGExteriaTransferController alloc] initWithPreviewWindow:previewWindow settings:settings completion:^
+        {
+            [weakSelf continueWithWelcomeSetup];
+        }];
+    }];
+}
+
+- (void)continueWithWelcomeSetup
+{
+    if (_interfacePreviewWindow == nil)
+        return;
+    __weak TGAppDelegate *weakSelf = self;
+    TGOnegramWelcomeController *controller = [[TGOnegramWelcomeController alloc] initWithPreviewWindow:self.window completion:^
+    {
+        [weakSelf dismissInterfacePreview];
+    }];
+    [controller continuePreviewFromController:(TGInterfacePreviewController *)_interfacePreviewWindow.rootViewController];
 }
 
 - (void)presentInterfacePreview:(TGInterfacePreviewController *(^)(UIWindow *previewWindow, dispatch_block_t completion))controllerGenerator
@@ -6753,8 +7078,14 @@ static void OGRunKeychainProbe(void)
         _currentAudioPlayer.delegate = nil;
         _currentAudioPlayer = nil;
         
+        NSURL *soundURL = [TGRingtoneStore playableURLForSoundId:[name intValue]];
+        if (soundURL == nil)
+            soundURL = OGPlatformBundleResourceURL([NSBundle mainBundle], name, @"m4a");
+        if (soundURL == nil)
+            return;
+        
         NSError *error = nil;
-        AVAudioPlayer *audioPlayer = [[AVAudioPlayer alloc] initWithContentsOfURL:OGPlatformBundleResourceURL([NSBundle mainBundle], name, @"m4a") error:&error];
+        AVAudioPlayer *audioPlayer = [[AVAudioPlayer alloc] initWithContentsOfURL:soundURL error:&error];
         if (error == nil)
         {
             if (_currentAudioPlayerSession == nil)
@@ -7080,7 +7411,7 @@ static void OGRunKeychainProbe(void)
         if (readEvent || messageIds != nil)
             [self cancelVoIPNotificationsForPeerId:peerId messageIds:messageIds maxReadId:maxReadId];
         if ([aps[@"badge"] respondsToSelector:@selector(integerValue)])
-            [[UIApplication sharedApplication] setApplicationIconBadgeNumber:MAX(0, [aps[@"badge"] integerValue])];
+            [TGIconBadge updateWithServerCount:[aps[@"badge"] integerValue]];
         if (reason != NULL)
             *reason = readEvent ? @"read_history" : @"messages_deleted";
         return true;
@@ -7188,7 +7519,9 @@ static void OGRunKeychainProbe(void)
     if (!silent && (soundIdValue == nil || [soundIdValue intValue] != 0))
     {
         NSString *sound = [aps[@"sound"] isKindOfClass:[NSString class]] ? aps[@"sound"] : nil;
-        if (sound.length != 0 && ![sound isEqualToString:@"0"])
+        if ([TGRingtoneStore isCloudSoundId:[soundIdValue intValue]])
+            OGPlatformSetLocalNotificationSoundName(notification, [TGRingtoneStore notificationSoundNameForSoundId:[soundIdValue intValue]]);
+        else if (sound.length != 0 && ![sound isEqualToString:@"0"])
             OGPlatformSetLocalNotificationSoundName(notification, [sound isEqualToString:@"default"] ? OGPlatformDefaultLocalNotificationSoundName() : sound);
         else if (soundIdValue != nil && [soundIdValue intValue] > 1)
             OGPlatformSetLocalNotificationSoundName(notification, [NSString stringWithFormat:@"%d.m4a", [soundIdValue intValue]]);
@@ -7196,7 +7529,7 @@ static void OGRunKeychainProbe(void)
             OGPlatformSetLocalNotificationSoundName(notification, OGPlatformDefaultLocalNotificationSoundName());
     }
     if ([aps[@"badge"] respondsToSelector:@selector(integerValue)])
-        [[UIApplication sharedApplication] setApplicationIconBadgeNumber:MAX(0, [aps[@"badge"] integerValue])];
+        [TGIconBadge updateWithServerCount:[aps[@"badge"] integerValue]];
     if (showPreview)
         OGPlatformSetLocalNotificationCategory(notification, TGPeerIdIsChannel(peerId) ? @"c" : TGPeerIdIsGroup(peerId) ? @"m" : @"r");
     [TGApplyUpdatesActor deliverPacedLocalNotification:notification alertText:text];
@@ -7474,7 +7807,7 @@ static void OGRunKeychainProbe(void)
                         bool attachmentFound = false;
                         
                         if (soundId > 0)
-                            OGPlatformSetLocalNotificationSoundName(localNotification, [[NSString alloc] initWithFormat:@"%d.m4a", soundId]);
+                            OGPlatformSetLocalNotificationSoundName(localNotification, [TGRingtoneStore notificationSoundNameForSoundId:soundId]);
                         
                         if (TGPeerIdIsSecretChat(message.cid))
                         {
@@ -7720,27 +8053,26 @@ static void OGRunKeychainProbe(void)
         return [[TGDialogFiltersController alloc] init];
     if (![first isEqualToString:@"onegram"])
         return nil;
-    NSString *page = components.count > 1 ? components[1] : nil;
-    NSDictionary *pages = @{
-        @"general": [TGOnegramGeneralSettingsController class],
-        @"chats": [TGOnegramChatListSettingsController class],
-        @"messages": [TGOnegramMessagesSettingsController class],
-        @"translator": [TGOnegramTranslatorSettingsController class],
-        @"tabs": [TGOnegramTabBarSettingsController class],
-        @"power": [TGOnegramPowerSavingSettingsController class],
-        @"filters": [TGOnegramFiltersSettingsController class],
-        @"ghost": [TGOnegramGhostSettingsController class],
-        @"confirmations": [TGOnegramConfirmationsSettingsController class],
-        @"backup": [TGOnegramBackupSettingsController class],
-        @"bubbles": [TGOnegramBubblesSettingsController class],
-        @"avatars": [TGOnegramAvatarsSettingsController class],
-        @"stickers": [TGOnegramEmojiAndStickersSettingsController class],
-        @"icon": [TGOnegramAppIconSettingsController class]
-    };
-    Class pageClass = page != nil ? pages[page] : [TGOnegramRootSettingsController class];
-    if (pageClass == nil)
-        pageClass = [TGOnegramRootSettingsController class];
-    return [[pageClass alloc] init];
+    TGOnegramSettingsController *page = components.count > 1 ? TGOnegramSettingsPageNamed(components[1]) : nil;
+    return page ?: [[TGOnegramRootSettingsController alloc] init];
+}
+
+- (void)og_openSettingsWithPath:(NSString *)path arguments:(NSDictionary *)arguments
+{
+    NSString *linkAlias = [arguments[@"s"] isKindOfClass:[NSString class]] ? arguments[@"s"] : nil;
+#if OG_PLUGINS_AVAILABLE
+    NSString *pluginIdentifier = [arguments[@"p"] isKindOfClass:[NSString class]] ? arguments[@"p"] : nil;
+    if (pluginIdentifier.length != 0)
+    {
+        [TGPluginsController openSettingsOfPluginWithIdentifier:pluginIdentifier linkAlias:linkAlias];
+        return;
+    }
+#endif
+    UIViewController *settingsController = linkAlias.length != 0 ? TGOnegramSettingsPageForLinkAlias(linkAlias) : [self og_settingsControllerForPath:path];
+    if (settingsController != nil)
+        [TGAppDelegateInstance.rootController pushContentController:settingsController];
+    else if (linkAlias.length != 0)
+        [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"OnegramSettings.LinkNotFound") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
 }
 
 - (void)resetControllerStack
@@ -7758,6 +8090,19 @@ static void OGRunKeychainProbe(void)
 
 - (void)handleOpenDocument:(NSURL *)url animated:(bool)__unused animated keepStack:(bool)keepStack bundleId:(NSString *)bundleId
 {
+    if ([TGOnegramCoreTransfer canHandleURL:url sourceApplication:bundleId])
+    {
+        void (^transfer)(void) = ^
+        {
+            [TGOnegramCoreTransfer confirmRequestForURL:url];
+        };
+        if ([self isCurrentlyLocked])
+            self.onSuccessfulAuthorization = transfer;
+        else
+            transfer();
+        return;
+    }
+
     bool isProxy = false;
     bool isPassport = false;
     
@@ -8233,9 +8578,7 @@ static void OGRunKeychainProbe(void)
             }
             else if ([url.host isEqualToString:@"settings"])
             {
-                UIViewController *settingsController = [self og_settingsControllerForPath:url.path];
-                if (settingsController != nil)
-                    [TGAppDelegateInstance.rootController pushContentController:settingsController];
+                [self og_openSettingsWithPath:url.path arguments:dict];
             }
             else if ([url.host isEqualToString:@"addtheme"])
             {

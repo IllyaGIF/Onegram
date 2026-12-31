@@ -1,6 +1,7 @@
 #include "OGCoreHTTPSFetch.h"
 #include "OGCoreSocket.h"
 #include "OGCoreGitHubTLSRoots.h"
+#include "OGCoreTLSRoots.h"
 #include "../submodules/MtProtoKit/MTProtoKit/MTOnegramCoreTLSRoots.h"
 #include "../submodules/MtProtoKit/thirdparty/AsyncSocket/GCDAsyncSocketOpenSSL.h"
 
@@ -92,6 +93,7 @@ static void OGCoreFetchCreateContext(void)
     store = SSL_CTX_get_cert_store(context);
     X509_STORE_set_flags(store, X509_V_FLAG_TRUSTED_FIRST);
     OGCoreFetchAddRoots(store, OGCoreGitHubTLSRoots);
+    OGCoreFetchAddRoots(store, OGCoreTLSRoots);
     OGCoreFetchAddRoots(store, MTOnegramCoreTLSRoots);
 
     OGCoreFetchSharedContext = context;

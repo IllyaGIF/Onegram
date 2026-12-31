@@ -29,6 +29,8 @@
 @class TGGameMediaAttachment;
 @class TGPreparedMessage;
 @class TGPreparedPollMessage;
+@class TGStructuredMediaAttachment;
+@class TGRichMessage;
 
 @class TGModernConversationEmptyListPlaceholderView;
 @class TGModernConversationInputPanel;
@@ -68,6 +70,7 @@
 @class TGAudioWaveform;
 
 @class TGMessageEditingContext;
+@class TGMessageRangeDeletion;
 @class TGBotContextResult;
 
 @class TGBotReplyMarkup;
@@ -209,6 +212,8 @@ typedef enum {
 - (void)controllerWantsToSendRemoteVideoWithMedia:(TGVideoMediaAttachment *)media asReplyToMessageId:(int32_t)replyMessageId text:(NSString *)text entities:(NSArray *)entities botContextResult:(TGBotContextResultAttachment *)botContextResult botReplyMarkup:(TGBotReplyMarkup *)botReplyMarkup;
 - (void)controllerWantsToSendContact:(TGUser *)contactUser asReplyToMessageId:(int32_t)replyMessageId botContextResult:(TGBotContextResultAttachment *)botContextResult botReplyMarkup:(TGBotReplyMarkup *)botReplyMarkup;
 - (void)controllerWantsToSendGame:(TGGameMediaAttachment *)gameMedia asReplyToMessageId:(int32_t)replyMessageId botContextResult:(TGBotContextResultAttachment *)botContextResult botReplyMarkup:(TGBotReplyMarkup *)botReplyMarkup;
+- (void)controllerWantsToSendRichMessage:(TGRichMessage *)richMessage asReplyToMessageId:(int32_t)replyMessageId;
+- (void)controllerWantsToSendStructuredMedia:(TGStructuredMediaAttachment *)attachment asReplyToMessageId:(int32_t)replyMessageId;
 - (void)controllerWantsToSendPoll:(TGPreparedPollMessage *)pollMessage asReplyToMessageId:(int32_t)replyMessageId;
 - (void)controllerWantsToResendMessages:(NSArray *)messageIds;
 - (void)controllerWantsToForwardMessages:(NSArray *)messageIndices;
@@ -234,6 +239,7 @@ typedef enum {
 - (bool)shouldAutomaticallyDownloadDocumentOfSize:(int32_t)size;
 - (bool)allowMessageForwarding;
 - (bool)allowMessageExternalSharing;
+- (bool)contentIsCopyProtected;
 - (bool)allowReplies;
 - (bool)allowMessageEntities;
 - (bool)allowCaptionEntities;
@@ -244,9 +250,11 @@ typedef enum {
 - (bool)allowCaptionedDocuments;
 - (bool)allowVideoMessages;
 - (bool)allowSelfDescructingMedia;
+- (bool)allowMediaSpoilers;
 - (bool)allowLiveLocations;
 - (bool)allowMediaGrouping;
 - (bool)allowPollSending;
+- (bool)allowRichMessageSending;
 - (bool)allowPublicPollVoters;
 - (bool)encryptUploads;
 - (bool)canPostMessages;
@@ -259,6 +267,8 @@ typedef enum {
 - (void)setMessageChecked:(TGMessageIndex *)messageIndex checked:(bool)checked;
 - (NSInteger)checkedMessageCount;
 - (NSArray *)checkedMessageIndices;
+@property (atomic, strong) NSArray *messagesLoadedForSelection;
+- (NSArray *)checkedMessagesLoadedForSelection;
 - (TGUser *)checkedMessageModerateUser;
 - (bool)_isMessageChecked:(TGMessageIndex *)messageIndex;
 - (bool)_isGroupChecked:(int64_t)groupedId;
@@ -305,12 +315,15 @@ typedef enum {
 - (void)_addMessages:(NSArray *)addedMessages animated:(bool)animated intent:(TGModernConversationAddMessageIntent)intent deletedMessages:(NSArray *)deletedMessages;
 - (void)_addedMessages:(NSArray *)messages;
 - (void)_deleteMessages:(NSArray *)messages animated:(bool)animated;
+- (void)hideMessagesForRangeDeletion:(TGMessageRangeDeletion *)deletion;
+- (void)restoreMessagesForRangeDeletion:(TGMessageRangeDeletion *)deletion;
 - (void)_updateMessageDelivered:(int32_t)previousMid;
 - (void)_updateMessageDelivered:(int32_t)previousMid mid:(int32_t)mid date:(int32_t)date message:(TGMessage *)message pts:(int32_t)pts;
 - (void)_updateMessageDeliveryFailed:(int32_t)previousMid;
 - (void)_updateMessages:(NSDictionary *)messagesByIds;
 
 - (void)updateMediaAccessTimeForMessageId:(int32_t)messageId;
+- (bool)openStoryFromMessageId:(int32_t)messageId peerId:(int64_t)peerId;
 
 - (id)acquireAudioRecordingActivityHolder;
 - (id)acquireVideoMessageRecordingActivityHolder;
@@ -349,6 +362,8 @@ typedef enum {
 
 - (int64_t)requestPeerId;
 - (int64_t)requestAccessHash;
+- (int32_t)forumTopicId;
+- (bool)isDiscussionThread;
 
 @property (strong) TGPendingReply *pendingReply;
 - (TGPendingReply *)takePendingReplyForMessageId:(int32_t)messageId;

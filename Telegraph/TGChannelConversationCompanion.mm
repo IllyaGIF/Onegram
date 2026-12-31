@@ -56,6 +56,7 @@
 #import "TGDownloadMessagesSignal.h"
 
 #import "TGPinnedMessageTitlePanel.h"
+#import "TGPinnedMessagesManager.h"
 #import "TGLiveLocationTitlePanel.h"
 
 #import "TLRPCmessages_search.h"
@@ -190,7 +191,7 @@ static NSArray *OGChannelDecodePinnedResult(TLmessages_Messages *result)
     return decoded;
 }
 
-static id OGChannelVisiblePinnedMessage(NSArray *values, int32_t dismissedId)
+static id OGChannelVisiblePinnedMessage(NSArray *values, TGPinnedMessagesManager *manager)
 {
     id listState = values[1];
     TGMessage *candidate = nil;
@@ -198,7 +199,7 @@ static id OGChannelVisiblePinnedMessage(NSArray *values, int32_t dismissedId)
         candidate = [(NSArray *)listState firstObject];
     else if ([values[0] isKindOfClass:[TGMessage class]])
         candidate = values[0];
-    if (candidate == nil || (candidate.mid != 0 && candidate.mid == dismissedId))
+    if (candidate == nil || [manager hidesPanelWithMessage:candidate])
         return [NSNull null];
     return candidate;
 }
@@ -339,7 +340,6 @@ static TGChannelConversationCompanion *OGChannelCompanionFromAnchor(OGChannelCom
     SVariable *_pinnedListVariable;
     NSArray *_pinnedMessageList;
     id<SDisposable> _pinnedFetchDisposable;
-    int32_t _dismissedPinnedId;
     
     int32_t _invalidatedPts;
     bool _needsToValidatePts;
@@ -432,14 +432,36 @@ static TGChannelConversationCompanion *OGChannelCompanionFromAnchor(OGChannelCom
     return @[];
 }
 
+- (NSArray *)pinnedMessages
+{
+    return _pinnedMessageList;
+}
+
+- (void)setPinnedMessages:(NSArray *)pinnedMessages
+{
+    [self og_applyPinnedMessages:pinnedMessages];
+}
+
+- (void)updatePinnedMessagesPanel
+{
+    [_pinnedListVariable set:[SSignal single:_pinnedMessageList]];
+}
+
+- (bool)canManagePinnedMessages
+{
+    if (_isCreator)
+        return true;
+    if (!_isGroup)
+        return _adminRights.canEditMessages;
+    if (_adminRights.canPinMessages)
+        return true;
+    TGConversation *conversation = [TGDatabaseInstance() loadChannels:@[@(_conversationId)]][@(_conversationId)] ?: _conversation;
+    return _adminRights == nil && ![_bannedRights hasFlag:TGChannelBannedRightsPinMessages] && ![conversation.defaultBannedRights hasFlag:TGChannelBannedRightsPinMessages];
+}
+
 - (void)og_applyPinnedMessages:(NSArray *)updated
 {
-    TGMessage *formerLead = _pinnedMessageList.firstObject;
-    TGMessage *currentLead = updated.firstObject;
     _pinnedMessageList = updated;
-    bool leadChanged = formerLead.mid != currentLead.mid;
-    if (leadChanged)
-        _dismissedPinnedId = 0;
     [_pinnedListVariable set:[SSignal single:_pinnedMessageList]];
 }
 
@@ -542,6 +564,8 @@ static TGChannelConversationCompanion *OGChannelCompanionFromAnchor(OGChannelCom
         [rows addObject:OGChannelPinnedSheetButton(OGChannelPinnedPageTitle(pastLast, forwardEnd, false), ^{ openPage(pastLast); })];
     }
     
+    [rows addObject:[self pinnedMessagesActionItemForSheet:sheet]];
+    
     if (animated)
         [sheet setItemViews:rows animated:true];
     else
@@ -636,9 +660,10 @@ static TGChannelConversationCompanion *OGChannelCompanionFromAnchor(OGChannelCom
             return;
         if (![owner canPinMessage:message])
         {
-            owner->_dismissedPinnedId = message.mid;
-            [owner->_pinnedListVariable set:[SSignal single:owner->_pinnedMessageList]];
-            [TGDatabaseInstance() updateChannelPinnedMessageId:channelPeerId pinnedMessageId:message.mid hidden:@(true)];
+            if (owner->_pinnedMessageList.count == 0)
+                [TGDatabaseInstance() updateChannelPinnedMessageId:channelPeerId pinnedMessageId:message.mid hidden:@(true)];
+            else
+                [owner closePinnedMessagesPanel];
             return;
         }
         [[[[owner updatePinnedMessage:message.mid unpin:true] deliverOn:[SQueue mainQueue]] onDispose:^{
@@ -840,7 +865,7 @@ static TGChannelConversationCompanion *OGChannelCompanionFromAnchor(OGChannelCom
             TGChannelConversationCompanion *strongSelf = OGChannelCompanionFromAnchor(companionAnchor);
             if (strongSelf == nil)
                 return [NSNull null];
-            return OGChannelVisiblePinnedMessage(values, strongSelf->_dismissedPinnedId);
+            return OGChannelVisiblePinnedMessage(values, [strongSelf pinnedMessagesManager]);
         }];
 
         SSignal *combinedPinnedMessageAndShouldReportSpam = [SSignal combineSignals:@
@@ -2745,11 +2770,7 @@ static TGChannelConversationCompanion *OGChannelCompanionFromAnchor(OGChannelCom
         return false;
     }
     
-    if (_isCreator || _adminRights.canPinMessages || (!_conversation.isChannelGroup && _adminRights.canEditMessages)) {
-        return true;
-    }
-    
-    return false;
+    return [self canManagePinnedMessages];
 }
 
 - (bool)isMessagePinned:(int32_t)messageId {

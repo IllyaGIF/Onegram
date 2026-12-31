@@ -509,6 +509,14 @@
 
 @end
 
+@implementation TLMessageMedia$messageMediaStory
+
+@end
+
+@implementation TLMessageMedia$messageMediaDynamic
+
+@end
+
 @implementation TLMessageMedia$messageMediaPollModern
 
 - (int32_t)TLconstructorSignature

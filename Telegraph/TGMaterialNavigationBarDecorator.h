@@ -1,7 +1,24 @@
-#import <Foundation/Foundation.h>
+#import "TGCurrentNavigationBarDecorator.h"
 
-#import "../submodules/LegacyComponents/LegacyComponents/TGNavigationBar.h"
+@protocol TGMaterialNavigationPalleteSource <NSObject>
 
-@interface TGMaterialNavigationBarDecorator : NSObject <TGNavigationBarDecorator>
+- (TGPresentationPallete *)materialNavigationPallete;
+
+@end
+
+@protocol TGMaterialNavigationPage <NSObject>
+
+- (TGPresentationPallete *)materialNavigationPagePallete;
+- (UIColor *)materialNavigationEdgeColor;
+
+@end
+
+@protocol TGMaterialNavigationTitleLayout <NSObject>
+
+- (void)layoutMaterialTitleWithLeading:(CGFloat)leading trailing:(CGFloat)trailing;
+
+@end
+
+@interface TGMaterialNavigationBarDecorator : TGCurrentNavigationBarDecorator
 
 @end

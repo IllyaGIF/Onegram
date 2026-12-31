@@ -100,6 +100,7 @@ extern bool debugShowMessageIds;
 - (void)layoutContentForHeaderHeight:(CGFloat)headerHeight;
 - (void)layoutContentForHeaderHeight:(CGFloat)headerHeight containerSize:(CGSize)containerSize;
 - (bool)usesInlineMessageLayout;
+- (CGFloat)timeRowSpacingForTextModel:(TGModernTextViewModel *)textModel;
 - (CGSize)contentSizeForContainerSize:(CGSize)containerSize needsContentsUpdate:(bool *)needsContentsUpdate infoWidth:(CGFloat)infoWidth;
 - (bool)reactionsShareTimeRow;
 

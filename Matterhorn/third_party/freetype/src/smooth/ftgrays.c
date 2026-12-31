@@ -875,8 +875,8 @@ typedef ptrdiff_t  FT_PtrDist;
   gray_render_line( RAS_ARG_ TPos  to_x,
                              TPos  to_y )
   {
-    TPos    dx, dy;
-    TCoord  fx1, fy1, fx2, fy2;
+    FT_Int64  dx, dy;
+    TCoord    fx1, fy1, fx2, fy2;
     TCoord  ex1, ey1, ex2, ey2;
 
 

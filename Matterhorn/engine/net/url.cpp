@@ -1,6 +1,7 @@
 #include "net/url.h"
 
 #include "net/idna.h"
+#include "net/text_encoder.h"
 
 #include <string.h>
 
@@ -94,7 +95,7 @@ void percentEncode(Buffer& output, StringView input, EncodeSet set)
         percentEncodeByte(output, static_cast<u8>(c), set);
 }
 
-void percentDecode(Buffer& output, StringView input)
+void percentDecode(Buffer& output, StringView input, bool plusIsSpace = false)
 {
     for (usize index = 0; index < input.length(); ++index) {
         char c = input[index];
@@ -103,7 +104,7 @@ void percentDecode(Buffer& output, StringView input)
             index += 2;
             continue;
         }
-        output.push(c);
+        output.push(plusIsSpace && c == '+' ? ' ' : c);
     }
 }
 
@@ -598,13 +599,60 @@ bool isC0OrSpace(u8 c)
     return c <= 0x20;
 }
 
-bool runParser(StringView raw, const Record* base, Record& url)
+enum class Override : u8 {
+    None,
+    Scheme,
+    Host,
+    Hostname,
+    Port,
+    Path,
+    Query,
+    Fragment,
+};
+
+State initialState(Override target)
 {
+    switch (target) {
+    case Override::Host:
+    case Override::Hostname:
+        return State::Host;
+    case Override::Port:
+        return State::Port;
+    case Override::Path:
+        return State::PathStart;
+    case Override::Query:
+        return State::Query;
+    case Override::Fragment:
+        return State::Fragment;
+    case Override::None:
+    case Override::Scheme:
+        break;
+    }
+    return State::SchemeStart;
+}
+
+bool replaceScheme(Record& url, Buffer& scheme)
+{
+    const StringView wanted = viewOf(scheme);
+    const bool file = viewOf(url.scheme) == StringView("file");
+    if (isSpecialScheme(wanted) != url.special()
+        || (wanted == StringView("file") && (!url.username.isEmpty() || !url.password.isEmpty() || url.port >= 0))
+        || (file && (url.hostKind == HostKind::None || url.hostKind == HostKind::Empty)))
+        return true;
+    url.scheme = move(scheme);
+    if (url.port == defaultPortForScheme(viewOf(url.scheme)))
+        url.port = -1;
+    return true;
+}
+
+bool runParser(StringView raw, const Record* base, Record& url, Override target = Override::None, StringView queryEncoding = {})
+{
+    const bool overriding = target != Override::None;
     usize begin = 0;
     usize finish = raw.length();
-    while (begin < finish && isC0OrSpace(static_cast<u8>(raw[begin])))
+    while (!overriding && begin < finish && isC0OrSpace(static_cast<u8>(raw[begin])))
         ++begin;
-    while (finish > begin && isC0OrSpace(static_cast<u8>(raw[finish - 1])))
+    while (!overriding && finish > begin && isC0OrSpace(static_cast<u8>(raw[finish - 1])))
         --finish;
     Buffer cleaned;
     cleaned.reserve(finish - begin);
@@ -615,7 +663,7 @@ bool runParser(StringView raw, const Record* base, Record& url)
     }
     StringView input = viewOf(cleaned);
 
-    State state = State::SchemeStart;
+    State state = initialState(target);
     Buffer buffer;
     bool atSignSeen = false;
     bool insideBrackets = false;
@@ -632,6 +680,8 @@ bool runParser(StringView raw, const Record* base, Record& url)
             if (c != kEnd && isAsciiAlpha(static_cast<char>(c))) {
                 buffer.push(asciiToLower(static_cast<char>(c)));
                 state = State::Scheme;
+            } else if (overriding) {
+                return false;
             } else {
                 state = State::NoScheme;
                 --pointer;
@@ -642,6 +692,8 @@ bool runParser(StringView raw, const Record* base, Record& url)
             if (c != kEnd && (isAsciiAlphanumeric(c) || c == '+' || c == '-' || c == '.')) {
                 buffer.push(asciiToLower(static_cast<char>(c)));
             } else if (c == ':') {
+                if (overriding)
+                    return replaceScheme(url, buffer);
                 url.scheme = move(buffer);
                 buffer = Buffer();
                 if (viewOf(url.scheme) == StringView("file")) {
@@ -658,6 +710,8 @@ bool runParser(StringView raw, const Record* base, Record& url)
                     url.clearPath();
                     state = State::OpaquePath;
                 }
+            } else if (overriding) {
+                return false;
             } else {
                 buffer.clear();
                 state = State::NoScheme;
@@ -789,8 +843,11 @@ bool runParser(StringView raw, const Record* base, Record& url)
             break;
 
         case State::Host:
-            if (c == ':' && !insideBrackets) {
-                if (buffer.isEmpty())
+            if (overriding && viewOf(url.scheme) == StringView("file")) {
+                --pointer;
+                state = State::FileHost;
+            } else if (c == ':' && !insideBrackets) {
+                if (buffer.isEmpty() || target == Override::Hostname)
                     return false;
                 if (!parseHost(viewOf(buffer), !url.special(), url))
                     return false;
@@ -800,12 +857,16 @@ bool runParser(StringView raw, const Record* base, Record& url)
                 --pointer;
                 if (url.special() && buffer.isEmpty())
                     return false;
+                if (overriding && buffer.isEmpty() && (!url.username.isEmpty() || !url.password.isEmpty() || url.port >= 0))
+                    return false;
                 if (buffer.isEmpty()) {
                     url.hostKind = HostKind::Empty;
                     url.host.clear();
                 } else if (!parseHost(viewOf(buffer), !url.special(), url)) {
                     return false;
                 }
+                if (overriding)
+                    return true;
                 buffer.clear();
                 state = State::PathStart;
             } else {
@@ -820,18 +881,20 @@ bool runParser(StringView raw, const Record* base, Record& url)
         case State::Port:
             if (c != kEnd && isAsciiDigit(static_cast<char>(c))) {
                 buffer.push(static_cast<char>(c));
-            } else if (c == kEnd || c == '/' || c == '?' || c == '#' || (url.special() && c == '\\')) {
+            } else if (overriding || c == kEnd || c == '/' || c == '?' || c == '#' || (url.special() && c == '\\')) {
                 if (!buffer.isEmpty()) {
                     u32 port = 0;
                     for (char digit : buffer) {
                         port = port * 10 + static_cast<u32>(digit - '0');
                         if (port > 65535)
-                            return false;
+                            return overriding;
                     }
                     i32 defaultPort = defaultPortForScheme(viewOf(url.scheme));
                     url.port = static_cast<i32>(port) == defaultPort ? -1 : static_cast<i32>(port);
                     buffer.clear();
                 }
+                if (overriding)
+                    return true;
                 state = State::PathStart;
                 --pointer;
             } else {
@@ -893,11 +956,13 @@ bool runParser(StringView raw, const Record* base, Record& url)
         case State::FileHost:
             if (c == kEnd || c == '/' || c == '\\' || c == '?' || c == '#') {
                 --pointer;
-                if (isWindowsDriveLetter(viewOf(buffer))) {
+                if (!overriding && isWindowsDriveLetter(viewOf(buffer))) {
                     state = State::Path;
                 } else if (buffer.isEmpty()) {
                     url.hostKind = HostKind::Empty;
                     url.host.clear();
+                    if (overriding)
+                        return true;
                     state = State::PathStart;
                 } else {
                     if (!parseHost(viewOf(buffer), !url.special(), url))
@@ -906,6 +971,8 @@ bool runParser(StringView raw, const Record* base, Record& url)
                         url.host.clear();
                         url.hostKind = HostKind::Empty;
                     }
+                    if (overriding)
+                        return true;
                     buffer.clear();
                     state = State::PathStart;
                 }
@@ -919,11 +986,11 @@ bool runParser(StringView raw, const Record* base, Record& url)
                 state = State::Path;
                 if (c != '/' && c != '\\')
                     --pointer;
-            } else if (c == '?') {
+            } else if (!overriding && c == '?') {
                 url.hasQuery = true;
                 url.query.clear();
                 state = State::Query;
-            } else if (c == '#') {
+            } else if (!overriding && c == '#') {
                 url.hasFragment = true;
                 url.fragment.clear();
                 state = State::Fragment;
@@ -931,11 +998,13 @@ bool runParser(StringView raw, const Record* base, Record& url)
                 state = State::Path;
                 if (c != '/')
                     --pointer;
+            } else if (overriding && url.hostKind == HostKind::None) {
+                url.appendSegment(StringView());
             }
             break;
 
         case State::Path:
-            if (c == kEnd || c == '/' || (url.special() && c == '\\') || c == '?' || c == '#') {
+            if (c == kEnd || c == '/' || (url.special() && c == '\\') || (!overriding && (c == '?' || c == '#'))) {
                 bool slash = c == '/' || (url.special() && c == '\\');
                 StringView segment = viewOf(buffer);
                 if (isDoubleDotSegment(segment)) {
@@ -985,8 +1054,11 @@ bool runParser(StringView raw, const Record* base, Record& url)
             break;
 
         case State::Query:
-            if (c == '#' || c == kEnd) {
-                percentEncode(url.query, viewOf(buffer), url.special() ? EncodeSet::SpecialQuery : EncodeSet::Query);
+            if ((c == '#' && !overriding) || c == kEnd) {
+                Buffer encoded;
+                const bool legacy = !queryEncoding.isEmpty() && url.special() && viewOf(url.scheme) != StringView("ws") && viewOf(url.scheme) != StringView("wss")
+                    && encodeText(viewOf(buffer), queryEncoding, Unmappable::EscapedMarkup, encoded);
+                percentEncode(url.query, viewOf(legacy ? encoded : buffer), url.special() ? EncodeSet::SpecialQuery : EncodeSet::Query);
                 buffer.clear();
                 if (c == '#') {
                     url.hasFragment = true;
@@ -1082,15 +1154,80 @@ public:
     }
 };
 
-bool Url::parse(StringView input, const Url* base, Url& result)
+bool Url::parse(StringView input, const Url* base, Url& result, StringView queryEncoding)
 {
     Record baseRecord;
     if (base && base->isValid())
         recordFromUrl(*base, baseRecord);
     Record record;
-    if (!runParser(input, base && base->isValid() ? &baseRecord : nullptr, record))
+    if (!runParser(input, base && base->isValid() ? &baseRecord : nullptr, record, Override::None, queryEncoding))
         return false;
     UrlSerializer::serialize(record, result);
+    return true;
+}
+
+bool Url::set(UrlPart part, StringView value)
+{
+    Record record;
+    recordFromUrl(*this, record);
+    const bool hasHost = record.hostKind != HostKind::None && record.hostKind != HostKind::Empty;
+    const bool takesCredentials = hasHost && viewOf(record.scheme) != StringView("file");
+    auto accepted = [&](Override target) { return runParser(value, nullptr, record, target); };
+    switch (part) {
+    case UrlPart::Protocol: {
+        Buffer scheme;
+        append(scheme, value);
+        scheme.push(':');
+        if (!runParser(viewOf(scheme), nullptr, record, Override::Scheme))
+            return false;
+        break;
+    }
+    case UrlPart::Username:
+    case UrlPart::Password: {
+        if (!takesCredentials)
+            return false;
+        Buffer& credential = part == UrlPart::Username ? record.username : record.password;
+        credential.clear();
+        percentEncode(credential, value, EncodeSet::Userinfo);
+        break;
+    }
+    case UrlPart::Host:
+    case UrlPart::Hostname:
+        if (record.opaquePath || !accepted(part == UrlPart::Host ? Override::Host : Override::Hostname))
+            return false;
+        break;
+    case UrlPart::Port:
+        if (!takesCredentials)
+            return false;
+        if (value.isEmpty())
+            record.port = -1;
+        else if (!accepted(Override::Port))
+            return false;
+        break;
+    case UrlPart::Pathname:
+        if (record.opaquePath)
+            return false;
+        record.clearPath();
+        if (!accepted(Override::Path))
+            return false;
+        break;
+    case UrlPart::Search:
+    case UrlPart::Hash: {
+        const bool search = part == UrlPart::Search;
+        (search ? record.hasQuery : record.hasFragment) = !value.isEmpty();
+        (search ? record.query : record.fragment).clear();
+        if (value.isEmpty())
+            break;
+        if (value[0] == (search ? '?' : '#'))
+            value = value.substring(1);
+        if (!accepted(search ? Override::Query : Override::Fragment))
+            return false;
+        break;
+    }
+    case UrlPart::Count:
+        return false;
+    }
+    UrlSerializer::serialize(record, *this);
     return true;
 }
 
@@ -1137,6 +1274,11 @@ StringView Url::hostname() const
 i32 Url::effectivePort() const
 {
     return m_port >= 0 ? m_port : defaultPortForScheme(scheme());
+}
+
+void decodeFormComponent(StringView input, Vector<char>& output)
+{
+    percentDecode(output, input, true);
 }
 
 i32 defaultPortForScheme(StringView scheme)

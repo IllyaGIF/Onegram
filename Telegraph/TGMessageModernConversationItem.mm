@@ -50,11 +50,17 @@
 #import "TGMessagesStyle.h"
 #import "TGRichMessageMediaAttachment.h"
 #import "TGPollMediaAttachment.h"
+#import "TGDiceMediaAttachment.h"
+#import "TGDiceMessageViewModel.h"
 #import "TGPollMessageViewModel.h"
 #import "TGRichMessageModernViewModel.h"
 #import "../OnegramRuntime/OGRemoteClock.h"
 
 #import "../OnegramPlatform/OGPlatformDispatch.h"
+#import "TGCopyProtectionRequestViewModel.h"
+#import "TGSuggestedPhotoViewModel.h"
+#import "TGStoryMediaAttachment.h"
+#import "TGStoryMentionViewModel.h"
 #import <mach/mach.h>
 #import <pthread.h>
 
@@ -298,6 +304,13 @@ static UIColor *coloredNameForConversation(TGConversation *conversation, bool da
     [_viewModel updateSearchText:animated];
 }
 
+- (bool)viewModelMatchesInteractiveContentOfMessage:(TGMessage *)message
+{
+    bool hasDice = [TGDiceMediaAttachment attachmentInMessage:message] != nil;
+    bool hasPoll = !hasDice && [TGPollMediaAttachment pollInMediaAttachments:message.mediaAttachments] != nil;
+    return hasDice == [_viewModel isKindOfClass:[TGDiceMessageViewModel class]] && hasPoll == [_viewModel isKindOfClass:[TGPollMessageViewModel class]];
+}
+
 - (void)updateMessage:(TGMessage *)message fromMessage:(TGMessage *)__unused fromMessage viewStorage:(TGModernViewStorage *)viewStorage sizeUpdated:(bool *)sizeUpdated containerSize:(CGSize)containerSize
 {
     [_groupedLayout updateDocumentMessage:message];
@@ -374,7 +387,17 @@ static UIColor *coloredNameForConversation(TGConversation *conversation, bool da
         }
     }
     
-    if (_viewModel != nil && ([TGPollMediaAttachment pollInMediaAttachments:message.mediaAttachments] != nil) != [_viewModel isKindOfClass:[TGPollMessageViewModel class]]) {
+    if (_viewModel != nil && ![self viewModelMatchesInteractiveContentOfMessage:message]) {
+        if ([self boundCell] != nil) {
+            rebindCell = [self boundCell];
+            [self unbindCell:viewStorage];
+        }
+        _viewModel = nil;
+    }
+    
+    TGStoryMediaAttachment *previousStory = [TGStoryMediaAttachment storyInMediaAttachments:_message.mediaAttachments];
+    TGStoryMediaAttachment *updatedStory = [TGStoryMediaAttachment storyInMediaAttachments:message.mediaAttachments];
+    if (_viewModel != nil && previousStory != updatedStory && ![updatedStory isEqual:previousStory]) {
         if ([self boundCell] != nil) {
             rebindCell = [self boundCell];
             [self unbindCell:viewStorage];
@@ -1152,6 +1175,17 @@ static UIColor *coloredNameForConversation(TGConversation *conversation, bool da
             }
         }
         
+        TGDiceMediaAttachment *diceAttachment = [TGDiceMediaAttachment attachmentInMessage:message];
+        if (diceAttachment != nil)
+        {
+            TGDiceMessageViewModel *model = [[TGDiceMessageViewModel alloc] initWithMessage:message dice:diceAttachment authorPeer:useAuthor ? [self currentAuthorPeer] : nil context:_context replyHeader:replyMessage replyPeer:replyPeer viaUser:viaUser];
+            if (useAuthor)
+                [self _setupMessageAuthor:model];
+            model.collapseFlags = _collapseFlags;
+            [model layoutForContainerSize:containerSize];
+            return model;
+        }
+        
         TGPollMediaAttachment *pollAttachment = [TGPollMediaAttachment pollInMediaAttachments:message.mediaAttachments];
         if (pollAttachment != nil)
         {
@@ -1298,6 +1332,20 @@ static UIColor *coloredNameForConversation(TGConversation *conversation, bool da
                     if (actionType == TGMessageActionStarGift || actionType == TGMessageActionStarGiftUnique || actionType == TGMessageActionStarGiftPurchaseOffer || actionType == TGMessageActionStarGiftPurchaseOfferDeclined)
                     {
                         TGStarGiftMessageViewModel *model = [[TGStarGiftMessageViewModel alloc] initWithMessage:_message actionMedia:(TGActionMediaAttachment *)attachment authorPeer:[self currentAuthorPeer] context:_context];
+                        model.collapseFlags = _collapseFlags;
+                        [model layoutForContainerSize:containerSize];
+                        return model;
+                    }
+                    else if (actionType == TGMessageActionCopyProtectionRequest)
+                    {
+                        TGCopyProtectionRequestViewModel *model = [[TGCopyProtectionRequestViewModel alloc] initWithMessage:_message context:_context];
+                        model.collapseFlags = _collapseFlags;
+                        [model layoutForContainerSize:containerSize];
+                        return model;
+                    }
+                    else if (actionType == TGMessageActionSuggestedPhoto)
+                    {
+                        TGSuggestedPhotoViewModel *model = [[TGSuggestedPhotoViewModel alloc] initWithMessage:_message context:_context];
                         model.collapseFlags = _collapseFlags;
                         [model layoutForContainerSize:containerSize];
                         return model;
@@ -1533,6 +1581,20 @@ static UIColor *coloredNameForConversation(TGConversation *conversation, bool da
                     [model layoutForContainerSize:containerSize];
                     return model;
                 }
+                case TGStoryMediaAttachmentType:
+                {
+                    TGStoryMediaAttachment *storyAttachment = (TGStoryMediaAttachment *)attachment;
+                    if (storyAttachment.viaMention)
+                    {
+                        TGStoryMentionViewModel *model = [[TGStoryMentionViewModel alloc] initWithMessage:_message context:_context];
+                        model.collapseFlags = _collapseFlags;
+                        [model layoutForContainerSize:containerSize];
+                        return model;
+                    }
+                    if (storyAttachment.state == TGStoryMediaStateLoaded)
+                        forwardPeer = TGPeerIdIsUser(storyAttachment.peerId) ? (id)[TGDatabaseInstance() loadUser:storyAttachment.peerId] : (id)[TGDatabaseInstance() loadConversationWithId:storyAttachment.peerId];
+                    break;
+                }
                 case TGUnsupportedMediaAttachmentType:
                 {
                     unsupportedMessage = true;
@@ -1640,6 +1702,15 @@ static inline TGCachedMessageType getMessageType(TGMessageModernConversationItem
                 
                 switch (attachment.type)
                 {
+                    case TGStoryMediaAttachmentType:
+                    {
+                        if (((TGStoryMediaAttachment *)attachment).viaMention)
+                        {
+                            item->_cachedMessageType = TGCachedMessageTypeNotification;
+                            return item->_cachedMessageType;
+                        }
+                        break;
+                    }
                     case TGImageMediaAttachmentType:
                     case TGVideoMediaAttachmentType:
                     case TGLocationMediaAttachmentType:

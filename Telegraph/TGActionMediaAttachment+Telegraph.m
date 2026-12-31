@@ -9,6 +9,7 @@
 #import "TLMessage$modernMessageService.h"
 #import "TGTLDynamic.h"
 #import "TGStarGift.h"
+#import "TGStructuredServiceMessage.h"
 #import "TGStoryItem.h"
 
 @implementation TGActionMediaAttachment (Telegraph)
@@ -20,7 +21,11 @@
     {
         self.type = TGActionMediaAttachmentType;
         
-        if ([actionDesc isKindOfClass:[TGStarGiftTLMessageAction class]])
+        if ([actionDesc isKindOfClass:[TGStructuredTLMessageAction class]])
+        {
+            [TGStructuredServiceMessage fillAttachment:self withAction:((TGStructuredTLMessageAction *)actionDesc).action];
+        }
+        else if ([actionDesc isKindOfClass:[TGStarGiftTLMessageAction class]])
         {
             TGTLDynamicObject *object = ((TGStarGiftTLMessageAction *)actionDesc).giftAction;
             TGStarGift *gift = [TGStarGift starGiftWithObject:[object objectField:@"gift"]];
@@ -189,6 +194,14 @@
             TLMessageAction$messageActionPaidMessagesRefunded *action = (TLMessageAction$messageActionPaidMessagesRefunded *)actionDesc;
             self.actionType = TGMessageActionPaidMessagesRefunded;
             self.actionData = @{@"count": @(action.count), @"stars": @(action.stars)};
+        } else if ([actionDesc isKindOfClass:[TLMessageAction$messageActionNoForwardsChange class]]) {
+            TLMessageAction$messageActionNoForwardsChange *action = (TLMessageAction$messageActionNoForwardsChange *)actionDesc;
+            self.actionType = action.request ? TGMessageActionCopyProtectionRequest : TGMessageActionCopyProtectionToggle;
+            self.actionData = @{@"previousValue": @(action.previousValue), @"updatedValue": @(action.updatedValue), @"expired": @(action.expired)};
+        } else if ([actionDesc isKindOfClass:[TLMessageAction$messageActionSuggestProfilePhoto class]]) {
+            TGImageMediaAttachment *photo = [[TGImageMediaAttachment alloc] initWithTelegraphDesc:((TLMessageAction$messageActionSuggestProfilePhoto *)actionDesc).photo];
+            self.actionType = TGMessageActionSuggestedPhoto;
+            self.actionData = [[NSDictionary alloc] initWithObjectsAndKeys:photo, @"photo", nil];
         } else if ([actionDesc isKindOfClass:[TLMessageAction$messageActionPollAnswerChange class]]) {
             TLMessageAction$messageActionPollAnswerChange *action = (TLMessageAction$messageActionPollAnswerChange *)actionDesc;
             self.actionType = action.removed ? TGMessageActionPollAnswerRemoved : TGMessageActionPollAnswerAdded;

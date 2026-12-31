@@ -115,6 +115,9 @@
 #import "TGWalletCard.h"
 #import "TGPeerWalletController.h"
 #import "TGWalletCardView.h"
+#import "TGCopyProtection.h"
+#import "TGContactPhotoMenu.h"
+#import "TGProfileSignals.h"
 
 static const CGFloat TGTelegraphUserInfoActionsTopSpacing = 12.0f;
 
@@ -163,6 +166,18 @@ static const CGFloat TGTelegraphUserInfoActionsTopSpacing = 12.0f;
     TGCollectionMenuSection *_deleteContactSection;
     TGUserInfoButtonCollectionItem *_deleteContactItem;
     TGUserInfoButtonCollectionItem *_startSecretChatItem;
+    TGUserInfoButtonCollectionItem *_copyProtectionItem;
+    
+    TGCollectionMenuSection *_contactNoteSection;
+    TGUserInfoEditingAboutCollectionItem *_contactNoteItem;
+    TGCollectionMenuSection *_contactPhotoSection;
+    TGUserInfoButtonCollectionItem *_suggestPhotoItem;
+    TGUserInfoButtonCollectionItem *_setPhotoItem;
+    TGUserInfoButtonCollectionItem *_resetPhotoItem;
+    TGContactPhotoMenu *_contactPhotoMenu;
+    NSString *_contactNote;
+    bool _hasPersonalPhoto;
+    SMetaDisposable *_contactNoteDisposable;
     
     TGCollectionMenuSection *_blockUserSection;
     TGUserInfoButtonCollectionItem *_blockUserItem;
@@ -515,6 +530,8 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
             _notificationSettingsSection.insets = notificationSettingsInsets;
         }
         
+        [self setupContactEditingItems];
+        
         _startSecretChatItem = [[TGUserInfoButtonCollectionItem alloc] initWithTitle:TGLocalized(@"UserInfo.StartSecretChat") action:@selector(startSecretChatPressed)];
         _startSecretChatItem.deselectAutomatically = true;
         _startSecretChatItem.iconName = @"chat-left-quote-fill";
@@ -568,12 +585,18 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
         _modernActionsSection.insets = UIEdgeInsetsZero;
         [self setupProfileMediaItems];
         
+        _copyProtectionItem = [[TGUserInfoButtonCollectionItem alloc] initWithTitle:[TGCopyProtection toggleTitleForPeerId:_uid] action:@selector(copyProtectionPressed)];
+        _copyProtectionItem.deselectAutomatically = true;
+        _copyProtectionItem.titleColor = _startSecretChatItem.titleColor;
+        
         bool outdated = false;
         _userLink = [TGDatabaseInstance() loadUserLink:_uid outdated:&outdated];
         
         TGCachedUserData *cachedUserData = [TGDatabaseInstance() _userCachedDataSync:_uid];
         _about = cachedUserData.about;
         _businessInfo = cachedUserData.businessInfo;
+        _contactNote = cachedUserData.contactNote;
+        _hasPersonalPhoto = cachedUserData.hasPersonalPhoto;
         self.userInfoItem.about = _about;
         
         if (_uid == 777000 || _uid == 333000) {
@@ -617,6 +640,10 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
         _cachedDataDisposable = [[[TGDatabaseInstance() userCachedData:_uid] deliverOn:[SQueue mainQueue]] startWithNext:^(TGCachedUserData *data) {
             __strong TGTelegraphUserInfoController *strongSelf = weakSelf;
             if (strongSelf != nil) {
+                strongSelf->_copyProtectionItem.title = (data.copyProtectedBySelf || data.copyProtectedByPeer) ? TGLocalized(@"PeerInfo.EnableSharing") : TGLocalized(@"PeerInfo.DisableSharing");
+                if (!TGStringCompare(strongSelf->_contactNote, data.contactNote) || strongSelf->_hasPersonalPhoto != data.hasPersonalPhoto) {
+                    [strongSelf applyContactNote:data.contactNote hasPersonalPhoto:data.hasPersonalPhoto];
+                }
                 if (strongSelf->_businessInfo != data.businessInfo && ![strongSelf->_businessInfo isEqual:data.businessInfo]) {
                     strongSelf->_businessInfo = data.businessInfo;
                     [strongSelf _updatePhonesAndActions];
@@ -935,6 +962,15 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
             }
         }
 
+        if (!_editing && _contactNote.length != 0 && [self canEditContactDetails])
+        {
+            TGUserInfoTextCollectionItem *noteItem = [[TGUserInfoTextCollectionItem alloc] init];
+            noteItem.transparent = ![TGPresentation brandedIOS6Style];
+            noteItem.title = TGLocalized(@"ContactInfo.Note");
+            noteItem.text = _contactNote;
+            [self.menuSections addItemToSection:usernameSectionIndex item:noteItem];
+        }
+
         if (!_editing && [self usesModernProfileLayout] && [_extendedInfo birthdayString].length != 0)
         {
             TGUserInfoTextCollectionItem *birthdayItem = [[TGUserInfoTextCollectionItem alloc] init];
@@ -1113,6 +1149,15 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
             }
         }
         
+        if ([self canEditContactDetails] && notificationSettingsIndex != NSNotFound && [self indexForSection:_contactNoteSection] == NSNotFound)
+        {
+            _contactNoteItem.text = _contactNote ?: @"";
+            [self updateContactPhotoItems];
+            [self.menuSections insertSection:_contactNoteSection atIndex:notificationSettingsIndex];
+            [self.menuSections insertSection:_contactPhotoSection atIndex:notificationSettingsIndex + 1];
+            notificationSettingsIndex = [self indexForSection:_notificationSettingsSection];
+        }
+        
         NSUInteger deleteContactSectionIndex = [self indexForSection:_deleteContactSection];
         if (deleteContactSectionIndex == NSNotFound && isContact)
         {
@@ -1131,6 +1176,9 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
     }
     else
     {
+        [self.menuSections deleteSectionByReference:_contactNoteSection];
+        [self.menuSections deleteSectionByReference:_contactPhotoSection];
+        
         if ([TGPresentation brandedIOS6Style] && !isCurrentUser)
         {
             NSUInteger sharedMediaSectionIndex = [self indexForSection:_sharedMediaSection];
@@ -1171,6 +1219,12 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
                     callItem.deselectAutomatically = true;
                     callItem.transparent = false;
                     [self.menuSections addItemToSection:actionsSectionIndex item:callItem];
+                }
+
+                if ([TGCopyProtection isAvailableForUser:_user])
+                {
+                    _copyProtectionItem.transparent = false;
+                    [self.menuSections addItemToSection:actionsSectionIndex item:_copyProtectionItem];
                 }
 
                 _sharedMediaItem.transparent = false;
@@ -1304,6 +1358,9 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
                 
                 if (!isCurrentUser && !telegramActions)
                     [self.menuSections addItemToSection:actionsSectionIndex item:_startSecretChatItem];
+                
+                if ([TGCopyProtection isAvailableForUser:_user])
+                    [self.menuSections addItemToSection:actionsSectionIndex item:_copyProtectionItem];
 
                 if ([TGPresentation brandedIOS6Style] && !isCurrentUser && _supportsCalls)
                 {
@@ -1466,6 +1523,113 @@ static NSString *TGUserInfoStarsRatingNumberString(int64_t value)
             anchorIndex = 0;
         [self.menuSections insertSection:_personalChannelSection atIndex:MIN(anchorIndex + 1, self.menuSections.sections.count)];
     }
+}
+
+- (bool)canEditContactDetails
+{
+    return _user.kind == TGUserKindGeneric && _uid != TGTelegraphInstance.clientUserId && [TGDatabaseInstance() uidIsRemoteContact:_uid];
+}
+
+- (void)setupContactEditingItems
+{
+    _contactNoteDisposable = [[SMetaDisposable alloc] init];
+    _contactNoteItem = [[TGUserInfoEditingAboutCollectionItem alloc] init];
+    _contactNoteItem.maxLength = [TGProfileSignals contactNoteLengthLimit];
+    _contactNoteItem.placeholder = TGLocalized(@"AddContact.NotePlaceholder");
+    _contactNoteItem.showRemainingCount = true;
+    __weak TGTelegraphUserInfoController *weakSelf = self;
+    _contactNoteItem.heightChanged = ^
+    {
+        __strong TGTelegraphUserInfoController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf.collectionLayout invalidateLayout];
+        [strongSelf.collectionView layoutSubviews];
+    };
+    _contactNoteSection = [[TGCollectionMenuSection alloc] initWithItems:@[_contactNoteItem]];
+    
+    _suggestPhotoItem = [self contactPhotoItemWithAction:@selector(suggestPhotoPressed)];
+    _setPhotoItem = [self contactPhotoItemWithAction:@selector(setContactPhotoPressed)];
+    _resetPhotoItem = [self contactPhotoItemWithAction:@selector(resetContactPhotoPressed)];
+    _resetPhotoItem.title = TGLocalized(@"UserInfo.ResetCustomPhoto");
+    _contactPhotoSection = [[TGCollectionMenuSection alloc] initWithItems:@[_suggestPhotoItem, _setPhotoItem]];
+}
+
+- (TGUserInfoButtonCollectionItem *)contactPhotoItemWithAction:(SEL)action
+{
+    TGUserInfoButtonCollectionItem *item = [[TGUserInfoButtonCollectionItem alloc] initWithTitle:@"" action:action];
+    item.editing = true;
+    item.deselectAutomatically = true;
+    return item;
+}
+
+- (void)updateContactPhotoItems
+{
+    NSString *name = _user.displayFirstName ?: @"";
+    _suggestPhotoItem.title = [[NSString alloc] initWithFormat:TGLocalized(@"UserInfo.SuggestPhoto"), name];
+    _setPhotoItem.title = [[NSString alloc] initWithFormat:TGLocalized(_hasPersonalPhoto ? @"UserInfo.ChangeCustomPhoto" : @"UserInfo.SetCustomPhoto"), name];
+    [_contactPhotoSection replaceItems:_hasPersonalPhoto ? @[_suggestPhotoItem, _setPhotoItem, _resetPhotoItem] : @[_suggestPhotoItem, _setPhotoItem]];
+}
+
+- (void)applyContactNote:(NSString *)note hasPersonalPhoto:(bool)hasPersonalPhoto
+{
+    _contactNote = note;
+    _hasPersonalPhoto = hasPersonalPhoto;
+    if (!_editing)
+    {
+        [self _updatePhonesAndActions];
+        return;
+    }
+    [self updateContactPhotoItems];
+    if ([self indexForSection:_contactPhotoSection] != NSNotFound)
+        [self.collectionView reloadData];
+}
+
+- (void)saveContactNote
+{
+    if ([self indexForSection:_contactNoteSection] == NSNotFound)
+        return;
+    NSString *note = [_contactNoteItem.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    if ([note isEqualToString:_contactNote ?: @""])
+        return;
+    _contactNote = note;
+    TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
+    [progressWindow showWithDelay:0.2];
+    [_contactNoteDisposable setDisposable:[[[[TGProfileSignals updateNote:note forUserId:_uid] deliverOn:[SQueue mainQueue]] onDispose:^
+    {
+        [progressWindow dismiss:true];
+    }] startWithNext:nil error:^(__unused id error)
+    {
+        [TGCustomAlertView presentAlertWithTitle:TGLocalized(@"Login.UnknownError") message:nil cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:nil]];
+}
+
+- (void)presentContactPhotoMenuForSuggestion:(bool)suggestion fromItem:(TGUserInfoButtonCollectionItem *)item
+{
+    _contactPhotoMenu = [[TGContactPhotoMenu alloc] initWithParentController:self user:_user];
+    __weak TGTelegraphUserInfoController *weakSelf = self;
+    [_contactPhotoMenu presentForSuggestion:suggestion sourceRect:^CGRect
+    {
+        __strong TGTelegraphUserInfoController *strongSelf = weakSelf;
+        UIView *itemView = item.view;
+        return itemView == nil ? CGRectZero : [itemView convertRect:itemView.bounds toView:strongSelf.view];
+    }];
+}
+
+- (void)suggestPhotoPressed
+{
+    [self presentContactPhotoMenuForSuggestion:true fromItem:_suggestPhotoItem];
+}
+
+- (void)setContactPhotoPressed
+{
+    [self presentContactPhotoMenuForSuggestion:false fromItem:_setPhotoItem];
+}
+
+- (void)resetContactPhotoPressed
+{
+    _contactPhotoMenu = [[TGContactPhotoMenu alloc] initWithParentController:self user:_user];
+    [_contactPhotoMenu presentResetConfirmation];
 }
 
 - (NSArray *)businessInfoItems
@@ -1977,6 +2141,7 @@ static UIView *_findBackArrow(UIView *view)
     if (_editing)
     {
         [self.view endEditing:true];
+        [self saveContactNote];
         
         bool isContact = _phonebookInfo != nil;
         
@@ -2197,6 +2362,16 @@ static UIView *_findBackArrow(UIView *view)
     return CGRectZero;
 }
 
+- (void)copyProtectionPressed
+{
+    __weak TGTelegraphUserInfoController *weakSelf = self;
+    [TGCopyProtection presentToggleForUser:_user completion:^
+    {
+        __strong TGTelegraphUserInfoController *strongSelf = weakSelf;
+        [strongSelf sendMessagePressed];
+    }];
+}
+
 - (void)sendMessagePressed
 {
     [[TGInterfaceManager instance] navigateToConversationWithId:_uid conversation:nil];
@@ -2326,6 +2501,7 @@ static UIView *_findBackArrow(UIView *view)
 - (void)soundPressed
 {
     TGAlertSoundController *alertSoundController = [[TGAlertSoundController alloc] initWithTitle:TGLocalized(@"GroupInfo.Sound") soundInfoList:[self _soundInfoListForSelectedSoundId:_userNotificationSettings[@"soundId"]] defaultId:_defaultNotificationSettings[@"soundId"]];
+    alertSoundController.currentSoundId = _userNotificationSettings[@"soundId"];
     alertSoundController.delegate = self;
     
     TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[alertSoundController] navigationBarClass:[TGWhiteNavigationBar class]];

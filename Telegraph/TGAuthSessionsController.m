@@ -14,6 +14,14 @@
 
 #import "TGAuthSessionItem.h"
 #import "TGAppSessionItem.h"
+#import "TGConnectedBot.h"
+#import "TGConnectedBotItem.h"
+#import "TGConnectedBotController.h"
+#import "TGAlertCheckboxView.h"
+#import "TGVariantCollectionItem.h"
+#import "TGSessionDetailsController.h"
+#import "TGPrivacyInterface.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGLocalization.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGProgressWindow.h"
 #import "TGCustomActionSheet.h"
@@ -29,9 +37,19 @@
 
 #import "TGPresentation.h"
 
+static const CGFloat TGSessionAlertContentWidth = 230.0f;
+
 @interface TGAuthSessionsController () <ASWatcher, UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 {
     bool _viewingAppSessions;
+    bool _websitesOnly;
+    NSNumber *_lifetimeDays;
+    NSNumber *_builtLifetimeDays;
+    TGConnectedBot *_connectedBot;
+    TGConnectedBot *_builtConnectedBot;
+    SMetaDisposable *_connectedBotDisposable;
+    TGVariantCollectionItem *_lifetimeItem;
+    SMetaDisposable *_lifetimeDisposable;
     NSArray *_authSessions;
     NSArray *_appSessions;
     TGActivityIndicatorView *_activityIndicatorView;
@@ -72,9 +90,24 @@
 
 - (instancetype)init
 {
+    return [self initShowingWebsitesOnly:false websites:nil];
+}
+
+- (instancetype)initWithWebsites:(NSArray *)websites
+{
+    return [self initShowingWebsitesOnly:true websites:websites];
+}
+
+- (instancetype)initShowingWebsitesOnly:(bool)websitesOnly websites:(NSArray *)websites
+{
     self = [super init];
     if (self != nil)
     {
+        _websitesOnly = websitesOnly;
+        _viewingAppSessions = websitesOnly;
+        _appSessions = websites;
+        _lifetimeDisposable = [[SMetaDisposable alloc] init];
+        _connectedBotDisposable = [[SMetaDisposable alloc] init];
         _actionHandle = [[ASHandle alloc] initWithDelegate:self releaseOnMainThread:true];
         
         _authSessionListDisposable = [[SMetaDisposable alloc] init];
@@ -82,10 +115,13 @@
         
         _appSessionListDisposable = [[SMetaDisposable alloc] init];
         
-        _activityIndicatorView = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        if (!websitesOnly)
+            _activityIndicatorView = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
         
         [self updateSessionList];
+        if (!websitesOnly)
+            [self updateInactiveSessionLifetime];
     }
     return self;
 }
@@ -95,6 +131,8 @@
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     _qrPicker.delegate = nil;
     [_sessionProgressWindow dismiss:false];
+    [_lifetimeDisposable dispose];
+    [_connectedBotDisposable dispose];
     [_authSessionListDisposable dispose];
     [_removeSessionDisposable dispose];
     
@@ -113,6 +151,11 @@
 
 - (void)updateSessionList
 {
+    if (_websitesOnly)
+    {
+        [self updateAppSessionsList];
+        return;
+    }
     if (_sessionOperationInProgress || _sessionListLoading)
         return;
     _sessionListLoading = true;
@@ -129,6 +172,7 @@
             [strongSelf setAuthSessions:authSessions];
             
             [strongSelf updateAppSessionsList];
+            [strongSelf updateConnectedBot];
         }
     } error:^(id error)
     {
@@ -192,6 +236,23 @@
     }]];
 }
 
+- (void)updateConnectedBot
+{
+    __weak TGAuthSessionsController *weakSelf = self;
+    [_connectedBotDisposable setDisposable:[[[TGConnectedBot connectedBot] deliverOn:[SQueue mainQueue]] startWithNext:^(TGConnectedBot *connectedBot)
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf displayConnectedBot:connectedBot];
+    }]];
+}
+
+- (void)displayConnectedBot:(TGConnectedBot *)connectedBot
+{
+    _connectedBot = connectedBot;
+    [self _update:false];
+}
+
 - (void)loadView
 {
     [super loadView];
@@ -205,6 +266,13 @@
         _activityIndicatorView.color = self.presentation.pallete.collectionMenuCommentColor;
         [_activityIndicatorView startAnimating];
         [self.view addSubview:_activityIndicatorView];
+    }
+    
+    if (_websitesOnly)
+    {
+        self.title = TGLocalized(@"AuthSessions.LoggedIn");
+        [self _updateNow:false];
+        return;
     }
     
     NSArray *items = @[TGLocalized(@"AuthSessions.Sessions"), TGLocalized(@"AuthSessions.LoggedIn")];
@@ -231,6 +299,14 @@
 - (void)setAppSessions:(NSArray *)appSessions
 {
     _appSessions = appSessions;
+    if (_websitesOnly)
+    {
+        if (appSessions.count == 0 && self.navigationController.topViewController == self)
+            [self.navigationController popViewControllerAnimated:true];
+        else
+            [self _update:false];
+        return;
+    }
     bool hidden = appSessions.count == 0;
     [_segmentedTitleView setSegmentedControlHidden:hidden animated:true];
     
@@ -280,7 +356,7 @@
 
 - (bool)builtStateMatches
 {
-    if (!_builtStateValid || _builtAuthSessions != _authSessions || _builtViewingAppSessions != _viewingAppSessions || _builtEditing != _editing || _builtSessionListFailed != _sessionListFailed || _builtSessionOperationInProgress != _sessionOperationInProgress || _builtPresentation != self.presentation)
+    if (!_builtStateValid || _builtAuthSessions != _authSessions || _builtViewingAppSessions != _viewingAppSessions || _builtEditing != _editing || _builtSessionListFailed != _sessionListFailed || _builtSessionOperationInProgress != _sessionOperationInProgress || _builtLifetimeDays != _lifetimeDays || _builtConnectedBot != _connectedBot || _builtPresentation != self.presentation)
         return false;
     if (_viewingAppSessions ? _builtAppSessions != _appSessions : (_builtAppSessions.count != 0) != (_appSessions.count != 0))
         return false;
@@ -297,6 +373,8 @@
     _builtSessionListFailed = _sessionListFailed;
     _builtSessionOperationInProgress = _sessionOperationInProgress;
     _builtPresentation = self.presentation;
+    _builtLifetimeDays = _lifetimeDays;
+    _builtConnectedBot = _connectedBot;
     if (changed)
     {
         UIView *snapshotView = [self.collectionView respondsToSelector:@selector(snapshotViewAfterScreenUpdates:)] ? [self.collectionView snapshotViewAfterScreenUpdates:false] : nil;
@@ -359,12 +437,19 @@
         for (TGAppSession *appSession in sessions)
         {
             __weak TGAuthSessionsController *weakSelf = self;
-            [items addObject:[[TGAppSessionItem alloc] initWithAppSession:appSession removeRequested:^
+            TGAppSessionItem *item = [[TGAppSessionItem alloc] initWithAppSession:appSession removeRequested:^
             {
                 __strong TGAuthSessionsController *strongSelf = weakSelf;
                 if (strongSelf != nil)
                     [strongSelf removeAppSession:appSession];
-            }]];
+            }];
+            item.pressed = ^
+            {
+                __strong TGAuthSessionsController *strongSelf = weakSelf;
+                if (strongSelf != nil)
+                    [strongSelf openAppSession:appSession];
+            };
+            [items addObject:item];
         }
         
         TGCollectionMenuSection *sessionsSection = [[TGCollectionMenuSection alloc] initWithItems:items];
@@ -396,10 +481,13 @@
         NSArray *otherSessions = @[];
         
         NSMutableArray *array = [[NSMutableArray alloc] init];
+        NSMutableArray *incompleteSessions = [[NSMutableArray alloc] init];
         for (TGAuthSession *session in _authSessions)
         {
-            if (session.sessionHash == 0 || (session.flags & 1) != 0)
+            if (session.isCurrent)
                 currentSession = session;
+            else if (session.isPasswordPending)
+                [incompleteSessions addObject:session];
             else
                 [array addObject:session];
         }
@@ -413,7 +501,7 @@
         
         TGButtonCollectionItem *resetItem = [[TGButtonCollectionItem alloc] initWithTitle:TGLocalized(@"Devices.EndOtherSessions") action:@selector(resetSessionsPressed)];
         resetItem.alignment = NSTextAlignmentCenter;
-        resetItem.enabled = otherSessions.count != 0 && !_sessionOperationInProgress;
+        resetItem.enabled = (otherSessions.count != 0 || incompleteSessions.count != 0 || _connectedBot != nil) && !_sessionOperationInProgress;
         resetItem.deselectAutomatically = true;
 
         if (currentSession != nil || _authSessions == nil)
@@ -422,7 +510,7 @@
             
             [items addObject:[[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"Devices.ThisDevice")]];
             if (currentSession != nil)
-                [items addObject:[[TGAuthSessionItem alloc] initWithAuthSession:currentSession removeRequested:nil]];
+                [items addObject:[self itemForCurrentSession:currentSession]];
             else
                 [items addObject:[[TGCommentCollectionItem alloc] initWithText:TGLocalized(_sessionListFailed ? @"Devices.LoadFailed" : @"Devices.Loading")]];
             [items addObject:resetItem];
@@ -450,26 +538,32 @@
             [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[retryItem]]];
         }
         
-        if (otherSessions.count != 0)
+        if (incompleteSessions.count != 0)
+        {
+            NSMutableArray *items = [[NSMutableArray alloc] init];
+            [items addObject:[[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"AuthSessions.IncompleteAttempts")]];
+            for (TGAuthSession *authSession in incompleteSessions)
+                [items addObject:[self itemForOtherSession:authSession]];
+            [items addObject:[[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"AuthSessions.IncompleteAttemptsInfo")]];
+            [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:items]];
+        }
+        
+        if (otherSessions.count != 0 || _connectedBot != nil)
         {
             NSMutableArray *items = [[NSMutableArray alloc] init];
             [items addObject:[[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"Devices.ActiveSessions")]];
             
+            if (_connectedBot != nil)
+                [items addObject:[self itemForConnectedBot:_connectedBot]];
             for (TGAuthSession *authSession in otherSessions)
-            {
-                __weak TGAuthSessionsController *weakSelf = self;
-                [items addObject:[[TGAuthSessionItem alloc] initWithAuthSession:authSession removeRequested:^
-                {
-                    __strong TGAuthSessionsController *strongSelf = weakSelf;
-                    if (strongSelf != nil)
-                        [strongSelf removeSession:authSession];
-                }]];
-            }
+                [items addObject:[self itemForOtherSession:authSession]];
             
             TGCollectionMenuSection *section = [[TGCollectionMenuSection alloc] initWithItems:items];
             [self.menuSections addSection:section];
             
-            if (!_editing)
+            if (otherSessions.count == 0)
+                [self hideEditing];
+            else if (!_editing)
             {
                 [self setRightBarButtonItem:[[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Edit") style:UIBarButtonItemStylePlain target:self action:@selector(editPressed)]];
             }
@@ -480,32 +574,225 @@
                 [[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"Devices.ActiveSessions")],
                 [[TGCommentCollectionItem alloc] initWithText:TGLocalized(_authSessions == nil ? (_sessionListFailed ? @"Devices.LoadFailed" : @"Devices.Loading") : @"Devices.NoOtherSessions")]
             ]]];
-            if (_editing)
-            {
-                _editing = false;
-                [self leaveEditingMode:true];
-            }
-            [self setLeftBarButtonItem:nil];
-            [self setRightBarButtonItem:nil];
+            [self hideEditing];
+        }
+        
+        if (_lifetimeDays.intValue > 0)
+        {
+            _lifetimeItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"AuthSessions.TerminateIfAwayFor") variant:[TGAuthSessionsController lifetimeStringForDays:_lifetimeDays.intValue] action:@selector(lifetimePressed)];
+            _lifetimeItem.deselectAutomatically = true;
+            [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
+                [[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"AuthSessions.TerminateIfAwayTitle")],
+                _lifetimeItem
+            ]]];
         }
         
         [self.collectionView reloadData];
     }
     
     bool editButtonHidden = false;
-    if (_appSessions.count > 0)
+    if (_appSessions.count > 0 && !_websitesOnly)
     {
         CGFloat backWidth = [TGLocalized(@"Common.Back") sizeWithFont:TGSystemFontOfSize(17.0f)].width;
         CGFloat editWidth = [TGLocalized(@"Common.Edit") sizeWithFont:TGSystemFontOfSize(17.0f)].width;
         CGFloat width = _segmentedTitleView.innerWidth + backWidth + editWidth;
         
-        if (width > TGScreenSize().width - 44.0f && !_editing)
+        CGFloat availableWidth = TGIsPad() ? self.view.bounds.size.width : TGScreenSize().width;
+        
+        if (width > availableWidth - 44.0f && !_editing)
         {
             [self setRightBarButtonItem:nil];
             editButtonHidden = true;
         }
     }
     _editButtonHidden = editButtonHidden;
+}
+
+- (void)hideEditing
+{
+    if (_editing)
+    {
+        _editing = false;
+        [self leaveEditingMode:true];
+    }
+    [self setLeftBarButtonItem:nil];
+    [self setRightBarButtonItem:nil];
+}
+
+- (TGConnectedBotItem *)itemForConnectedBot:(TGConnectedBot *)connectedBot
+{
+    TGConnectedBotItem *item = [[TGConnectedBotItem alloc] initWithConnectedBot:connectedBot];
+    __weak TGAuthSessionsController *weakSelf = self;
+    item.pressed = ^
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf openConnectedBot:connectedBot];
+    };
+    return item;
+}
+
+- (void)openConnectedBot:(TGConnectedBot *)connectedBot
+{
+    if (_editing || _sessionOperationInProgress)
+        return;
+    TGConnectedBotController *controller = [[TGConnectedBotController alloc] initWithConnectedBot:connectedBot];
+    __weak TGAuthSessionsController *weakSelf = self;
+    controller.changed = ^(TGConnectedBot *updatedBot)
+    {
+        [weakSelf displayConnectedBot:updatedBot];
+    };
+    controller.terminateRequested = ^
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf.navigationController popToViewController:strongSelf animated:true];
+        [strongSelf removeConnectedBot];
+    };
+    [self.navigationController pushViewController:controller animated:true];
+}
+
+- (void)removeConnectedBot
+{
+    TGConnectedBot *removedBot = _connectedBot;
+    [_connectedBotDisposable setDisposable:nil];
+    [self displayConnectedBot:nil];
+    __weak TGAuthSessionsController *weakSelf = self;
+    [[[TGConnectedBot removeConnectedBot] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(id error)
+    {
+        [weakSelf displayConnectedBot:removedBot];
+        [TGAuthSessionsController showSessionError:error];
+    } completed:nil];
+}
+
+- (TGAuthSessionItem *)itemForCurrentSession:(TGAuthSession *)session
+{
+    TGAuthSessionItem *item = [[TGAuthSessionItem alloc] initWithAuthSession:session removeRequested:nil];
+    [self setOpensDetailsForItem:item];
+    return item;
+}
+
+- (TGAuthSessionItem *)itemForOtherSession:(TGAuthSession *)session
+{
+    __weak TGAuthSessionsController *weakSelf = self;
+    TGAuthSessionItem *item = [[TGAuthSessionItem alloc] initWithAuthSession:session removeRequested:^
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf removeSession:session];
+    }];
+    [self setOpensDetailsForItem:item];
+    return item;
+}
+
+- (void)setOpensDetailsForItem:(TGAuthSessionItem *)item
+{
+    TGAuthSession *session = item.authSession;
+    __weak TGAuthSessionsController *weakSelf = self;
+    item.pressed = ^
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf openAuthSession:session];
+    };
+}
+
+- (void)openAuthSession:(TGAuthSession *)session
+{
+    __weak TGAuthSessionsController *weakSelf = self;
+    [self openDetails:[[TGSessionDetailsController alloc] initWithAuthSession:session] terminate:^
+    {
+        [weakSelf removeSession:session];
+    }];
+}
+
+- (void)openAppSession:(TGAppSession *)session
+{
+    __weak TGAuthSessionsController *weakSelf = self;
+    [self openDetails:[[TGSessionDetailsController alloc] initWithAppSession:session] terminate:^
+    {
+        [weakSelf removeAppSession:session];
+    }];
+}
+
+- (void)openDetails:(TGSessionDetailsController *)controller terminate:(void (^)(void))terminate
+{
+    if (_editing || _sessionOperationInProgress)
+        return;
+    __weak TGAuthSessionsController *weakSelf = self;
+    controller.terminateRequested = ^
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf.navigationController popToViewController:strongSelf animated:true];
+        terminate();
+    };
+    [self.navigationController pushViewController:controller animated:true];
+}
+
+- (void)updateInactiveSessionLifetime
+{
+    __weak TGAuthSessionsController *weakSelf = self;
+    [_lifetimeDisposable setDisposable:[[[TGAuthSessionListSignals inactiveSessionLifetimeDays] deliverOn:[SQueue mainQueue]] startWithNext:^(NSNumber *days)
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf displayLifetimeDays:days];
+    }]];
+}
+
+- (void)displayLifetimeDays:(NSNumber *)days
+{
+    _lifetimeDays = days;
+    [self _update:false];
+}
+
++ (NSString *)lifetimeStringForDays:(int32_t)days
+{
+    if (days >= 365)
+        return [effectiveLocalization() getPluralized:@"MessageTimer.Years" count:days / 365];
+    if (days >= 30)
+        return [effectiveLocalization() getPluralized:@"MessageTimer.Months" count:days / 30];
+    if (days >= 7)
+        return [effectiveLocalization() getPluralized:@"MessageTimer.Weeks" count:days / 7];
+    return [effectiveLocalization() getPluralized:@"MessageTimer.Days" count:days];
+}
+
+- (void)lifetimePressed
+{
+    NSMutableArray *actions = [[NSMutableArray alloc] init];
+    for (NSNumber *days in @[@7, @30, @90, @180])
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:[TGAuthSessionsController lifetimeStringForDays:days.intValue] action:[days stringValue]]];
+    [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
+    TGCustomActionSheet *actionSheet = [[TGCustomActionSheet alloc] initWithTitle:nil actions:actions actionBlock:^(TGAuthSessionsController *target, NSString *action)
+    {
+        if (![action isEqualToString:@"cancel"])
+            [target saveLifetimeDays:@([action intValue])];
+    } target:self];
+    UIView *itemView = (UIView *)[_lifetimeItem boundView];
+    if (TGIsPad() && itemView != nil)
+        [actionSheet showFromRect:[itemView convertRect:itemView.bounds toView:self.view] inView:self.view animated:true];
+    else
+        [actionSheet showInView:self.view];
+}
+
+- (void)saveLifetimeDays:(NSNumber *)days
+{
+    NSNumber *previousDays = _lifetimeDays;
+    if ([previousDays isEqualToNumber:days])
+        return;
+    [self displayLifetimeDays:days];
+    __weak TGAuthSessionsController *weakSelf = self;
+    [_lifetimeDisposable setDisposable:nil];
+    [[[TGAuthSessionListSignals setInactiveSessionLifetimeDays:days.intValue] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(__unused id error)
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf displayLifetimeDays:previousDays];
+        [TGPrivacyInterface presentSaveError];
+    } completed:nil];
 }
 
 - (void)editPressed
@@ -545,8 +832,33 @@
     bool hasOtherSessions = false;
     for (TGAuthSession *session in _authSessions)
         hasOtherSessions |= session.sessionHash != 0 && (session.flags & 1) == 0;
-    if (hasOtherSessions)
+    if (_connectedBot != nil)
+        [self confirmRemovalOfOtherSessions:hasOtherSessions];
+    else if (hasOtherSessions)
         [self confirmRemovalOfSession:nil];
+}
+
+- (void)confirmRemovalOfOtherSessions:(bool)hasOtherSessions
+{
+    if (_sessionOperationInProgress || _confirmationVisible)
+        return;
+    _confirmationVisible = true;
+    NSString *checkboxTitle = [[NSString alloc] initWithFormat:TGLocalized(@"RecentSessions.ConnectedBot.TerminateCheckbox"), [_connectedBot mention]];
+    TGAlertCheckboxView *checkboxView = [[TGAlertCheckboxView alloc] initWithTitle:checkboxTitle width:TGSessionAlertContentWidth];
+    __weak TGAuthSessionsController *weakSelf = self;
+    [TGCustomAlertView _presentAlert:[TGCustomAlertView class] withTitle:TGLocalized(@"Settings.Devices") message:TGLocalized(@"Devices.EndAllConfirmation") customView:checkboxView cancelButtonTitle:TGLocalized(@"Common.Cancel") doneButtonTitle:TGLocalized(@"AuthSessions.TerminateSession") completionBlock:^(bool confirmed)
+    {
+        __strong TGAuthSessionsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_confirmationVisible = false;
+        if (!confirmed)
+            return;
+        if (hasOtherSessions)
+            [strongSelf performSessionOperation:[TGAuthSessionListSignals removeAllOtherSessions]];
+        if (checkboxView.isChecked)
+            [strongSelf removeConnectedBot];
+    }];
 }
 
 - (void)confirmRemovalOfSession:(TGAuthSession *)session

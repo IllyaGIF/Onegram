@@ -69,4 +69,16 @@
     return OGMaterialObjectFromVariant(QVariant::fromValue(QColor::fromRgba(seed)));
 }
 
++ (NSArray *)seedsForImage:(UIImage *)image count:(NSUInteger)count
+{
+    QImage sample = OGMaterialImageFromUIImage(image, QSize(112, 112));
+    NSMutableArray *result = [[NSMutableArray alloc] init];
+    for (QRgb seed : OGMaterialSeedsFromImage(sample, int(count), 0xff4285f4)) {
+        id color = OGMaterialObjectFromVariant(QVariant::fromValue(QColor::fromRgba(seed)));
+        if (color != nil)
+            [result addObject:color];
+    }
+    return result;
+}
+
 @end

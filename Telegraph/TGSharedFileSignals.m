@@ -1,5 +1,6 @@
 #import "TGSharedFileSignals.h"
 #import "../OnegramPlatform/OGPlatformMedia.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -234,7 +235,7 @@
 {
     NSString *photoDirectoryPath = [self pathForFileDirectory:documentAttachment];
     NSString *cachedSizePath = [photoDirectoryPath stringByAppendingPathComponent:[[NSString alloc] initWithFormat:@"thumbnail-%dx%d-%dx%d%@.jpg", (int)size.width, (int)size.height, (int)renderSize.width, (int)renderSize.height, lowQuality ? @"-low" : @""]];
-    UIImage *cachedSizeImage = [[UIImage alloc] initWithContentsOfFile:cachedSizePath];
+    UIImage *cachedSizeImage = OGPlatformImageFromCachedFile(cachedSizePath);
     return cachedSizeImage;
 }
 
@@ -262,7 +263,7 @@
         NSString *fileDirectoryPath = [self pathForFileDirectory:imageAttachment];
         
         NSString *genericThumbnailPath = [fileDirectoryPath stringByAppendingPathComponent:@"thumbnail"];
-        UIImage *genericThumbnailImage = [[UIImage alloc] initWithContentsOfFile:genericThumbnailPath];
+        UIImage *genericThumbnailImage = OGPlatformImageFromCachedFile(genericThumbnailPath);
         if (genericThumbnailImage != nil)
         {
             [subscriber putNext:genericThumbnailImage];

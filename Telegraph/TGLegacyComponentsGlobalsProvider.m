@@ -6,6 +6,7 @@
 #import "TGApplication.h"
 #import "TGTelegraph.h"
 #import "TGAudioSessionManager.h"
+#import "TGOnegramSettings.h"
 #import "TGAudioPlayer.h"
 #import "../submodules/LegacyComponents/LegacyComponents/ASQueue.h"
 
@@ -19,11 +20,14 @@
 #import "TGSharedMediaUtils.h"
 
 #import "TGRemoteHttpLocationSignal.h"
+#import "TGOpenStreetMapTileStore.h"
 
 #import "TGEmbedPIPController.h"
 
 #import "TGPresentation.h"
 #import "TGGlossyMessagesStyle.h"
+#import "TGMaterialDesign.h"
+#import "TGMaterialMainTabBar.h"
 #import "TGMainTabsController.h"
 #import "TGCurrentMainTabBar.h"
 #import "TGCurrentNavigationBarDecorator.h"
@@ -223,16 +227,23 @@ static bool userInteractionIgnoredByProvider = false;
     return [[TGAudioSessionManager instance] requestSessionWithType:type interrupted:interrupted];
 }
 
+- (id<SDisposable>)requestRecordingAudioSession:(TGAudioSessionType)type interrupted:(void (^)())interrupted {
+    if ([TGOnegramSettings boolForKey:TGOnegramSettingPauseMusicOnRecording])
+        return [self requestAudioSession:type interrupted:interrupted];
+    return [[TGAudioSessionManager instance] requestRecordingSessionMixedWithMusic:type interrupted:interrupted];
+}
+
 - (void)prepareAudioForVideoCapture:(void (^)(void))completion {
     void (^releaseSession)(void) = ^{
-        [[TGAudioSessionManager instance] cancelCurrentSession];
+        if ([TGOnegramSettings boolForKey:TGOnegramSettingPauseMusicOnRecording])
+            [[TGAudioSessionManager instance] cancelCurrentSession];
         [[TGAudioPlayer _playerQueue] dispatchOnQueue:^{
             if (completion != nil)
                 completion();
         }];
     };
     if (TGTelegraphInstance.musicPlayer != nil)
-        [TGTelegraphInstance.musicPlayer controlPause:releaseSession];
+        [TGTelegraphInstance.musicPlayer prepareForRecording:releaseSession];
     else
         releaseSession();
 }
@@ -313,6 +324,18 @@ static bool userInteractionIgnoredByProvider = false;
 
 - (SSignal *)dataForHttpLocation:(NSString *)httpLocation {
     return [TGRemoteHttpLocationSignal dataForHttpLocation:httpLocation];
+}
+
+- (bool)usesOpenStreetMap {
+    return iosMajorVersion() < 7 && [TGOnegramSettings boolForKey:TGOnegramSettingOpenStreetMap];
+}
+
+- (UIImage *)cachedOpenStreetMapTileWithX:(NSInteger)x y:(NSInteger)y zoom:(NSInteger)zoom {
+    return [[TGOpenStreetMapTileStore instance] cachedTileWithX:x y:y zoom:zoom];
+}
+
+- (SSignal *)openStreetMapTileWithX:(NSInteger)x y:(NSInteger)y zoom:(NSInteger)zoom {
+    return [[TGOpenStreetMapTileStore instance] tileWithX:x y:y zoom:zoom];
 }
 
 - (NSOperation<LegacyHTTPRequestOperation> *)makeHTTPRequestOperationWithRequest:(NSURLRequest *)request {
@@ -507,6 +530,11 @@ static bool userInteractionIgnoredByProvider = false;
     return [TGPresentation classicIOS6ResourceImage:selected ? @"Contact_Checked" : @"Contact_Check"];
 }
 
+- (bool)prefersMaterialProgress
+{
+    return [TGMaterialDesign loadingEnabled];
+}
+
 - (bool)prefersCurrentInterface
 {
     return [TGPresentation currentStyle];
@@ -525,6 +553,8 @@ static bool userInteractionIgnoredByProvider = false;
 
 - (CGFloat)tabBarHeightForContainerSize:(CGSize)containerSize safeAreaInset:(UIEdgeInsets)safeAreaInset landscape:(bool)landscape
 {
+    if ([TGMaterialDesign navigationBarEnabled])
+        return [TGMaterialMainTabBar barHeight] + [TGMainTabsController accessoryBottomInset];
     if (![TGPresentation currentStyle])
         return [TGMainTabsController tabBarHeightForLandscape:landscape] + [TGMainTabsController accessoryBottomInset];
     CGSize orientedSize = containerSize;

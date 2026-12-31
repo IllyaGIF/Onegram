@@ -22,6 +22,7 @@ const int32_t TGCallMinLayer = 65;
 #define OG_COMPAT_CALL_MAX_LAYER 92
 
 const int32_t TGCallMaxLayer = OG_COMPAT_CALL_MAX_LAYER;
+static const int32_t TGCallPeerToPeerAllowedFlag = 1 << 5;
 const int32_t TGCallFallbackMaxLayer = OG_COMPAT_CALL_MAX_LAYER;
 
 @interface OngoingCallThreadLocalContextWebrtc : NSObject
@@ -155,7 +156,9 @@ static TGCallWebrtcEndpointDescription *OGCompatDirectDescription(TLPhoneConnect
         [reflectors removeObjectAtIndex:0];
     
     TLPhoneCallProtocol *callProtocol = call.protocol;
-    return [[TGCallTransportProfile alloc] initWithDefaultConnection:primaryReflector alternativeConnections:reflectors webrtcConnections:directEndpoints customParameters:OGCompatCustomParametersOfCall(call) minLayer:callProtocol.min_layer maxLayer:callProtocol.max_layer libraryVersions:callProtocol.library_versions];
+    TGCallTransportProfile *profile = [[TGCallTransportProfile alloc] initWithDefaultConnection:primaryReflector alternativeConnections:reflectors webrtcConnections:directEndpoints customParameters:OGCompatCustomParametersOfCall(call) minLayer:callProtocol.min_layer maxLayer:callProtocol.max_layer libraryVersions:callProtocol.library_versions];
+    profile.allowsPeerToPeer = (call.flags & TGCallPeerToPeerAllowedFlag) != 0;
+    return profile;
 }
 
 + (SSignal *)requestedOutgoingCallWithPeerId:(int64_t)peerId video:(bool)video

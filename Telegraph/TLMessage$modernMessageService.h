@@ -11,6 +11,12 @@
 
 @end
 
+@interface TGStructuredTLMessageAction : TLMessageAction
+
+@property (nonatomic, strong) TGTLDynamicObject *action;
+
+@end
+
 @interface TLMessage$modernMessageService : TLMessage
 
 @property (nonatomic) int32_t flags;

@@ -40,6 +40,11 @@ static const CGFloat OGMaterialPlayerCoverPixelLimit = 1024.0f;
             [playerView.delegate materialPlayer:playerView performAction:action.toNSString() payload:nativePayload != nil ? nativePayload : @{}];
         });
 
+        QObject::connect(_player, &OGMaterialPlayer::paletteChanged, _player, [playerView]
+        {
+            [playerView.delegate materialPlayer:playerView performAction:OGMaterialPlayerActionPaletteChanged payload:@{}];
+        });
+
         _hostWindow = OGMaterialEngine::hostWindowForView(self);
         _quickView = new QQuickView(engine->qmlEngine(), _hostWindow);
         QObject::connect(_quickView, &QQuickWindow::sceneGraphError, _player, [](QQuickWindow::SceneGraphError, const QString &message)
@@ -117,6 +122,22 @@ static const CGFloat OGMaterialPlayerCoverPixelLimit = 1024.0f;
     QVariant allowed;
     QMetaObject::invokeMethod(rootItem, "sheetDragAllowedAt", Q_RETURN_ARG(QVariant, allowed), Q_ARG(QVariant, double(point.x)), Q_ARG(QVariant, double(point.y)));
     return allowed.toBool();
+}
+
+- (NSString *)elementAtPoint:(CGPoint)point
+{
+    QQuickItem *rootItem = _quickView->rootObject();
+    if (rootItem == nullptr)
+        return nil;
+    QVariant element;
+    QMetaObject::invokeMethod(rootItem, "elementAt", Q_RETURN_ARG(QVariant, element), Q_ARG(QVariant, double(point.x)), Q_ARG(QVariant, double(point.y)));
+    QString name = element.toString();
+    return name.isEmpty() ? nil : name.toNSString();
+}
+
+- (NSDictionary *)palette
+{
+    return OGMaterialObjectFromVariant(QVariant(_player->palette()));
 }
 
 - (void)setCoverImage:(UIImage *)image

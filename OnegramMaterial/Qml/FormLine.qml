@@ -13,20 +13,52 @@ Item {
     readonly property bool switchRow: cell.trailing === "switch"
     readonly property bool interactive: cell.enabledRow && (cell.selectable || switchRow)
 
+    readonly property bool tinted: cell.foreground.length > 0
+
+    readonly property bool expandable: switchRow && cell.buttonTitle.length > 0
+    readonly property bool decorated: cell.verified || expandable
+    readonly property bool leading: cell.trailing === "radio" || cell.trailing === "checkbox" || cell.avatarVisible || cell.image.length > 0 || cell.icon.length > 0
+
+    readonly property Component trailing: {
+        switch (cell.trailing) {
+        case "switch":
+            return switchComponent;
+        case "check":
+            return cell.on ? checkComponent : null;
+        case "progress":
+            return progressComponent;
+        case "button":
+            return editing ? null : buttonComponent;
+        case "accessory":
+            return editing ? null : accessoryComponent;
+        case "play":
+            return editing ? null : playComponent;
+        case "chevron":
+            return editing ? null : chevronComponent;
+        default:
+            return null;
+        }
+    }
+
     function activate() {
         if (root.interactive)
-            root.page.activate(root.cell, root.switchRow ? "toggle" : "select");
+            root.page.activate(root.cell, root.switchRow && !root.expandable ? "toggle" : "select");
     }
 
     implicitHeight: Math.max(cell.subtitle.length > 0 || cell.avatarVisible ? 60 : 52, content.implicitHeight + 16)
 
-    TouchRow {
+    MD.ItemDelegate {
+        id: touch
         objectName: "formLine_" + root.cell.key
         anchors.fill: parent
         visible: root.interactive || root.cell.holdable
-        corners: root.cell.corners
         longClickEnabled: root.cell.holdable
         contentItem: Item {}
+        background: MD.Ripple {
+            corners: root.cell.corners
+            interactionSource: touch.interactionSource
+            color: MD.Token.color.on_surface
+        }
         onClicked: root.activate()
         onLongClicked: root.page.activate(root.cell, "hold")
     }
@@ -46,7 +78,6 @@ Item {
             visible: active
             Layout.leftMargin: -8
             Layout.rightMargin: -8
-            Layout.alignment: Qt.AlignVCenter
             sourceComponent: MD.IconButton {
                 icon.name: MD.Token.icon.remove_circle
                 icon.color: MD.Token.color.error
@@ -54,16 +85,17 @@ Item {
             }
         }
 
-        FormLeading {
-            Layout.alignment: Qt.AlignVCenter
-            visible: present
-            cell: root.cell
-            page: root.page
+        Loader {
+            active: root.leading
+            visible: active
+            sourceComponent: FormLeading {
+                cell: root.cell
+                page: root.page
+            }
         }
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignVCenter
             spacing: 2
 
             RowLayout {
@@ -82,10 +114,10 @@ Item {
 
                 MD.Text {
                     Layout.fillWidth: true
-                    Layout.maximumWidth: root.cell.verified ? Math.ceil(implicitWidth) : -1
+                    Layout.maximumWidth: root.decorated ? Math.ceil(implicitWidth) : -1
                     text: root.cell.title
                     typescale: MD.Token.typescale.body_large
-                    color: root.page.toneColor(root.cell.tone, MD.Token.color.on_surface)
+                    color: root.tinted ? root.cell.foreground : root.page.toneColor(root.cell.tone, MD.Token.color.on_surface)
                     maximumLineCount: root.cell.avatarVisible ? 1 : 2
                     wrapMode: root.cell.avatarVisible ? Text.NoWrap : Text.Wrap
                     elide: Text.ElideRight
@@ -93,49 +125,78 @@ Item {
                 }
 
                 Loader {
-                    active: root.cell.verified
+                    active: root.decorated
                     visible: active
-                    sourceComponent: RowIcon {
-                        text: MD.Token.icon.verified
-                        size: 18
-                        color: MD.Token.color.primary
-                    }
-                }
-
-                Item {
-                    visible: root.cell.verified
                     Layout.fillWidth: true
+                    Layout.minimumWidth: implicitWidth
+                    sourceComponent: Row {
+                        spacing: 4
+
+                        RowIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: root.cell.verified
+                            text: MD.Token.icon.verified
+                            size: 18
+                            color: MD.Token.color.primary
+                        }
+
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: root.expandable
+                            leftPadding: 4
+                            spacing: 2
+
+                            MD.Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.cell.buttonTitle
+                                typescale: MD.Token.typescale.body_large
+                                color: MD.Token.color.on_surface
+                                wrapMode: Text.NoWrap
+                            }
+
+                            RowIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: MD.Token.icon[root.cell.accessoryIcon] ?? ""
+                                size: 20
+                                color: MD.Token.color.on_surface
+                            }
+                        }
+                    }
                 }
             }
 
-            MD.Text {
+            Loader {
+                active: root.cell.subtitle.length > 0
+                visible: active
                 Layout.fillWidth: true
-                visible: root.cell.subtitle.length > 0
-                text: root.cell.subtitle
-                typescale: MD.Token.typescale.body_medium
-                color: root.page.toneColor(root.cell.subtitleTone, MD.Token.color.on_surface_variant)
-                maximumLineCount: root.cell.avatarVisible ? 2 : 6
-                wrapMode: Text.Wrap
-                elide: Text.ElideRight
+                sourceComponent: MD.Text {
+                    text: root.cell.subtitle
+                    typescale: MD.Token.typescale.body_medium
+                    color: root.tinted ? root.cell.foreground : root.page.toneColor(root.cell.subtitleTone, MD.Token.color.on_surface_variant)
+                    maximumLineCount: root.cell.avatarVisible ? 2 : 6
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideRight
+                }
             }
         }
 
-        MD.Text {
-            visible: root.cell.value.length > 0
-            Layout.alignment: Qt.AlignVCenter
+        Loader {
+            active: root.cell.value.length > 0
+            visible: active
             Layout.maximumWidth: root.width * 0.42
-            text: root.cell.value
-            typescale: MD.Token.typescale.body_medium
-            color: root.page.toneColor(root.cell.valueTone, MD.Token.color.on_surface_variant)
-            maximumLineCount: 1
-            wrapMode: Text.NoWrap
-            elide: Text.ElideRight
+            sourceComponent: MD.Text {
+                text: root.cell.value
+                typescale: MD.Token.typescale.body_medium
+                color: root.page.toneColor(root.cell.valueTone, MD.Token.color.on_surface_variant)
+                maximumLineCount: 1
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
         }
 
         Loader {
             active: root.cell.valueImage.length > 0
             visible: active
-            Layout.alignment: Qt.AlignVCenter
             Layout.preferredWidth: 24
             Layout.preferredHeight: 24
             sourceComponent: Image {
@@ -148,7 +209,6 @@ Item {
         Loader {
             active: root.cell.badge.length > 0
             visible: active
-            Layout.alignment: Qt.AlignVCenter
             sourceComponent: UnreadBadge {
                 size: 20
                 forced: true
@@ -157,92 +217,15 @@ Item {
         }
 
         Loader {
-            active: root.switchRow
+            active: root.trailing !== null
             visible: active
-            Layout.alignment: Qt.AlignVCenter
-            sourceComponent: MD.Switch {
-                checked: root.cell.on
-                enabled: root.cell.enabledRow
-                icon.name: root.cell.locked ? MD.Token.icon.lock : ""
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: root.activate()
-                }
-            }
-        }
-
-        Loader {
-            active: root.cell.trailing === "check" && root.cell.on
-            visible: active
-            Layout.alignment: Qt.AlignVCenter
-            sourceComponent: RowIcon {
-                text: MD.Token.icon.check
-                size: 24
-                color: MD.Token.color.primary
-            }
-        }
-
-        Loader {
-            active: root.cell.trailing === "progress"
-            visible: active
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: 24
-            Layout.preferredHeight: 24
-            sourceComponent: MD.CircularIndicator {
-                running: true
-            }
-        }
-
-        Loader {
-            active: root.cell.trailing === "button" && !root.editing
-            visible: active
-            Layout.alignment: Qt.AlignVCenter
-            sourceComponent: MD.Button {
-                mdState.type: MD.Enum.BtFilledTonal
-                text: root.cell.buttonTitle
-                onClicked: root.page.activate(root.cell, "accessory")
-            }
-        }
-
-        Loader {
-            active: root.cell.trailing === "accessory" && !root.editing
-            visible: active
-            Layout.alignment: Qt.AlignVCenter
-            Layout.rightMargin: -8
-            sourceComponent: MD.IconButton {
-                icon.name: MD.Token.icon[root.cell.accessoryIcon] ?? MD.Token.icon.more_vert
-                onClicked: root.page.activate(root.cell, "accessory")
-            }
-        }
-
-        Loader {
-            active: root.cell.trailing === "play" && !root.editing
-            visible: active
-            Layout.alignment: Qt.AlignVCenter
-            sourceComponent: RowIcon {
-                text: MD.Token.icon.play_arrow
-                fill: true
-                size: 24
-                color: MD.Token.color.primary
-            }
-        }
-
-        Loader {
-            active: root.cell.trailing === "chevron" && !root.editing
-            visible: active
-            Layout.alignment: Qt.AlignVCenter
-            sourceComponent: RowIcon {
-                text: MD.Token.icon.chevron_right
-                size: 20
-                color: MD.Token.color.on_surface_variant
-            }
+            Layout.rightMargin: root.cell.trailing === "accessory" ? -8 : 0
+            sourceComponent: root.trailing
         }
 
         Loader {
             active: root.editing && root.cell.movable
             visible: active
-            Layout.alignment: Qt.AlignVCenter
             sourceComponent: RowIcon {
                 text: MD.Token.icon.drag_handle
                 size: 24
@@ -258,6 +241,84 @@ Item {
                     onCanceled: root.page.endDrag()
                 }
             }
+        }
+    }
+
+    Component {
+        id: switchComponent
+
+        FormSwitch {
+            checked: root.cell.on
+            locked: root.cell.locked
+            enabled: root.cell.enabledRow
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    if (root.interactive)
+                        root.page.activate(root.cell, "toggle");
+                }
+            }
+        }
+    }
+
+    Component {
+        id: checkComponent
+
+        RowIcon {
+            text: MD.Token.icon.check
+            size: 24
+            color: MD.Token.color.primary
+        }
+    }
+
+    Component {
+        id: progressComponent
+
+        MD.CircularIndicator {
+            implicitWidth: 24
+            implicitHeight: 24
+            running: true
+        }
+    }
+
+    Component {
+        id: buttonComponent
+
+        MD.Button {
+            mdState.type: MD.Enum.BtFilledTonal
+            text: root.cell.buttonTitle
+            onClicked: root.page.activate(root.cell, "accessory")
+        }
+    }
+
+    Component {
+        id: accessoryComponent
+
+        MD.IconButton {
+            icon.name: MD.Token.icon[root.cell.accessoryIcon] ?? MD.Token.icon.more_vert
+            onClicked: root.page.activate(root.cell, "accessory")
+        }
+    }
+
+    Component {
+        id: playComponent
+
+        RowIcon {
+            text: MD.Token.icon.play_arrow
+            fill: true
+            size: 24
+            color: root.tinted ? root.cell.foreground : MD.Token.color.primary
+        }
+    }
+
+    Component {
+        id: chevronComponent
+
+        RowIcon {
+            text: MD.Token.icon.chevron_right
+            size: 20
+            color: MD.Token.color.on_surface_variant
         }
     }
 }

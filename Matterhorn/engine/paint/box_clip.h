@@ -2,6 +2,7 @@
 
 #include "layout/box.h"
 #include "paint/display_list.h"
+#include "paint/style_values.h"
 
 #include <math.h>
 
@@ -52,6 +53,39 @@ struct RoundedClip {
     }
 };
 
+inline RoundedClip insetClip(const Rect& outer, const Radii& radii, float left, float top, float right, float bottom)
+{
+    const Rect rect { outer.x + left, outer.y + top, outer.width - left - right, outer.height - top - bottom };
+    const Radii inner {
+        fmaxf(0, radii.topLeftX - left), fmaxf(0, radii.topLeftY - top),
+        fmaxf(0, radii.topRightX - right), fmaxf(0, radii.topRightY - top),
+        fmaxf(0, radii.bottomRightX - right), fmaxf(0, radii.bottomRightY - bottom),
+        fmaxf(0, radii.bottomLeftX - left), fmaxf(0, radii.bottomLeftY - bottom)
+    };
+    return { rect, inner.constrained(rect.width, rect.height) };
+}
+
+inline RoundedClip contentClip(const layout::Box& box, const Rect& borderBox)
+{
+    const auto outer = radiiFor(box.computed(), borderBox.width, borderBox.height).constrained(borderBox.width, borderBox.height);
+    return insetClip(borderBox, outer, (box.border.left + box.padding.left).toFloat(), (box.border.top + box.padding.top).toFloat(),
+        (box.border.right + box.padding.right).toFloat(), (box.border.bottom + box.padding.bottom).toFloat());
+}
+
+inline bool hasClipRectangle(const layout::Box& box)
+{
+    const css::Value* clip = box.isOutOfFlow() ? box.computed().visual().clip.get() : nullptr;
+    return clip && clip->kind == css::ValueKind::Function;
+}
+
+inline RoundedClip clipRectangle(const layout::Box& box, float x, float y)
+{
+    const css::Value* sides = box.computed().visual().clip.get()->items();
+    const auto side = [&](u32 index, float automatic) { return sides[index].isKeyword() ? automatic : lengthOf(sides[index], 0); };
+    const float top = side(0, 0), right = side(1, box.width.toFloat()), bottom = side(2, box.height.toFloat()), left = side(3, 0);
+    return { { x + left, y + top, fmaxf(0, right - left), fmaxf(0, bottom - top) }, {} };
+}
+
 inline RoundedClip overflowClip(const layout::Box& box, float x, float y)
 {
     const float left = box.border.left.toFloat(), right = box.border.right.toFloat();
@@ -60,14 +94,7 @@ inline RoundedClip overflowClip(const layout::Box& box, float x, float y)
     const auto outer = radiiFor(box.computed(), width, height).constrained(width, height);
     if (box.has(layout::kBoxClippedTableSpan) && !box.has(layout::kBoxClipsOverflow))
         return { { x, y, width, height }, outer };
-    const Rect rect { x + left, y + top, width - left - right, height - top - bottom };
-    const Radii radii {
-        fmaxf(0, outer.topLeftX - left), fmaxf(0, outer.topLeftY - top),
-        fmaxf(0, outer.topRightX - right), fmaxf(0, outer.topRightY - top),
-        fmaxf(0, outer.bottomRightX - right), fmaxf(0, outer.bottomRightY - bottom),
-        fmaxf(0, outer.bottomLeftX - left), fmaxf(0, outer.bottomLeftY - bottom)
-    };
-    return { rect, radii.constrained(rect.width, rect.height) };
+    return insetClip({ x, y, width, height }, outer, left, top, right, bottom);
 }
 
 }

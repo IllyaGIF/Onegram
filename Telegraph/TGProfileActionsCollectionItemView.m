@@ -4,6 +4,11 @@
 
 #import "TGProfileActionsCollectionItem.h"
 #import "TGPresentation.h"
+#import "TGMaterialDesign.h"
+#import "../OnegramPlatform/OGPlatformMaterial.h"
+#import "../OnegramPlatform/OGPlatformText.h"
+#import "../OnegramUI/Material/OGMaterialRipple.h"
+#import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
 const CGFloat TGProfileActionsCollectionItemViewHeight = 60.0f;
@@ -17,8 +22,28 @@ static const CGFloat TGProfileActionTelegramButtonSpacing = 10.0f;
 static const CGFloat TGProfileActionTelegramHorizontalInset = 9.0f;
 static const NSUInteger TGProfileActionTelegramColumnCount = 2;
 
+static const CGFloat TGProfileActionMaterialContainerHeight = 56.0f;
+static const CGFloat TGProfileActionMaterialPressedRadius = 12.0f;
+static const CGFloat TGProfileActionMaterialLabelTop = 62.0f;
+static const CGFloat TGProfileActionMaterialLabelHeight = 20.0f;
+static const CGFloat TGProfileActionMaterialHeight = 82.0f;
+static const CGFloat TGProfileActionMaterialSideInset = 12.0f;
+static const CGFloat TGProfileActionMaterialSpacing = 12.0f;
+static const CGFloat TGProfileActionMaterialMinimumSpacing = 8.0f;
+static const CGFloat TGProfileActionMaterialMinimumWidth = 64.0f;
+static const CGFloat TGProfileActionMaterialMinimumFontScale = 0.8f;
+static const CGFloat TGProfileActionMaterialSpringDamping = 0.6f;
+static const CGFloat TGProfileActionMaterialSpringStiffness = 800.0f;
+
+static bool TGProfileActionsUseTelegramStyle(void)
+{
+    return [TGPresentation classicTelegramStyle] && ![TGMaterialDesign profileButtonsEnabled];
+}
+
 CGFloat TGProfileActionsCollectionItemViewHeightForCount(NSUInteger count)
 {
+    if ([TGMaterialDesign profileButtonsEnabled])
+        return TGProfileActionMaterialHeight;
     if (![TGPresentation classicTelegramStyle])
         return TGProfileActionsCollectionItemViewHeight;
     NSUInteger rowCount = MAX((NSUInteger)1, (count + TGProfileActionTelegramColumnCount - 1) / TGProfileActionTelegramColumnCount);
@@ -341,6 +366,7 @@ UIImage *TGProfileActionSettingsIconImage(TGProfileActionIcon icon, UIColor *bac
     UIImageView *_telegramBackgroundView;
     UIImage *_telegramNormalImage;
     UIImage *_telegramHighlightedImage;
+    OGMaterialRippleView *_rippleView;
 }
 
 @property (nonatomic, strong) TGProfileAction *action;
@@ -423,12 +449,48 @@ UIImage *TGProfileActionSettingsIconImage(TGProfileActionIcon icon, UIColor *bac
     _titleLabel.textColor = tintColor;
     _iconView.image = tintColor == nil ? nil : TGProfileActionGlyphImage(_action.icon, tintColor);
     [self updateTelegramAppearanceWithPresentation:presentation];
+    [self updateMaterialAppearanceWithPresentation:presentation tintColor:tintColor];
     [self updateBackground];
+}
+
+- (bool)usesMaterialLayout
+{
+    return _buttonStyle == nil && [TGMaterialDesign profileButtonsEnabled];
+}
+
+- (void)updateMaterialAppearanceWithPresentation:(TGPresentation *)presentation tintColor:(UIColor *)tintColor
+{
+    bool material = [self usesMaterialLayout];
+    if (material && _rippleView == nil)
+    {
+        _rippleView = [[OGMaterialRippleView alloc] init];
+        [self insertSubview:_rippleView aboveSubview:_backgroundView];
+        [_rippleView trackControl:self];
+    }
+    _rippleView.hidden = !material;
+    if (!material)
+        return;
+    _rippleView.rippleColor = [tintColor ?: [UIColor blackColor] colorWithAlphaComponent:0.1f];
+    _titleLabel.font = TGMediumSystemFontOfSize(14.0f);
+    if (!_action.destructive && !_action.selected)
+        _titleLabel.textColor = presentation.pallete.collectionMenuTextColor;
+}
+
+- (void)setMaterialPressed:(bool)pressed
+{
+    CGFloat restingRadius = TGProfileActionMaterialContainerHeight / 2.0f;
+    CGFloat targetRadius = pressed ? TGProfileActionMaterialPressedRadius : restingRadius;
+    for (UIView *view in @[_backgroundView, _rippleView])
+    {
+        CALayer *presentationLayer = (CALayer *)view.layer.presentationLayer;
+        CGFloat currentRadius = presentationLayer != nil ? presentationLayer.cornerRadius : view.layer.cornerRadius;
+        OGPlatformAnimateLayerWithSpring(view.layer, @"cornerRadius", currentRadius, targetRadius, TGProfileActionMaterialSpringDamping, TGProfileActionMaterialSpringStiffness);
+    }
 }
 
 - (void)updateTelegramAppearanceWithPresentation:(TGPresentation *)presentation
 {
-    bool telegramStyle = [TGPresentation classicTelegramStyle];
+    bool telegramStyle = TGProfileActionsUseTelegramStyle();
     _telegramNormalImage = telegramStyle ? [presentation.images classicActionButtonImageHighlighted:false] : nil;
     _telegramHighlightedImage = telegramStyle ? [presentation.images classicActionButtonImageHighlighted:true] : nil;
     if (telegramStyle && _telegramBackgroundView == nil)
@@ -450,17 +512,41 @@ UIImage *TGProfileActionSettingsIconImage(TGProfileActionIcon icon, UIColor *bac
 
 - (void)setHighlighted:(BOOL)highlighted
 {
+    bool changed = self.highlighted != highlighted;
     [super setHighlighted:highlighted];
+    if (changed && [self usesMaterialLayout] && _rippleView != nil)
+        [self setMaterialPressed:highlighted];
     [self updateBackground];
 }
 
 - (void)updateBackground
 {
-    _backgroundView.backgroundColor = self.highlighted ? _highlightedBackgroundColor : _normalBackgroundColor;
+    _backgroundView.backgroundColor = self.highlighted && ![self usesMaterialLayout] ? _highlightedBackgroundColor : _normalBackgroundColor;
     bool telegramStyle = _telegramNormalImage != nil;
     _telegramBackgroundView.image = self.highlighted ? _telegramHighlightedImage : _telegramNormalImage;
     _titleLabel.highlighted = telegramStyle && self.highlighted;
     _titleLabel.shadowColor = telegramStyle && !self.highlighted ? UIColorRGBA(0xffffff, 0.45f) : nil;
+}
+
+- (void)layoutMaterialContent
+{
+    CGFloat width = self.bounds.size.width;
+    CGRect containerFrame = CGRectMake(0.0f, 0.0f, width, TGProfileActionMaterialContainerHeight);
+    _iconView.transform = CGAffineTransformIdentity;
+    _titleLabel.transform = CGAffineTransformIdentity;
+    _backgroundView.frame = containerFrame;
+    _rippleView.frame = containerFrame;
+    _rippleView.hidden = false;
+    if (!self.highlighted)
+    {
+        _backgroundView.layer.cornerRadius = TGProfileActionMaterialContainerHeight / 2.0f;
+        _rippleView.layer.cornerRadius = TGProfileActionMaterialContainerHeight / 2.0f;
+    }
+    _iconView.frame = CGRectMake(CGFloor((width - TGProfileActionGlyphSide) / 2.0f), (TGProfileActionMaterialContainerHeight - TGProfileActionGlyphSide) / 2.0f, TGProfileActionGlyphSide, TGProfileActionGlyphSide);
+    _titleLabel.frame = CGRectMake(0.0f, TGProfileActionMaterialLabelTop, width, TGProfileActionMaterialLabelHeight);
+    CGFloat naturalWidth = MAX(1.0f, OGPlatformTextSize(_titleLabel.text, TGMediumSystemFontOfSize(14.0f), CGSizeMake(CGFLOAT_MAX, TGProfileActionMaterialLabelHeight), UILineBreakModeTailTruncation).width);
+    CGFloat scale = MAX(TGProfileActionMaterialMinimumFontScale, MIN(1.0f, width / naturalWidth));
+    _titleLabel.font = TGMediumSystemFontOfSize(floor(14.0f * scale * 2.0f) / 2.0f);
 }
 
 - (void)layoutSubviews
@@ -476,6 +562,12 @@ UIImage *TGProfileActionSettingsIconImage(TGProfileActionIcon icon, UIColor *bac
         _titleLabel.frame = CGRectMake(6.0f, CGFloor((bounds.size.height - 20.0f) / 2.0f), MAX(0.0f, bounds.size.width - 12.0f), 20.0f);
         return;
     }
+    if ([self usesMaterialLayout])
+    {
+        [self layoutMaterialContent];
+        return;
+    }
+    _rippleView.hidden = true;
     _backgroundView.frame = bounds;
     CGFloat radius = _buttonStyle != nil ? MIN(bounds.size.width, bounds.size.height) * .5f : 10.0f;
     NSNumber *requested = _buttonStyle[@"corner_radius"];
@@ -604,6 +696,23 @@ UIImage *TGProfileActionSettingsIconImage(TGProfileActionIcon icon, UIColor *bac
         _actionSelected(button.action);
 }
 
+- (void)layoutMaterialButtons
+{
+    NSUInteger count = _buttons.count;
+    CGFloat left = TGProfileActionMaterialSideInset + self.safeAreaInset.left;
+    CGFloat availableWidth = MAX(0.0f, self.bounds.size.width - left - TGProfileActionMaterialSideInset - self.safeAreaInset.right);
+    CGFloat spacing = TGProfileActionMaterialSpacing;
+    if (count > 1)
+        spacing = MAX(TGProfileActionMaterialMinimumSpacing, MIN(spacing, (availableWidth - TGProfileActionMaterialMinimumWidth * count) / (count - 1)));
+    CGFloat step = (availableWidth + spacing) / count;
+    [_buttons enumerateObjectsUsingBlock:^(UIView *button, NSUInteger index, __unused BOOL *stop)
+    {
+        CGFloat minX = CGFloor(left + step * index);
+        CGFloat maxX = CGFloor(left + step * (index + 1) - spacing);
+        button.frame = CGRectMake(minX, 0.0f, MAX(0.0f, maxX - minX), _buttonStyle == nil ? TGProfileActionMaterialHeight : TGProfileActionsCollectionItemViewHeight);
+    }];
+}
+
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -613,6 +722,11 @@ UIImage *TGProfileActionSettingsIconImage(TGProfileActionIcon icon, UIColor *bac
         return;
 
     CGRect bounds = self.bounds;
+    if ([TGMaterialDesign profileButtonsEnabled])
+    {
+        [self layoutMaterialButtons];
+        return;
+    }
     if ([TGPresentation classicTelegramStyle])
     {
         CGFloat telegramLeft = TGProfileActionTelegramHorizontalInset + self.safeAreaInset.left;

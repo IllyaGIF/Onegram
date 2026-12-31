@@ -15,9 +15,12 @@
 @property (nonatomic, strong) ASHandle *interfaceHandle;
 @property (nonatomic, copy) void (^toggled)(bool value, TGSwitchCollectionItem *item);
 @property (nonatomic, copy) void (^restrictedPressed)(TGSwitchCollectionItem *item);
+@property (nonatomic, copy) void (^selected)(TGSwitchCollectionItem *item);
 
 @property (nonatomic, strong) NSString *title;
 @property (nonatomic, strong) NSString *descriptionText;
+@property (nonatomic, strong) NSString *counterText;
+@property (nonatomic) bool isExpanded;
 @property (nonatomic) bool isOn;
 @property (nonatomic) bool isEnabled;
 @property (nonatomic) bool isRestricted;

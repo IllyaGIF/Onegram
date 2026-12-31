@@ -29,6 +29,7 @@ TouchRow {
 
     readonly property bool hasUnread: unread > 0 || unreadMark
     readonly property bool saved: kind === "saved"
+    readonly property bool archive: kind === "archive"
     readonly property bool showsKind: secret || kind === "channel" || kind === "group"
     readonly property bool showsMentions: mentions > 0
     readonly property bool showsPin: pinned && !hasUnread && !showsMentions
@@ -43,6 +44,8 @@ TouchRow {
     onClicked: host.shell.trigger("openChat", { "key": root.key })
 
     onLongClicked: {
+        if (root.archive)
+            return;
         const origin = root.mapToItem(null, 0, 0);
         host.shell.trigger("chatActions", {
             "key": root.key,
@@ -76,6 +79,7 @@ TouchRow {
             initials: root.initials
             colorIndex: root.colorIndex
             saved: root.saved
+            archive: root.archive
             online: root.online
         }
 
@@ -190,7 +194,7 @@ TouchRow {
             count: root.unread
             forced: root.unreadMark && root.unread === 0
             label: root.unread > 0 ? (root.unread > 999 ? Math.floor(root.unread / 1000) + "K" : String(root.unread)) : ""
-            muted: root.muted
+            muted: root.muted || root.archive
         }
 
         RowIcon {

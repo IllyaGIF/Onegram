@@ -1,4 +1,5 @@
 #import "TGInstantPageLayout.h"
+#import "TGEmojiText.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -779,7 +780,7 @@ static CGFloat OGCompatDistanceThreshold(NSDictionary *counts, int32_t group, in
         }
         
         CGContextSetTextPosition(context, lineOrigin.x, lineOrigin.y + lineFrame.size.height);
-        CTLineDraw(line->_line, context);
+        TGEmojiTextDrawLine(line->_line, context);
         
         if (line.strikeRuns != nil) {
             for (TGInstantPageTextStrikethroughItem *item in line.strikeRuns) {
@@ -1207,7 +1208,7 @@ static NSArray *OGCompatLineDecorations(NSAttributedString *string, NSString *at
         lineSpacingFactor = [lineSpacingFactorAttribute floatValue];
     }
     
-    CTTypesetterRef typesetter = OGPlatformTextCreateTypesetter((__bridge CFAttributedStringRef)string);
+    CTTypesetterRef typesetter = OGPlatformTextCreateTypesetter((__bridge CFAttributedStringRef)TGEmojiTextCoreTextString(string));
     if (typesetter != nil) {
         NSAssert(font != nil, @"font != nil");
         CGFloat fontAscent = font.ascender;

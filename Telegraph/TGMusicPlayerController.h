@@ -1,5 +1,7 @@
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
+#import "TGMusicPlayer.h"
+
 @class TGPresentation;
 @class TGMusicPlayerItem;
 @class TGMaterialMusicPlayerMiniView;
@@ -16,6 +18,7 @@
 
 + (void)presentQueueActionForItem:(TGMusicPlayerItem *)item queued:(bool)queued inController:(TGViewController *)controller;
 + (NSString *)queueLabelForPosition:(NSUInteger)position;
++ (NSArray *)orderedItemsForPlaylist:(TGMusicPlayerPlaylist *)playlist orderType:(TGMusicPlayerOrderType)orderType;
 + (void)presentActionsInController:(TGViewController *)controller statusDisposable:(SMetaDisposable *)statusDisposable sourceView:(UIView *)sourceView sourceRect:(CGRect (^)(void))sourceRect dismiss:(void (^)(void))dismiss;
 
 @end

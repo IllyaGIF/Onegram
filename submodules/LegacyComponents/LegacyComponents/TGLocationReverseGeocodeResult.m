@@ -2,47 +2,21 @@
 
 @implementation TGLocationReverseGeocodeResult
 
-+ (TGLocationReverseGeocodeResult *)reverseGeocodeResultWithDictionary:(NSDictionary *)dictionary
+#if !defined(ONEGRAM_ARMV6)
+
++ (TGLocationReverseGeocodeResult *)reverseGeocodeResultWithPlacemark:(CLPlacemark *)placemark
 {
     TGLocationReverseGeocodeResult *result = [[TGLocationReverseGeocodeResult alloc] init];
-    
-    for (NSDictionary *component in dictionary[@"address_components"])
-    {
-        NSArray *types = component[@"types"];
-        __unused NSString *shortName = component[@"short_name"];
-        NSString *longName = component[@"long_name"];
-        
-        if ([types containsObject:@"country"])
-        {
-            result->_country = longName;
-            result->_countryAbbr = shortName;
-        }
-        else if ([types containsObject:@"administrative_area_level_1"])
-        {
-            result->_state = longName;
-            result->_stateAbbr = shortName;
-        }
-        else if ([types containsObject:@"locality"])
-        {
-            result->_city = longName;
-        }
-        else if ([types containsObject:@"sublocality"])
-        {
-            result->_district = longName;
-        }
-        else if ([types containsObject:@"neighborhood"])
-        {
-            if (result->_district.length == 0)
-                result->_district = longName;
-        }
-        else if ([types containsObject:@"route"])
-        {
-            result->_street = longName;
-        }
-    }
-    
+    result->_country = placemark.country;
+    result->_countryAbbr = placemark.ISOcountryCode;
+    result->_state = placemark.administrativeArea;
+    result->_city = placemark.locality;
+    result->_district = placemark.subLocality;
+    result->_street = placemark.thoroughfare;
     return result;
 }
+
+#endif
 
 - (NSString *)displayAddress
 {

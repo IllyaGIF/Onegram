@@ -11,13 +11,15 @@
 #import "TGCollectionItem.h"
 #import "TGCollectionItemView.h"
 #import "TGCollectionMenuSection.h"
-#import "TGCollectionMultilineInputItem.h"
+#import "TGFormattedInputItem.h"
 #import "TGCheckCollectionItem.h"
 #import "TGSwitchCollectionItem.h"
 #import "TGHeaderCollectionItem.h"
 #import "TGCommentCollectionItem.h"
 #import "TGCustomActionSheet.h"
 #import "TGCustomAlertView.h"
+#import "TGPrivacyExceptionsController.h"
+#import "TGPrivacyRule.h"
 #import "TGStoriesSignals.h"
 #import "TGTLDynamic.h"
 #import "TGStoryItem.h"
@@ -28,6 +30,7 @@
 #endif
 #import "TGStoriesStore.h"
 #import "TGStoryScheduler.h"
+#import "TGVariantCollectionItem.h"
 #import "TGPickerSheet.h"
 #import "TGUploadFileSignals.h"
 #import "TGTelegraph.h"
@@ -396,18 +399,23 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
 {
     TGStoryItem *_editingStory;
     bool _mediaReplaced;
-    bool _privacyChanged;
     UIImage *_image;
     NSString *_videoPath;
     AVAsset *_videoAsset;
     TGVideoEditAdjustments *_videoAdjustments;
     TGStoryPrivacy _privacy;
+    NSArray *_excludedPeerIds;
+    NSArray *_selectedPeerIds;
+    TGStoryAudience *_initialAudience;
 
     TGStoryComposerPreviewItem *_previewItem;
-    TGCollectionMultilineInputItem *_captionItem;
+    TGFormattedInputItem *_captionItem;
     TGCheckCollectionItem *_everyoneItem;
     TGCheckCollectionItem *_contactsItem;
     TGCheckCollectionItem *_closeFriendsItem;
+    TGCheckCollectionItem *_selectedItem;
+    TGVariantCollectionItem *_audiencePeersItem;
+    TGCollectionMenuSection *_audienceSection;
     TGSwitchCollectionItem *_pinnedItem;
 
     TGPickerSheet *_pickerSheet;
@@ -523,20 +531,14 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
         [self commonInitWithPreview:previewImage];
         [self setTitleText:TGLocalized(@"OnegramStories.EditStory")];
         [self setRightBarButtonItem:[[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Done") style:UIBarButtonItemStyleDone target:self action:@selector(saveEditPressed)] animated:false];
-        _captionItem.text = story.caption ?: @"";
+        [_captionItem setText:story.caption ?: @"" entities:story.captionEntities];
         _pinnedItem.isOn = story.pinned;
-        if (story.selectedContacts)
-        {
-            _everyoneItem.isChecked = false;
-            _contactsItem.isChecked = false;
-            _closeFriendsItem.isChecked = false;
-        }
-        else if (story.closeFriends)
-            [self setPrivacy:TGStoryPrivacyCloseFriends];
-        else if (story.contacts)
-            [self setPrivacy:TGStoryPrivacyContacts];
+        _initialAudience = story.audience ?: [self audienceFromStoryFlags:story];
+        if (_initialAudience.privacy == TGStoryPrivacySelected)
+            _selectedPeerIds = _initialAudience.peerIds;
         else
-            [self setPrivacy:TGStoryPrivacyEveryone];
+            _excludedPeerIds = _initialAudience.peerIds;
+        [self setPrivacy:_initialAudience.privacy];
         NSMutableArray *items = [[NSMutableArray alloc] init];
         if ([UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera])
             [items addObject:[[TGButtonCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramStories.ReplaceWithCamera") action:@selector(replaceWithCameraPressed)]];
@@ -654,11 +656,14 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
         return;
     [self.view endEditing:true];
     NSString *caption = _captionItem.text ?: @"";
-    bool captionChanged = ![caption isEqualToString:story.caption ?: @""];
-    NSNumber *privacy = _privacyChanged ? @(_privacy) : nil;
+    NSArray *captionEntities = _captionItem.entities;
+    bool captionChanged = _captionItem.edited;
+    TGStoryAudience *audience = [self audience];
+    if ([audience isEqual:_initialAudience])
+        audience = nil;
     bool pinned = _pinnedItem.isOn;
     bool pinnedChanged = pinned != story.pinned;
-    if (!_mediaReplaced && !captionChanged && privacy == nil && !pinnedChanged)
+    if (!_mediaReplaced && !captionChanged && audience == nil && !pinnedChanged)
     {
         [self finishEditingWithStories:@[] changed:false];
         return;
@@ -675,7 +680,7 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
         TGTLDynamicObject *inputMedia = [media isKindOfClass:[TGTLDynamicObject class]] ? media : nil;
         if (mediaReplaced && inputMedia == nil)
             return [SSignal fail:nil];
-        return [TGStoriesSignals editStoryId:storyId peerId:peerId media:inputMedia caption:captionChanged ? caption : nil privacy:privacy];
+        return [TGStoriesSignals editStoryId:storyId peerId:peerId media:inputMedia caption:captionChanged ? caption : nil entities:captionEntities audience:audience];
     }];
     if (pinnedChanged)
     {
@@ -734,9 +739,16 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
     _previewItem = [[TGStoryComposerPreviewItem alloc] init];
     _previewItem.image = preview;
 
-    _captionItem = [[TGCollectionMultilineInputItem alloc] init];
+    _captionItem = [[TGFormattedInputItem alloc] init];
     _captionItem.placeholder = TGLocalized(@"OnegramStories.CaptionPlaceholder");
-    _captionItem.maxLength = 2048;
+    _captionItem.maxLength = TGStoryCaptionMaxLength;
+    __weak TGStoryComposerController *weakSelf = self;
+    _captionItem.heightChanged = ^
+    {
+        __strong TGStoryComposerController *strongSelf = weakSelf;
+        [strongSelf.collectionLayout invalidateLayout];
+        [strongSelf.collectionView layoutSubviews];
+    };
 
     TGCollectionMenuSection *previewSection = [[TGCollectionMenuSection alloc] initWithItems:@[_previewItem]];
     previewSection.insets = UIEdgeInsetsMake(8.0f, 0.0f, 8.0f, 0.0f);
@@ -746,12 +758,16 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
     _everyoneItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramStories.PrivacyEveryone") action:@selector(everyonePressed)];
     _contactsItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramStories.PrivacyContacts") action:@selector(contactsPressed)];
     _closeFriendsItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramStories.PrivacyCloseFriends") action:@selector(closeFriendsPressed)];
-    [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
+    _selectedItem = [[TGCheckCollectionItem alloc] initWithTitle:TGLocalized(@"Story.Privacy.CategorySelectedContacts") action:@selector(selectedPressed)];
+    _audiencePeersItem = [[TGVariantCollectionItem alloc] initWithTitle:@"" action:@selector(audiencePeersPressed)];
+    _audienceSection = [[TGCollectionMenuSection alloc] initWithItems:@[
         [[TGHeaderCollectionItem alloc] initWithTitle:[TGLocalized(@"OnegramStories.WhoCanSee") uppercaseString]],
         _everyoneItem,
         _contactsItem,
-        _closeFriendsItem
-    ]]];
+        _closeFriendsItem,
+        _selectedItem
+    ]];
+    [self.menuSections addSection:_audienceSection];
 
     _pinnedItem = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramStories.KeepOnProfile") isOn:true];
     [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
@@ -831,23 +847,89 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
     _everyoneItem.isChecked = privacy == TGStoryPrivacyEveryone;
     _contactsItem.isChecked = privacy == TGStoryPrivacyContacts;
     _closeFriendsItem.isChecked = privacy == TGStoryPrivacyCloseFriends;
+    _selectedItem.isChecked = privacy == TGStoryPrivacySelected;
+    [self updateAudiencePeersItem];
+}
+
+- (TGStoryAudience *)audienceFromStoryFlags:(TGStoryItem *)story
+{
+    TGStoryPrivacy privacy = TGStoryPrivacyEveryone;
+    if (story.selectedContacts)
+        privacy = TGStoryPrivacySelected;
+    else if (story.closeFriends)
+        privacy = TGStoryPrivacyCloseFriends;
+    else if (story.contacts)
+        privacy = TGStoryPrivacyContacts;
+    return [[TGStoryAudience alloc] initWithPrivacy:privacy peerIds:nil];
+}
+
+- (TGStoryAudience *)audience
+{
+    return [[TGStoryAudience alloc] initWithPrivacy:_privacy peerIds:_privacy == TGStoryPrivacySelected ? _selectedPeerIds : _excludedPeerIds];
+}
+
+- (void)updateAudiencePeersItem
+{
+    NSUInteger currentIndex = [_audienceSection.items indexOfObject:_audiencePeersItem];
+    bool visible = _privacy != TGStoryPrivacyCloseFriends;
+    if (visible)
+    {
+        bool selected = _privacy == TGStoryPrivacySelected;
+        NSArray *peerIds = selected ? _selectedPeerIds : _excludedPeerIds;
+        TGPrivacyRule *peers = [[TGPrivacyRule alloc] initWithAudience:TGPrivacyAudienceContacts allowedPeerIds:nil disallowedPeerIds:peerIds allowsPremium:false allowsBots:false allowsCloseFriends:false];
+        _audiencePeersItem.title = TGLocalized(selected ? @"Story.Privacy.CategorySelectedContacts" : @"Story.Privacy.ExcludedPeople");
+        _audiencePeersItem.variant = [peers disallowedSummary];
+    }
+    if (visible == (currentIndex != NSNotFound))
+        return;
+    NSUInteger sectionIndex = [self.menuSections.sections indexOfObject:_audienceSection];
+    if (sectionIndex == NSNotFound)
+        return;
+    [self.menuSections beginRecordingChanges];
+    if (visible)
+        [self.menuSections insertItem:_audiencePeersItem toSection:sectionIndex atIndex:_audienceSection.items.count];
+    else
+        [self.menuSections deleteItemFromSection:sectionIndex atIndex:currentIndex];
+    [self.menuSections commitRecordedChanges:self.collectionView];
+}
+
+- (void)selectedPressed
+{
+    [self setPrivacy:TGStoryPrivacySelected];
+    if (_selectedPeerIds.count == 0)
+        [self audiencePeersPressed];
+}
+
+- (void)audiencePeersPressed
+{
+    [self.view endEditing:true];
+    bool selected = _privacy == TGStoryPrivacySelected;
+    __weak TGStoryComposerController *weakSelf = self;
+    [TGPrivacyExceptionsController openFromController:self title:TGLocalized(selected ? @"Story.Privacy.CategorySelectedContacts" : @"Story.Privacy.ExcludedPeople") peerIds:selected ? _selectedPeerIds : _excludedPeerIds category:TGPrivacyPeersCategoryNone categorySelected:false changed:^(NSArray *peerIds, __unused bool categorySelected)
+    {
+        __strong TGStoryComposerController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        if (selected)
+            strongSelf->_selectedPeerIds = peerIds;
+        else
+            strongSelf->_excludedPeerIds = peerIds;
+        [strongSelf updateAudiencePeersItem];
+    }];
 }
 
 - (void)everyonePressed
 {
-    _privacyChanged = true;
     [self setPrivacy:TGStoryPrivacyEveryone];
 }
 
 - (void)contactsPressed
 {
-    _privacyChanged = true;
     [self setPrivacy:TGStoryPrivacyContacts];
 }
 
 - (void)closeFriendsPressed
 {
-    _privacyChanged = true;
     [self setPrivacy:TGStoryPrivacyCloseFriends];
 }
 
@@ -863,7 +945,8 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
 
     int64_t peerId = TGTelegraphInstance.clientUserId;
     NSString *caption = _captionItem.text;
-    TGStoryPrivacy privacy = _privacy;
+    NSArray *captionEntities = _captionItem.entities;
+    TGStoryAudience *audience = [self audience];
     bool pinned = _pinnedItem.isOn;
     NSArray *stickers = _stickers;
 
@@ -872,7 +955,7 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
     {
         publishSignal = [TGStoryUploadedPhotoSignal(_image) mapToSignal:^SSignal *(TLInputFile *file)
         {
-            return [TGStoriesSignals sendPhotoStoryWithFile:file stickers:stickers peerId:peerId caption:caption privacy:privacy period:TGStoryComposerDefaultPeriod pinned:pinned];
+            return [TGStoriesSignals sendPhotoStoryWithFile:file stickers:stickers peerId:peerId caption:caption entities:captionEntities audience:audience period:TGStoryComposerDefaultPeriod pinned:pinned];
         }];
     }
     else if (_videoPath != nil || _videoAsset != nil)
@@ -885,7 +968,7 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
             TGStoryMovieInfo(path, &duration, &dimensions);
             return [TGStoryUploadedVideoSignal(path, sourcePath) mapToSignal:^SSignal *(TLInputFile *file)
             {
-                return [TGStoriesSignals sendVideoStoryWithFile:file thumbnail:nil stickers:stickers duration:MIN(duration, TGStoryComposerMaxVideoDuration) dimensions:dimensions peerId:peerId caption:caption privacy:privacy period:TGStoryComposerDefaultPeriod pinned:pinned];
+                return [TGStoriesSignals sendVideoStoryWithFile:file thumbnail:nil stickers:stickers duration:MIN(duration, TGStoryComposerMaxVideoDuration) dimensions:dimensions peerId:peerId caption:caption entities:captionEntities audience:audience period:TGStoryComposerDefaultPeriod pinned:pinned];
             }];
         }];
     }
@@ -937,8 +1020,9 @@ static NSMutableSet *TGStoryComposerActiveLaunchers(void)
     TGScheduledStory *story = [[TGScheduledStory alloc] init];
     story.video = _image == nil;
     story.caption = _captionItem.text;
+    story.captionEntities = _captionItem.entities;
     story.stickers = [_stickers filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"class == %@", [TGDocumentMediaAttachment class]]];
-    story.privacy = _privacy;
+    story.audience = [self audience];
     story.period = TGStoryComposerDefaultPeriod;
     story.pinned = _pinnedItem.isOn;
     story.date = date;

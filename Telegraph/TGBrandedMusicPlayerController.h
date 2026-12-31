@@ -2,4 +2,6 @@
 
 @interface TGBrandedMusicPlayerController : TGViewController
 
+- (void)presentStyleEditor;
+
 @end

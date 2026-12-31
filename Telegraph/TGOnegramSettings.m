@@ -62,6 +62,11 @@ NSString *const TGOnegramSettingMessagesAnimatedStickers = @"Onegram.Messages.An
 NSString *const TGOnegramSettingMessagesReplyAuthorColor = @"Onegram.Messages.ReplyAuthorColor";
 NSString *const TGOnegramSettingMessagesDoubleTapIncoming = @"Onegram.Messages.DoubleTapIncoming";
 NSString *const TGOnegramSettingMessagesDoubleTapOutgoing = @"Onegram.Messages.DoubleTapOutgoing";
+NSString *const TGOnegramSettingRaiseToListen = @"Onegram.Messages.RaiseToListen";
+NSString *const TGOnegramSettingRaiseToRecord = @"Onegram.Messages.RaiseToRecord";
+NSString *const TGOnegramSettingPauseMusicOnRecording = @"Onegram.Messages.PauseMusicOnRecording";
+NSString *const TGOnegramSettingOpenStreetMap = @"Onegram.Messages.OpenStreetMap";
+NSString *const TGOnegramSettingSecretChatMapSource = @"Onegram.Messages.SecretChatMapSource";
 NSString *const TGOnegramSettingMessagesQuickReaction = @"Onegram.Messages.QuickReaction";
 NSString *const TGOnegramSettingMessagesEditedPencil = @"Onegram.Messages.EditedPencil";
 NSString *const TGOnegramSettingMessagesMenuScale = @"Onegram.Messages.MenuSize";
@@ -151,6 +156,28 @@ NSString *const TGOnegramSettingMessagesEmojiHints = @"Onegram.Messages.EmojiHin
 NSString *const TGOnegramSettingGhostIndicator = @"Onegram.Ghost.Indicator";
 NSString *const TGOnegramSettingGeneralStreamerAuto = @"Onegram.General.StreamerAuto";
 NSString *const TGOnegramSettingMediaFasterTransfers = @"Onegram.Media.FasterTransfers";
+NSString *const TGOnegramSettingGeneralBotAPIIds = @"Onegram.General.BotAPIIds";
+NSString *const TGOnegramSettingGeneralSharedMediaTab = @"Onegram.General.SharedMediaTab";
+NSString *const TGOnegramSettingGeneralInAppVibration = @"Onegram.General.InAppVibration";
+NSString *const TGOnegramSettingChatListArchivePull = @"Onegram.ChatList.ArchivePull";
+NSString *const TGOnegramSettingChatListRememberFolder = @"Onegram.ChatList.RememberFolder";
+NSString *const TGOnegramSettingMessagesHideShareButton = @"Onegram.Messages.HideShareButton";
+NSString *const TGOnegramSettingMessagesForwardCount = @"Onegram.Messages.ForwardCount";
+NSString *const TGOnegramSettingMessagesHideGreeting = @"Onegram.Messages.HideGreeting";
+NSString *const TGOnegramSettingMessagesStickerShape = @"Onegram.Messages.StickerShape";
+NSString *const TGOnegramSettingMessagesChatTranslate = @"Onegram.Messages.ChatTranslate";
+NSString *const TGOnegramSettingMessagesChatThemes = @"Onegram.Messages.ChatThemes";
+NSString *const TGOnegramSettingMessagesAdminShortcuts = @"Onegram.Messages.AdminShortcuts";
+NSString *const TGOnegramSettingMessagesNextChannel = @"Onegram.Messages.NextChannel";
+NSString *const TGOnegramSettingMessagesNextTopic = @"Onegram.Messages.NextTopic";
+NSString *const TGOnegramSettingMediaRoundZoom = @"Onegram.Media.RoundZoom";
+NSString *const TGOnegramSettingMediaHideCameraTile = @"Onegram.Media.HideCameraTile";
+NSString *const TGOnegramSettingMediaOriginalQuality = @"Onegram.Media.OriginalQuality";
+NSString *const TGOnegramSettingMediaFasterUploads = @"Onegram.Media.FasterUploads";
+NSString *const TGOnegramSettingAIEnabled = @"Onegram.AI.Enabled";
+NSString *const TGOnegramSettingPluginsPinned = @"Onegram.Plugins.Pinned";
+NSString *const TGOnegramSettingPluginsUnknownSources = @"Onegram.Plugins.UnknownSources";
+NSString *const TGOnegramSettingPluginsConfirmSensitive = @"Onegram.Plugins.ConfirmSensitive";
 NSString *const TGOnegramSettingPlayerLastFMScrobble = @"Onegram.Player.LastFMScrobble";
 NSString *const TGOnegramSettingMediaVideoAutoPiP = @"Onegram.Media.VideoAutoPiP";
 NSString *const TGOnegramSettingMediaVideoStartMuted = @"Onegram.Media.VideoStartMuted";
@@ -222,8 +249,102 @@ NSString *const TGOnegramSettingMessagesNoLinkPreview = @"Onegram.Messages.NoLin
 NSString *const TGOnegramSettingMessagesPollResultsFirst = @"Onegram.Messages.PollResultsFirst";
 NSString *const TGOnegramSettingMessagesPauseVoiceOnMinimize = @"Onegram.Messages.PauseVoiceOnMinimize";
 NSString *const TGOnegramSettingMessagesPauseRoundOnMinimize = @"Onegram.Messages.PauseRoundOnMinimize";
+NSString *const TGOnegramSettingMaterialLoading = @"Onegram.Material.Loading";
+NSString *const TGOnegramSettingMaterialSliders = @"Onegram.Material.Sliders";
+NSString *const TGOnegramSettingMaterialSwitches = @"Onegram.Material.Switches";
+NSString *const TGOnegramSettingMaterialChatHeader = @"Onegram.Material.ChatHeader";
+NSString *const TGOnegramSettingMaterialNavigationBar = @"Onegram.Material.NavigationBar";
+NSString *const TGOnegramSettingMaterialFloatingButton = @"Onegram.Material.FloatingButton";
+NSString *const TGOnegramSettingMaterialProfileButtons = @"Onegram.Material.ProfileButtons";
+NSString *const TGOnegramSettingMaterialChatLook = @"Onegram.Material.ChatLook";
+NSString *const TGOnegramSettingMaterialRotatingAvatars = @"Onegram.Material.RotatingAvatars";
 NSString *const TGOnegramSettingPlayerMaterial = @"Onegram.Player.Material";
 NSString *const TGOnegramSettingPlayerMaterialMini = @"Onegram.Player.MaterialMini";
+NSString *const TGOnegramSettingPlayerStyleCover = @"Onegram.PlayerStyle.Cover";
+NSString *const TGOnegramSettingPlayerStyleCoverSize = @"Onegram.PlayerStyle.CoverSize";
+NSString *const TGOnegramSettingPlayerStyleCoverRadius = @"Onegram.PlayerStyle.CoverRadius";
+NSString *const TGOnegramSettingPlayerStyleDiscSpin = @"Onegram.PlayerStyle.DiscSpin";
+NSString *const TGOnegramSettingPlayerStyleCoverSwipe = @"Onegram.PlayerStyle.CoverSwipe";
+NSString *const TGOnegramSettingPlayerStyleCoverExtend = @"Onegram.PlayerStyle.CoverExtend";
+NSString *const TGOnegramSettingPlayerStyleTitleAlign = @"Onegram.PlayerStyle.TitleAlign";
+NSString *const TGOnegramSettingPlayerStyleTitleSize = @"Onegram.PlayerStyle.TitleSize";
+NSString *const TGOnegramSettingPlayerStyleTitleAbove = @"Onegram.PlayerStyle.TitleAbove";
+NSString *const TGOnegramSettingPlayerStyleOrder = @"Onegram.PlayerStyle.Order";
+NSString *const TGOnegramSettingPlayerStyleShowActions = @"Onegram.PlayerStyle.ShowActions";
+NSString *const TGOnegramSettingPlayerStyleActionsStyle = @"Onegram.PlayerStyle.ActionsStyle";
+NSString *const TGOnegramSettingPlayerStyleShowModes = @"Onegram.PlayerStyle.ShowModes";
+NSString *const TGOnegramSettingPlayerStyleShowLike = @"Onegram.PlayerStyle.ShowLike";
+NSString *const TGOnegramSettingPlayerStyleShowSource = @"Onegram.PlayerStyle.ShowSource";
+NSString *const TGOnegramSettingPlayerStyleWavy = @"Onegram.PlayerStyle.Wavy";
+NSString *const TGOnegramSettingPlayerStyleControlsSize = @"Onegram.PlayerStyle.ControlsSize";
+NSString *const TGOnegramSettingPlayerStyleColors = @"Onegram.PlayerStyle.Colors";
+NSString *const TGOnegramSettingPlayerStyleBackground = @"Onegram.PlayerStyle.Background";
+NSString *const TGOnegramSettingPlayerStyleMiniCover = @"Onegram.PlayerStyle.MiniCover";
+NSString *const TGOnegramSettingPlayerStyleMiniShape = @"Onegram.PlayerStyle.MiniShape";
+NSString *const TGOnegramSettingPlayerStyleMiniProgress = @"Onegram.PlayerStyle.MiniProgress";
+NSString *const TGOnegramSettingPlayerStyleMiniColors = @"Onegram.PlayerStyle.MiniColors";
+NSString *const TGOnegramSettingPlayerStyleMiniCompact = @"Onegram.PlayerStyle.MiniCompact";
+NSString *const TGOnegramSettingPlayerStyleMiniArtist = @"Onegram.PlayerStyle.MiniArtist";
+NSString *const TGOnegramSettingPlayerStyleMiniPrevious = @"Onegram.PlayerStyle.MiniPrevious";
+NSString *const TGOnegramSettingPlayerStyleMiniNext = @"Onegram.PlayerStyle.MiniNext";
+NSString *const TGOnegramSettingPlayerStyleMiniClose = @"Onegram.PlayerStyle.MiniClose";
+NSString *const TGOnegramSettingClassicPlayerCover = @"Onegram.ClassicPlayer.Cover";
+NSString *const TGOnegramSettingClassicPlayerCoverSize = @"Onegram.ClassicPlayer.CoverSize";
+NSString *const TGOnegramSettingClassicPlayerCoverRadius = @"Onegram.ClassicPlayer.CoverRadius";
+NSString *const TGOnegramSettingClassicPlayerDiscSpin = @"Onegram.ClassicPlayer.DiscSpin";
+NSString *const TGOnegramSettingClassicPlayerCoverSwipe = @"Onegram.ClassicPlayer.CoverSwipe";
+NSString *const TGOnegramSettingClassicPlayerCoverFlow = @"Onegram.ClassicPlayer.CoverFlow";
+NSString *const TGOnegramSettingClassicPlayerCoverShrink = @"Onegram.ClassicPlayer.CoverShrink";
+NSString *const TGOnegramSettingClassicPlayerCoverFade = @"Onegram.ClassicPlayer.CoverFade";
+NSString *const TGOnegramSettingClassicPlayerColors = @"Onegram.ClassicPlayer.Colors";
+NSString *const TGOnegramSettingClassicPlayerBackground = @"Onegram.ClassicPlayer.Background";
+NSString *const TGOnegramSettingClassicPlayerTitleAbove = @"Onegram.ClassicPlayer.TitleAbove";
+NSString *const TGOnegramSettingClassicPlayerTitleAlign = @"Onegram.ClassicPlayer.TitleAlign";
+NSString *const TGOnegramSettingClassicPlayerTitleSize = @"Onegram.ClassicPlayer.TitleSize";
+NSString *const TGOnegramSettingClassicPlayerOrder = @"Onegram.ClassicPlayer.Order";
+NSString *const TGOnegramSettingClassicPlayerWavy = @"Onegram.ClassicPlayer.Wavy";
+NSString *const TGOnegramSettingClassicPlayerHandle = @"Onegram.ClassicPlayer.Handle";
+NSString *const TGOnegramSettingClassicPlayerTrackSize = @"Onegram.ClassicPlayer.TrackSize";
+NSString *const TGOnegramSettingClassicPlayerControlsSize = @"Onegram.ClassicPlayer.ControlsSize";
+NSString *const TGOnegramSettingClassicPlayerShowModes = @"Onegram.ClassicPlayer.ShowModes";
+NSString *const TGOnegramSettingClassicPlayerShowLyrics = @"Onegram.ClassicPlayer.ShowLyrics";
+NSString *const TGOnegramSettingClassicPlayerShowQueue = @"Onegram.ClassicPlayer.ShowQueue";
+NSString *const TGOnegramSettingClassicPlayerActionsStyle = @"Onegram.ClassicPlayer.ActionsStyle";
+NSString *const TGOnegramSettingClassicPlayerShowFormat = @"Onegram.ClassicPlayer.ShowFormat";
+NSString *const TGOnegramSettingClassicPlayerShowLike = @"Onegram.ClassicPlayer.ShowLike";
+NSString *const TGOnegramSettingClassicPlayerShowSearch = @"Onegram.ClassicPlayer.ShowSearch";
+NSString *const TGOnegramSettingClassicPlayerShowShare = @"Onegram.ClassicPlayer.ShowShare";
+NSString *const TGOnegramSettingClassicPlayerGlassButtons = @"Onegram.ClassicPlayer.GlassButtons";
+NSString *const TGOnegramSettingClassicPlayerGlassPanel = @"Onegram.ClassicPlayer.GlassPanel";
+NSString *const TGOnegramSettingClassicPlayerMiniCover = @"Onegram.ClassicPlayer.MiniCover";
+NSString *const TGOnegramSettingClassicPlayerMiniShape = @"Onegram.ClassicPlayer.MiniShape";
+NSString *const TGOnegramSettingClassicPlayerMiniProgress = @"Onegram.ClassicPlayer.MiniProgress";
+NSString *const TGOnegramSettingClassicPlayerMiniColors = @"Onegram.ClassicPlayer.MiniColors";
+NSString *const TGOnegramSettingClassicPlayerMiniAlign = @"Onegram.ClassicPlayer.MiniAlign";
+NSString *const TGOnegramSettingClassicPlayerMiniCompact = @"Onegram.ClassicPlayer.MiniCompact";
+NSString *const TGOnegramSettingClassicPlayerMiniArtist = @"Onegram.ClassicPlayer.MiniArtist";
+NSString *const TGOnegramSettingClassicPlayerMiniPrevious = @"Onegram.ClassicPlayer.MiniPrevious";
+NSString *const TGOnegramSettingClassicPlayerMiniNext = @"Onegram.ClassicPlayer.MiniNext";
+NSString *const TGOnegramSettingClassicPlayerMiniClose = @"Onegram.ClassicPlayer.MiniClose";
+NSString *const TGOnegramSettingClassicPlayerMiniGlassShape = @"Onegram.ClassicPlayer.MiniGlassShape";
+NSString *const TGOnegramSettingClassicPlayerMiniGlassTint = @"Onegram.ClassicPlayer.MiniGlassTint";
+NSString *const TGOnegramSettingBrandedPlayerCenter = @"Onegram.BrandedPlayer.Center";
+NSString *const TGOnegramSettingBrandedPlayerDisplay = @"Onegram.BrandedPlayer.Display";
+NSString *const TGOnegramSettingBrandedPlayerDisplayCover = @"Onegram.BrandedPlayer.DisplayCover";
+NSString *const TGOnegramSettingBrandedPlayerTitleAlign = @"Onegram.BrandedPlayer.TitleAlign";
+NSString *const TGOnegramSettingBrandedPlayerTime = @"Onegram.BrandedPlayer.Time";
+NSString *const TGOnegramSettingBrandedPlayerKnob = @"Onegram.BrandedPlayer.Knob";
+NSString *const TGOnegramSettingBrandedPlayerControlsSize = @"Onegram.BrandedPlayer.ControlsSize";
+NSString *const TGOnegramSettingBrandedPlayerShowModes = @"Onegram.BrandedPlayer.ShowModes";
+NSString *const TGOnegramSettingBrandedPlayerShowVolume = @"Onegram.BrandedPlayer.ShowVolume";
+NSString *const TGOnegramSettingBrandedPlayerShowRowIcon = @"Onegram.BrandedPlayer.ShowRowIcon";
+NSString *const TGOnegramSettingBrandedPlayerShowRowDuration = @"Onegram.BrandedPlayer.ShowRowDuration";
+NSString *const TGOnegramSettingBrandedPlayerMiniDisplay = @"Onegram.BrandedPlayer.MiniDisplay";
+NSString *const TGOnegramSettingBrandedPlayerMiniIcon = @"Onegram.BrandedPlayer.MiniIcon";
+NSString *const TGOnegramSettingBrandedPlayerMiniTime = @"Onegram.BrandedPlayer.MiniTime";
+NSString *const TGOnegramSettingBrandedPlayerMiniProgress = @"Onegram.BrandedPlayer.MiniProgress";
+NSString *const TGOnegramSettingBrandedPlayerMiniNext = @"Onegram.BrandedPlayer.MiniNext";
+NSString *const TGOnegramSettingBrandedPlayerMiniClose = @"Onegram.BrandedPlayer.MiniClose";
 
 typedef struct {
     NSInteger minimum;
@@ -402,7 +523,7 @@ bool TGOnegramSettingAffectsMessageAppearance(NSString *key)
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^
     {
-        keys = [[NSSet alloc] initWithObjects:TGOnegramSettingMessagesAnimatedEmoji, TGOnegramSettingMessagesAnimatedStickers, TGOnegramSettingMessagesStickerScale, TGOnegramSettingMessagesHideStickerTime, TGOnegramSettingMessagesReplyAuthorColor, TGOnegramSettingMessagesEditedPencil, TGOnegramSettingHistoryDeletedMarkText, TGOnegramSettingHistoryEditedMarkText, TGOnegramSettingFiltersAction, TGOnegramSettingMessagesWidePosts, TGOnegramSettingMessagesBubbleTails, nil];
+        keys = [[NSSet alloc] initWithObjects:TGOnegramSettingMessagesAnimatedEmoji, TGOnegramSettingMessagesAnimatedStickers, TGOnegramSettingMessagesStickerScale, TGOnegramSettingMessagesHideStickerTime, TGOnegramSettingMessagesReplyAuthorColor, TGOnegramSettingMessagesEditedPencil, TGOnegramSettingHistoryDeletedMarkText, TGOnegramSettingHistoryEditedMarkText, TGOnegramSettingFiltersAction, TGOnegramSettingMessagesWidePosts, TGOnegramSettingMessagesBubbleTails, TGOnegramSettingMessagesHideShareButton, TGOnegramSettingMessagesForwardCount, TGOnegramSettingMessagesStickerShape, nil];
     });
     return key != nil && [keys containsObject:key];
 }
@@ -410,6 +531,11 @@ bool TGOnegramSettingAffectsMessageAppearance(NSString *key)
 bool TGOnegramUsesExactNumbers(void)
 {
     return [TGOnegramSettings boolForKey:TGOnegramSettingGeneralExactNumbers];
+}
+
+bool TGOnegramHapticsEnabled(void)
+{
+    return [TGOnegramSettings boolForKey:TGOnegramSettingGeneralInAppVibration];
 }
 
 bool TGOnegramModernInterfaceAvailable(void)
@@ -545,6 +671,11 @@ NSString *TGOnegramExactCountString(int64_t count)
             TGOnegramSettingMessagesReplyAuthorColor: @false,
             TGOnegramSettingMessagesDoubleTapIncoming: @0,
             TGOnegramSettingMessagesDoubleTapOutgoing: @0,
+            TGOnegramSettingRaiseToListen: @true,
+            TGOnegramSettingRaiseToRecord: @true,
+            TGOnegramSettingPauseMusicOnRecording: @true,
+            TGOnegramSettingOpenStreetMap: @true,
+            TGOnegramSettingSecretChatMapSource: @0,
             TGOnegramSettingMessagesQuickReaction: @"❤️",
             TGOnegramSettingMessagesEditedPencil: @false,
             TGOnegramSettingMessagesMenuHiddenActions: @[],
@@ -633,7 +764,29 @@ NSString *TGOnegramExactCountString(int64_t count)
             TGOnegramSettingMessagesEmojiHints: @false,
             TGOnegramSettingGhostIndicator: @true,
             TGOnegramSettingGeneralStreamerAuto: @true,
-            TGOnegramSettingMediaFasterTransfers: @false,
+            TGOnegramSettingMediaFasterTransfers: @0,
+            TGOnegramSettingGeneralBotAPIIds: @0,
+            TGOnegramSettingGeneralSharedMediaTab: @0,
+            TGOnegramSettingGeneralInAppVibration: @true,
+            TGOnegramSettingChatListArchivePull: @false,
+            TGOnegramSettingChatListRememberFolder: @true,
+            TGOnegramSettingMessagesHideShareButton: @false,
+            TGOnegramSettingMessagesForwardCount: @false,
+            TGOnegramSettingMessagesHideGreeting: @false,
+            TGOnegramSettingMessagesStickerShape: @0,
+            TGOnegramSettingMessagesChatTranslate: @true,
+            TGOnegramSettingMessagesChatThemes: @true,
+            TGOnegramSettingMessagesAdminShortcuts: @true,
+            TGOnegramSettingMessagesNextChannel: @true,
+            TGOnegramSettingMessagesNextTopic: @true,
+            TGOnegramSettingMediaRoundZoom: @false,
+            TGOnegramSettingMediaHideCameraTile: @false,
+            TGOnegramSettingMediaOriginalQuality: @false,
+            TGOnegramSettingMediaFasterUploads: @true,
+            TGOnegramSettingAIEnabled: @true,
+            TGOnegramSettingPluginsPinned: @[],
+            TGOnegramSettingPluginsUnknownSources: @true,
+            TGOnegramSettingPluginsConfirmSensitive: @true,
             TGOnegramSettingPlayerLastFMScrobble: @false,
             TGOnegramSettingMediaVideoAutoPiP: @true,
             TGOnegramSettingMediaVideoStartMuted: @false,
@@ -705,8 +858,102 @@ NSString *TGOnegramExactCountString(int64_t count)
             TGOnegramSettingMessagesPollResultsFirst: @false,
             TGOnegramSettingMessagesPauseVoiceOnMinimize: @false,
             TGOnegramSettingMessagesPauseRoundOnMinimize: @false,
+            TGOnegramSettingMaterialLoading: @false,
+            TGOnegramSettingMaterialSliders: @false,
+            TGOnegramSettingMaterialSwitches: @false,
+            TGOnegramSettingMaterialChatHeader: @false,
+            TGOnegramSettingMaterialNavigationBar: @false,
+            TGOnegramSettingMaterialFloatingButton: @false,
+            TGOnegramSettingMaterialProfileButtons: @false,
+            TGOnegramSettingMaterialChatLook: @0,
+            TGOnegramSettingMaterialRotatingAvatars: OGDeviceTierCurrent() == OGDeviceTierLow ? @false : @true,
             TGOnegramSettingPlayerMaterial: @true,
-            TGOnegramSettingPlayerMaterialMini: @true
+            TGOnegramSettingPlayerMaterialMini: @true,
+            TGOnegramSettingPlayerStyleCover: @0,
+            TGOnegramSettingPlayerStyleCoverSize: @100,
+            TGOnegramSettingPlayerStyleCoverRadius: @28,
+            TGOnegramSettingPlayerStyleDiscSpin: @true,
+            TGOnegramSettingPlayerStyleCoverSwipe: @true,
+            TGOnegramSettingPlayerStyleCoverExtend: @true,
+            TGOnegramSettingPlayerStyleTitleAlign: @0,
+            TGOnegramSettingPlayerStyleTitleSize: @1,
+            TGOnegramSettingPlayerStyleTitleAbove: @false,
+            TGOnegramSettingPlayerStyleOrder: @"",
+            TGOnegramSettingPlayerStyleShowActions: @true,
+            TGOnegramSettingPlayerStyleActionsStyle: @0,
+            TGOnegramSettingPlayerStyleShowModes: @true,
+            TGOnegramSettingPlayerStyleShowLike: @true,
+            TGOnegramSettingPlayerStyleShowSource: @true,
+            TGOnegramSettingPlayerStyleWavy: @true,
+            TGOnegramSettingPlayerStyleControlsSize: @1,
+            TGOnegramSettingPlayerStyleColors: @0,
+            TGOnegramSettingPlayerStyleBackground: @0,
+            TGOnegramSettingPlayerStyleMiniCover: @0,
+            TGOnegramSettingPlayerStyleMiniShape: @0,
+            TGOnegramSettingPlayerStyleMiniProgress: @0,
+            TGOnegramSettingPlayerStyleMiniColors: @0,
+            TGOnegramSettingPlayerStyleMiniCompact: @false,
+            TGOnegramSettingPlayerStyleMiniArtist: @true,
+            TGOnegramSettingPlayerStyleMiniPrevious: @false,
+            TGOnegramSettingPlayerStyleMiniNext: @true,
+            TGOnegramSettingPlayerStyleMiniClose: @true,
+            TGOnegramSettingClassicPlayerCover: @0,
+            TGOnegramSettingClassicPlayerCoverSize: @100,
+            TGOnegramSettingClassicPlayerCoverRadius: @10,
+            TGOnegramSettingClassicPlayerDiscSpin: @true,
+            TGOnegramSettingClassicPlayerCoverSwipe: @true,
+            TGOnegramSettingClassicPlayerCoverFlow: @true,
+            TGOnegramSettingClassicPlayerCoverShrink: @true,
+            TGOnegramSettingClassicPlayerCoverFade: @true,
+            TGOnegramSettingClassicPlayerColors: @0,
+            TGOnegramSettingClassicPlayerBackground: @1,
+            TGOnegramSettingClassicPlayerTitleAbove: @false,
+            TGOnegramSettingClassicPlayerTitleAlign: @0,
+            TGOnegramSettingClassicPlayerTitleSize: @1,
+            TGOnegramSettingClassicPlayerOrder: @"",
+            TGOnegramSettingClassicPlayerWavy: @false,
+            TGOnegramSettingClassicPlayerHandle: @true,
+            TGOnegramSettingClassicPlayerTrackSize: @1,
+            TGOnegramSettingClassicPlayerControlsSize: @1,
+            TGOnegramSettingClassicPlayerShowModes: @true,
+            TGOnegramSettingClassicPlayerShowLyrics: @true,
+            TGOnegramSettingClassicPlayerShowQueue: @true,
+            TGOnegramSettingClassicPlayerActionsStyle: @0,
+            TGOnegramSettingClassicPlayerShowFormat: @true,
+            TGOnegramSettingClassicPlayerShowLike: @true,
+            TGOnegramSettingClassicPlayerShowSearch: @true,
+            TGOnegramSettingClassicPlayerShowShare: @true,
+            TGOnegramSettingClassicPlayerGlassButtons: @true,
+            TGOnegramSettingClassicPlayerGlassPanel: @false,
+            TGOnegramSettingClassicPlayerMiniCover: @0,
+            TGOnegramSettingClassicPlayerMiniShape: @0,
+            TGOnegramSettingClassicPlayerMiniProgress: @0,
+            TGOnegramSettingClassicPlayerMiniColors: @0,
+            TGOnegramSettingClassicPlayerMiniAlign: @0,
+            TGOnegramSettingClassicPlayerMiniCompact: @false,
+            TGOnegramSettingClassicPlayerMiniArtist: @true,
+            TGOnegramSettingClassicPlayerMiniPrevious: @false,
+            TGOnegramSettingClassicPlayerMiniNext: @false,
+            TGOnegramSettingClassicPlayerMiniClose: @true,
+            TGOnegramSettingClassicPlayerMiniGlassShape: @0,
+            TGOnegramSettingClassicPlayerMiniGlassTint: @0,
+            TGOnegramSettingBrandedPlayerCenter: @0,
+            TGOnegramSettingBrandedPlayerDisplay: @0,
+            TGOnegramSettingBrandedPlayerDisplayCover: @false,
+            TGOnegramSettingBrandedPlayerTitleAlign: @0,
+            TGOnegramSettingBrandedPlayerTime: @0,
+            TGOnegramSettingBrandedPlayerKnob: @true,
+            TGOnegramSettingBrandedPlayerControlsSize: @1,
+            TGOnegramSettingBrandedPlayerShowModes: @true,
+            TGOnegramSettingBrandedPlayerShowVolume: @true,
+            TGOnegramSettingBrandedPlayerShowRowIcon: @true,
+            TGOnegramSettingBrandedPlayerShowRowDuration: @true,
+            TGOnegramSettingBrandedPlayerMiniDisplay: @0,
+            TGOnegramSettingBrandedPlayerMiniIcon: @0,
+            TGOnegramSettingBrandedPlayerMiniTime: @0,
+            TGOnegramSettingBrandedPlayerMiniProgress: @false,
+            TGOnegramSettingBrandedPlayerMiniNext: @false,
+            TGOnegramSettingBrandedPlayerMiniClose: @true
         };
     });
     return defaults;
@@ -730,8 +977,8 @@ NSString *TGOnegramExactCountString(int64_t count)
             TGOnegramSettingMessagesBubbleRadius: TGOnegramSettingRangeValue(-1, 16),
             TGOnegramSettingMessagesStickerScale: TGOnegramSettingRangeValue(50, 130),
             TGOnegramSettingMessagesMenuScale: TGOnegramSettingRangeValue(70, 130),
-            TGOnegramSettingMessagesDoubleTapIncoming: TGOnegramSettingRangeValue(0, 5),
-            TGOnegramSettingMessagesDoubleTapOutgoing: TGOnegramSettingRangeValue(0, 6),
+            TGOnegramSettingMessagesDoubleTapIncoming: TGOnegramSettingRangeValue(0, 8),
+            TGOnegramSettingMessagesDoubleTapOutgoing: TGOnegramSettingRangeValue(0, 9),
             TGOnegramSettingAppearanceAvatarRoundness: TGOnegramSettingRangeValue(-1, 100),
             TGOnegramSettingAppearanceSnowfall: TGOnegramSettingRangeValue(-1, 1),
             TGOnegramSettingAppearanceNightSurface: TGOnegramSettingRangeValue(0, 5),
@@ -740,14 +987,56 @@ NSString *TGOnegramExactCountString(int64_t count)
             TGOnegramSettingFiltersAction: TGOnegramSettingRangeValue(0, 3),
             TGOnegramSettingHistoryLimit: TGOnegramSettingRangeValue(0, 3),
             TGOnegramSettingMediaSeekInterval: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingMediaFasterTransfers: TGOnegramSettingRangeValue(0, 2),
             TGOnegramSettingProxyNetworkRule: TGOnegramSettingRangeValue(0, 2),
             TGOnegramSettingMessagesSwipeAction: TGOnegramSettingRangeValue(0, 3),
             TGOnegramSettingChatListFolderTabStyle: TGOnegramSettingRangeValue(0, 2),
             TGOnegramSettingMediaRoundCamera: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingGeneralBotAPIIds: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingGeneralSharedMediaTab: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingMessagesStickerShape: TGOnegramSettingRangeValue(0, 2),
             TGOnegramSettingChannelBottomButton: TGOnegramSettingRangeValue(0, 3),
             TGOnegramSettingPlayerPitch: TGOnegramSettingRangeValue(-12, 12),
             TGOnegramSettingPlayerCrossfade: TGOnegramSettingRangeValue(0, 12),
-            TGOnegramSettingConfirmLinks: TGOnegramSettingRangeValue(0, 2)
+            TGOnegramSettingConfirmLinks: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingPlayerStyleCover: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingPlayerStyleCoverSize: TGOnegramSettingRangeValue(60, 100),
+            TGOnegramSettingPlayerStyleCoverRadius: TGOnegramSettingRangeValue(0, 48),
+            TGOnegramSettingPlayerStyleTitleAlign: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingPlayerStyleTitleSize: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingPlayerStyleActionsStyle: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingPlayerStyleControlsSize: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingPlayerStyleColors: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingPlayerStyleBackground: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingPlayerStyleMiniCover: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingPlayerStyleMiniShape: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingPlayerStyleMiniProgress: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingPlayerStyleMiniColors: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerCover: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingClassicPlayerCoverSize: TGOnegramSettingRangeValue(60, 100),
+            TGOnegramSettingClassicPlayerCoverRadius: TGOnegramSettingRangeValue(0, 48),
+            TGOnegramSettingClassicPlayerColors: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerBackground: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingClassicPlayerTitleAlign: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerTitleSize: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingClassicPlayerTrackSize: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingClassicPlayerControlsSize: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingClassicPlayerActionsStyle: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerMiniCover: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingClassicPlayerMiniShape: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingClassicPlayerMiniProgress: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingClassicPlayerMiniColors: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerMiniAlign: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerMiniGlassShape: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingClassicPlayerMiniGlassTint: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingBrandedPlayerCenter: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingBrandedPlayerDisplay: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingBrandedPlayerTitleAlign: TGOnegramSettingRangeValue(0, 1),
+            TGOnegramSettingBrandedPlayerTime: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingBrandedPlayerControlsSize: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingBrandedPlayerMiniDisplay: TGOnegramSettingRangeValue(0, 3),
+            TGOnegramSettingBrandedPlayerMiniIcon: TGOnegramSettingRangeValue(0, 2),
+            TGOnegramSettingBrandedPlayerMiniTime: TGOnegramSettingRangeValue(0, 2)
         };
     });
     return ranges;
@@ -986,6 +1275,15 @@ NSString *TGOnegramExactCountString(int64_t count)
 + (void)resetValueForKey:(NSString *)key
 {
     [self storeValue:nil forKey:key];
+}
+
++ (void)resetValuesForKeysWithPrefix:(NSString *)prefix
+{
+    for (NSString *key in [self defaults])
+    {
+        if ([key hasPrefix:prefix])
+            [self resetValueForKey:key];
+    }
 }
 
 + (NSMutableDictionary *)secretQueryForKey:(NSString *)key

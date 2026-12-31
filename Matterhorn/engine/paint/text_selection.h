@@ -13,6 +13,7 @@ struct TextSelection {
 
     Boundary start;
     Boundary end;
+    bool found { false };
 };
 
 struct TextSelectionOffsets {

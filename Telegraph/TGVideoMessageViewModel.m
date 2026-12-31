@@ -289,7 +289,7 @@
 
 - (bool)isPreviewableAtPoint:(CGPoint)point
 {
-    if (self.isSecret)
+    if (self.isSecret || [self isMediaCoveredBySpoiler])
         return false;
     
     return CGRectContainsPoint(self.imageModel.frame, point);

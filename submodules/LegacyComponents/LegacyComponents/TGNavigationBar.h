@@ -81,6 +81,7 @@ typedef enum {
 @property (nonatomic, strong) UIView<TGNavigationBarMusicPlayerView> *musicPlayerView;
 @property (nonatomic) bool minimizedMusicPlayer;
 @property (nonatomic, readonly) CGFloat musicPlayerHeight;
+@property (nonatomic, readonly) CGFloat visibleMusicPlayerHeight;
 @property (nonatomic, weak) UIView *musicPlayerHostView;
 @property (nonatomic) TGNavigationBarMusicPlayerLayout musicPlayerLayout;
 @property (nonatomic, copy) void (^musicPlayerCompactHeaderActivated)(void);

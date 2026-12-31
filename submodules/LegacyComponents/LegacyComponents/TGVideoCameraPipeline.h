@@ -30,6 +30,12 @@
 - (void)setCameraPosition:(AVCaptureDevicePosition)position;
 + (bool)cameraPositionChangeAvailable;
 
+- (void)setTorchEnabled:(bool)enabled;
++ (bool)torchAvailableForPosition:(AVCaptureDevicePosition)position;
+
+- (void)setZoomLevel:(CGFloat)zoomLevel;
++ (bool)zoomAvailableForPosition:(AVCaptureDevicePosition)position;
+
 @end
 
 

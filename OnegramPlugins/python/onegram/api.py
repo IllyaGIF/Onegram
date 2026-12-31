@@ -116,7 +116,7 @@ def menu_click(menu_type, plugin_id, item_id, context=None, long_press=False):
     return runtime.dispatcher().menu_click(menu_type, plugin_id, item_id, context or {}, bool(long_press))
 
 
-def open_settings(identifier):
+def open_settings(identifier, link_alias=None):
     from onegram import plugins
     record = plugins.manager().record(str(identifier))
     if record is None or not record.loaded or not record.has_settings():
@@ -128,13 +128,13 @@ def open_settings(identifier):
 
         def prepare():
             description = settings_ui.open_page(record.id)
-            native_views.post(lambda: settings.present(description), system=True)
+            native_views.post(lambda: settings.present(description, link_alias=link_alias), system=True)
 
         with scope.plugin(record):
             _core.run_in_background(prepare)
         return True
     from onegram.emulation import exteragram
-    return exteragram.open_plugin_settings(identifier)
+    return exteragram.open_plugin_settings(identifier, link_alias)
 
 
 def notification_event(identifier, event, payload):

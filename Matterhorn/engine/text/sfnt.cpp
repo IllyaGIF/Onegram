@@ -262,6 +262,8 @@ bool readFaceMetrics(const SfntFont& font, FaceMetrics& metrics)
     metrics.unitsPerEm = readU16(head.data + 18);
     if (metrics.unitsPerEm < 16 || metrics.unitsPerEm > 16384)
         return false;
+    const i32 boundsWidth = readI16(head.data + 40) - readI16(head.data + 36);
+    metrics.boundsWidth = boundsWidth > 0 ? static_cast<u16>(boundsWidth) : 0;
     SfntTable hhea = font.table(makeTag('h', 'h', 'e', 'a'));
     SfntTable os2 = font.table(makeTag('O', 'S', '/', '2'));
     SfntTable post = font.table(makeTag('p', 'o', 's', 't'));
@@ -287,6 +289,7 @@ bool readFaceMetrics(const SfntFont& font, FaceMetrics& metrics)
         typoGap = readI16(os2.data + 72);
         winAscent = static_cast<i16>(readU16(os2.data + 74));
         winDescent = static_cast<i16>(-static_cast<i32>(readU16(os2.data + 76)));
+        metrics.averageAdvance = readI16(os2.data + 2);
         metrics.subscriptOffset = readI16(os2.data + 16);
         metrics.superscriptOffset = readI16(os2.data + 24);
         metrics.strikeoutThickness = readI16(os2.data + 26);
@@ -327,8 +330,6 @@ bool describeFace(const SfntFont& font, FaceDescription& description)
     if (!readFaceMetrics(font, description.metrics))
         return false;
     readNames(font, description);
-    if (!description.names[kFaceNameFamily][0])
-        return false;
     SfntTable os2 = font.table(makeTag('O', 'S', '/', '2'));
     SfntTable head = font.table(makeTag('h', 'e', 'a', 'd'));
     float weight = 400;

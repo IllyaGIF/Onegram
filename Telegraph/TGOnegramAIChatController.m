@@ -19,7 +19,7 @@ static const NSUInteger TGOnegramAIChatContextLimit = 40;
     UIView *_inputBar;
     UITextField *_textField;
     UIButton *_sendButton;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     NSMutableArray *_messages;
     NSDictionary *_role;
     SMetaDisposable *_disposable;
@@ -99,7 +99,7 @@ static const NSUInteger TGOnegramAIChatContextLimit = 40;
     [_sendButton addTarget:self action:@selector(sendPressed) forControlEvents:UIControlEventTouchUpInside];
     [_inputBar addSubview:_sendButton];
 
-    _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:pallete.isDark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray];
+    _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:pallete.isDark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray];
     _activityIndicator.hidesWhenStopped = true;
     _activityIndicator.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [_inputBar addSubview:_activityIndicator];

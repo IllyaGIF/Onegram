@@ -8,6 +8,7 @@
 #import "TGOpenInAppItem.h"
 
 #import "TGLegacyComponentsContext.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGLocationUtils.h"
 
 @implementation TGOpenInMenu
 
@@ -116,6 +117,15 @@
                 buttonAction(strongController);
         }];
         [itemViews addObject:actionButton];
+    }
+    
+    if (location != nil && !directions)
+    {
+        [itemViews addObject:[[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Map.CopyCoordinates") type:TGMenuSheetButtonTypeDefault action:^
+        {
+            dismiss();
+            [TGLocationUtils copyCoordinate:CLLocationCoordinate2DMake(location.latitude, location.longitude)];
+        }]];
     }
     
     [itemViews addObject:[[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Common.Cancel") type:TGMenuSheetButtonTypeCancel action:dismiss]];

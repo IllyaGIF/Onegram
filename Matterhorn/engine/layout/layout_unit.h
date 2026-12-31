@@ -26,25 +26,33 @@ public:
 
     static constexpr LayoutUnit fromFloat(float value)
     {
-        return fromRaw(clampRaw(static_cast<i64>(value * kScale + (value >= 0 ? 0.5f : -0.5f))));
+        return fromRaw(truncateRaw(value * kScale + (value >= 0 ? 0.5f : -0.5f)));
+    }
+
+    static constexpr LayoutUnit fromFloatTruncated(float value)
+    {
+        const float scaled = value * kScale;
+        const float relative = (scaled < 0 ? -scaled : scaled) * kSerializationError;
+        const float lost = (relative < kLargestError ? relative : kLargestError) + kInterpolationError;
+        return fromRaw(truncateRaw(scaled < 0 ? scaled - lost : scaled + lost));
     }
 
     static constexpr LayoutUnit fromFloatFloor(float value)
     {
         float scaled = value * kScale;
-        i64 truncated = static_cast<i64>(scaled);
-        if (static_cast<float>(truncated) > scaled)
+        i32 truncated = truncateRaw(scaled);
+        if (truncated > kMinRaw && static_cast<float>(truncated) > scaled)
             --truncated;
-        return fromRaw(clampRaw(truncated));
+        return fromRaw(truncated);
     }
 
     static constexpr LayoutUnit fromFloatCeil(float value)
     {
         float scaled = value * kScale;
-        i64 truncated = static_cast<i64>(scaled);
-        if (static_cast<float>(truncated) < scaled)
+        i32 truncated = truncateRaw(scaled);
+        if (truncated < kMaxRaw && static_cast<float>(truncated) < scaled)
             ++truncated;
-        return fromRaw(clampRaw(truncated));
+        return fromRaw(truncated);
     }
 
     static constexpr LayoutUnit max() { return fromRaw(kMaxRaw); }
@@ -58,8 +66,16 @@ public:
     constexpr i32 ceil() const { return -((-m_raw) >> kShift); }
     constexpr bool isIndefinite() const { return m_raw == -kScale; }
 
-    constexpr LayoutUnit operator+(LayoutUnit other) const { return fromRaw(clampRaw(static_cast<i64>(m_raw) + other.m_raw)); }
-    constexpr LayoutUnit operator-(LayoutUnit other) const { return fromRaw(clampRaw(static_cast<i64>(m_raw) - other.m_raw)); }
+    constexpr LayoutUnit operator+(LayoutUnit other) const
+    {
+        i32 sum = 0;
+        return fromRaw(__builtin_add_overflow(m_raw, other.m_raw, &sum) ? (m_raw < 0 ? kMinRaw : kMaxRaw) : sum);
+    }
+    constexpr LayoutUnit operator-(LayoutUnit other) const
+    {
+        i32 difference = 0;
+        return fromRaw(__builtin_sub_overflow(m_raw, other.m_raw, &difference) ? (m_raw < 0 ? kMinRaw : kMaxRaw) : difference);
+    }
     constexpr LayoutUnit operator-() const { return fromRaw(m_raw == kMinRaw ? kMaxRaw : -m_raw); }
     constexpr LayoutUnit operator*(i32 factor) const { return fromRaw(clampRaw(static_cast<i64>(m_raw) * factor)); }
     constexpr LayoutUnit operator/(i32 divisor) const { return fromRaw(m_raw / divisor); }
@@ -75,6 +91,16 @@ public:
     constexpr bool operator>=(LayoutUnit other) const { return m_raw >= other.m_raw; }
 
 private:
+    static constexpr float kRawLimit = 2147483648.0f;
+    static constexpr float kSerializationError = 5e-6f;
+    static constexpr float kInterpolationError = 1e-3f;
+    static constexpr float kLargestError = 0.4f;
+
+    static constexpr i32 truncateRaw(float value)
+    {
+        return value >= kRawLimit ? kMaxRaw : value < -kRawLimit ? kMinRaw : static_cast<i32>(value);
+    }
+
     static constexpr i32 clampRaw(i64 value)
     {
         return value > kMaxRaw ? kMaxRaw : value < kMinRaw ? kMinRaw : static_cast<i32>(value);

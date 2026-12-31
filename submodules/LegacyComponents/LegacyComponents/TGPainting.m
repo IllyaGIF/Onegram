@@ -35,6 +35,7 @@
     GLuint _paintTextureName;
 
     TGPaintTexture *_brushTexture;
+    TGPaintTexture *_blurredTexture;
 
     TGPaintRenderState *_renderState;
     NSInteger _suppressChangesCounter;
@@ -107,6 +108,7 @@
         glDeleteTextures(1, &_textureName);
     
     [_brushTexture cleanResources];
+    [_blurredTexture cleanResources];
     
     TGPaintHasGLError();
     [EAGLContext setCurrentContext:nil];
@@ -214,6 +216,28 @@
     }];
 }
 
+- (void)setBlurredImage:(UIImage *)image
+{
+    [self performAsynchronouslyInContext:^
+    {
+        [_blurredTexture cleanResources];
+        _blurredTexture = image == nil ? nil : [TGPaintTexture textureWithImage:image forceRGB:true];
+    }];
+}
+
+- (bool)_paintsBlurWithErase:(bool)erase
+{
+    return !erase && _brush.blur && _blurredTexture != nil;
+}
+
+- (void)_bindBlurredTextureForShader:(TGPaintShader *)shader
+{
+    glUniform1i([shader uniformForKey:@"blurred"], 2);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, _blurredTexture.textureName);
+    glActiveTexture(GL_TEXTURE1);
+}
+
 - (void)commitStrokeWithColor:(UIColor *)color erase:(bool)erase
 {
     [self performAsynchronouslyInContext:^
@@ -230,12 +254,15 @@
             TGPaintShader *shader = erase ? [self shaderForKey:@"compositeWithEraseMask"] : [self shaderForKey:@"compositeWithMask"];
             if (_brush.lightSaber)
                 shader = [self shaderForKey:@"compositeWithMaskLight"];
+            bool blur = [self _paintsBlurWithErase:erase];
+            if (blur)
+                shader = [self shaderForKey:@"compositeWithMaskBlur"];
             glUseProgram(shader.program);
             
             glUniformMatrix4fv([shader uniformForKey:@"mvpMatrix"], 1, GL_FALSE, proj);
             glUniform1i([shader uniformForKey:@"texture"], 0);
             glUniform1i([shader uniformForKey:@"mask"], 1);
-            if (!erase)
+            if (!erase && !blur)
                 TGSetupColorUniform([shader uniformForKey:@"color"], color);
             
             glActiveTexture(GL_TEXTURE0);
@@ -244,6 +271,8 @@
             
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, self._paintTextureName);
+            if (blur)
+                [self _bindBlurredTextureForShader:shader];
             
             glBlendFunc(GL_ONE, GL_ZERO);
             
@@ -365,13 +394,16 @@
     TGPaintShader *shader = erase ? [self shaderForKey:@"blitWithEraseMask"] : [self shaderForKey:@"blitWithMask"];
     if (_brush.lightSaber)
         shader = [self shaderForKey:@"blitWithMaskLight"];
+    bool blur = [self _paintsBlurWithErase:erase];
+    if (blur)
+        shader = [self shaderForKey:@"blitWithMaskBlur"];
     
     glUseProgram(shader.program);
     
     glUniformMatrix4fv([shader uniformForKey:@"mvpMatrix"], 1, GL_FALSE, projection);
     glUniform1i([shader uniformForKey:@"texture"], 0);
     glUniform1i([shader uniformForKey:@"mask"], 1);
-    if (!erase)
+    if (!erase && !blur)
         TGSetupColorUniform([shader uniformForKey:@"color"], color);
     
     glActiveTexture(GL_TEXTURE0);
@@ -379,6 +411,8 @@
     
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, mask);
+    if (blur)
+        [self _bindBlurredTextureForShader:shader];
     
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     

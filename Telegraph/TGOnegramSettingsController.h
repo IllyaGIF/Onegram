@@ -1,5 +1,6 @@
 #import "TGCollectionMenuController.h"
 #import "TGVariantCollectionItem.h"
+#import "TGCheckCollectionItem.h"
 #import "../submodules/LegacyComponents/LegacyComponents/ActionStage.h"
 
 @class TGSwitchCollectionItem;
@@ -14,19 +15,33 @@
 
 @end
 
+@interface TGOnegramGroupCheckCollectionItem : TGCheckCollectionItem
+
+@property (nonatomic, copy) void (^pressed)(void);
+
+@end
+
 @interface TGOnegramSettingsController : TGCollectionMenuController <ASWatcher>
+
+@property (nonatomic, copy, readonly) NSString *settingsTitle;
 
 - (instancetype)initWithTitle:(NSString *)title;
 
 - (NSArray *)buildSections;
+- (NSArray *)searchableSections;
 - (void)rebuild;
 - (bool)rebuildsForSettingKey:(NSString *)key;
 - (void)settingDidChange:(NSString *)key;
+
+- (bool)focusItemWithLinkAlias:(NSString *)linkAlias;
+- (id)linkedItem:(TGCollectionItem *)item alias:(NSString *)alias;
+- (id)linkedItem:(TGCollectionItem *)item settingKey:(NSString *)key;
 
 - (TGCollectionMenuSection *)sectionWithHeader:(NSString *)header items:(NSArray *)items footer:(NSString *)footer;
 - (TGSwitchCollectionItem *)switchWithTitle:(NSString *)title key:(NSString *)key;
 - (TGSwitchCollectionItem *)switchWithTitle:(NSString *)title key:(NSString *)key description:(NSString *)description;
 - (TGSwitchCollectionItem *)switchWithTitle:(NSString *)title value:(bool)value toggled:(void (^)(bool value))toggled;
+- (NSArray *)switchGroupWithTitle:(NSString *)title alias:(NSString *)alias keys:(NSArray *)keys titles:(NSArray *)titles;
 - (TGOnegramActionCollectionItem *)choiceWithTitle:(NSString *)title key:(NSString *)key options:(NSArray *)options;
 - (TGOnegramActionCollectionItem *)choiceWithTitle:(NSString *)title key:(NSString *)key options:(NSArray *)options description:(NSString *)description;
 - (TGOnegramActionCollectionItem *)actionWithTitle:(NSString *)title variant:(NSString *)variant pressed:(void (^)(void))pressed;
@@ -42,3 +57,13 @@
 - (void)pushTextInputWithTitle:(NSString *)title text:(NSString *)text placeholder:(NSString *)placeholder secure:(bool)secure footer:(NSString *)footer completion:(void (^)(NSString *text))completion;
 
 @end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+NSString *TGOnegramSettingsLinkForAlias(NSString *alias);
+
+#ifdef __cplusplus
+}
+#endif

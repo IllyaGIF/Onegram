@@ -17,7 +17,8 @@ public:
     MpegTsMuxer(bool video, bool audio, Sink, void*);
     MpegTsContinuity continuity() const;
     bool setContinuity(const MpegTsContinuity&);
-    bool beginSegment();
+    bool beginSegment(bool continuesVideo = false);
+    static void writePadding(u8 (&packet)[188]);
     bool append(const CodedFrame&, bool audio);
 
 private:

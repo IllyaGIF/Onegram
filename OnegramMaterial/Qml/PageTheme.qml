@@ -11,11 +11,13 @@ QtObject {
         "dark": pageState.dark
     }
 
+    readonly property bool active: pageState.active ?? false
+
     readonly property color appBar: theme.appBar ?? MD.Token.color.surface
     readonly property color appBarText: theme.appBarText ?? MD.Token.color.on_surface
 
     function apply() {
-        if (root.theme.accent === undefined)
+        if (!root.active || root.theme.accent === undefined)
             return;
         const color = MD.Token.color;
         color.beginUpdate();
@@ -29,5 +31,6 @@ QtObject {
     }
 
     onThemeChanged: apply()
+    onActiveChanged: apply()
     Component.onCompleted: apply()
 }

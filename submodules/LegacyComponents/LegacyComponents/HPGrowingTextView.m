@@ -70,6 +70,7 @@ NSString *TGCustomEmojiAttributeName = @"TGCustomEmojiAttributeName";
 @end
 
 NSString *const TGOnegramInputFormatAttributeName = @"TGOnegramInputFormatAttributeName";
+NSString *const TGOnegramInputQuoteAttributeName = @"TGOnegramInputQuoteAttributeName";
 
 @implementation HPGrowingTextView
 
@@ -941,6 +942,19 @@ NSString *const TGOnegramInputFormatAttributeName = @"TGOnegramInputFormatAttrib
             [result addObject:[[TGMessageEntityPre alloc] initWithRange:range language:[format substringFromIndex:4]]];
         else if ([format hasPrefix:@"url:"] && format.length > 4)
             [result addObject:[[TGMessageEntityTextUrl alloc] initWithRange:range url:[format substringFromIndex:4]]];
+        else if ([format hasPrefix:@"date:"])
+        {
+            NSArray *components = [format componentsSeparatedByString:@":"];
+            int32_t date = components.count > 1 ? [components[1] intValue] : 0;
+            if (date != 0)
+                [result addObject:[[TGMessageEntityFormattedDate alloc] initWithRange:range date:date formatFlags:components.count > 2 ? [components[2] intValue] : 0]];
+        }
+    }];
+    
+    [string enumerateAttribute:TGOnegramInputQuoteAttributeName inRange:NSMakeRange(0, string.length) options:0 usingBlock:^(id value, NSRange range, __unused BOOL *stop)
+    {
+        if (value != nil && range.length != 0)
+            [result addObject:[[TGMessageEntityBlockquote alloc] initWithRange:range]];
     }];
 
     [result addObjectsFromArray:customEmojiEntities];

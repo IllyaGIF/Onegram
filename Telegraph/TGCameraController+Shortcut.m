@@ -32,6 +32,7 @@
     controller.isImportant = true;
     controller.shouldStoreCapturedAssets = true;
     controller.allowCaptions = true;
+    controller.allowsMediaSpoilers = true;
     
     TGCameraControllerWindow *controllerWindow = [[TGCameraControllerWindow alloc] initWithManager:[[TGLegacyComponentsContext shared] makeOverlayWindowManager] parentController:TGAppDelegateInstance.rootController contentController:controller];
     controllerWindow.hidden = false;
@@ -67,6 +68,8 @@
                 if ([type isEqualToString:@"editedPhoto"])
                 {
                     NSMutableDictionary *result = [[NSMutableDictionary alloc] init];
+                    if (dict[@"spoiler"] != nil)
+                        result[@"spoiler"] = dict[@"spoiler"];
                     result[@"type"] = @"image";
                     result[@"image"] = dict[@"image"];
                     if (caption.length > 0)
@@ -82,6 +85,8 @@
                 {
                     NSMutableDictionary *result = [[NSMutableDictionary alloc] init];
                     result[@"type"] = @"cameraVideo";
+                    if (dict[@"spoiler"] != nil)
+                        result[@"spoiler"] = dict[@"spoiler"];
                     result[@"url"] = dict[@"url"];
                     if (dict[@"adjustments"] != nil)
                         result[@"adjustments"] = dict[@"adjustments"];

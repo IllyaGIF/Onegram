@@ -12,6 +12,7 @@
 #import "TGUser.h"
 #import "TGLocationMapView.h"
 #import "TGLocationOptionsView.h"
+#import "TGOpenStreetMapOverlay.h"
 
 #import "TGMenuSheetController.h"
 #import "TGSearchBar.h"
@@ -20,6 +21,8 @@
 const MKCoordinateSpan TGLocationDefaultSpan = { 0.008, 0.008 };
 const CGFloat TGLocationMapClipHeight = 1600.0f;
 const CGFloat TGLocationMapInset = 100.0f;
+
+static NSString *const TGOpenStreetMapCopyrightURL = @"https://www.openstreetmap.org/copyright";
 
 @interface TGLocationTableView : UITableView
 
@@ -30,6 +33,7 @@ const CGFloat TGLocationMapInset = 100.0f;
     id<LegacyComponentsContext> _context;
     
     UIView *_mapClipView;
+    UIButton *_attributionButton;
     
     SVariable *_userLocation;
     SPipe *_userLocationPipe;
@@ -129,6 +133,9 @@ const CGFloat TGLocationMapInset = 100.0f;
     _mapView.showsUserLocation = true;
     [_mapViewWrapper addSubview:_mapView];
     
+    bool usesOpenStreetMap = !self.openStreetMapDisabled && [[LegacyComponentsGlobals provider] usesOpenStreetMap];
+    if (usesOpenStreetMap)
+        [_mapView addOpenStreetMapTiles];
     
     if (self.pallete.searchBarPallete.isDark)
     {
@@ -166,6 +173,7 @@ const CGFloat TGLocationMapInset = 100.0f;
         if (strongSelf != nil)
             [strongSelf userLocationButtonPressed];
     };
+    _optionsView.showsMapModes = !usesOpenStreetMap;
     [self.view addSubview:_optionsView];
     
     UIImage *edgeImage = TGComponentsImageNamed(@"LocationPanelEdge");
@@ -194,10 +202,40 @@ const CGFloat TGLocationMapInset = 100.0f;
     _edgeHighlightView.image = [edgeHighlightImage resizableImageWithCapInsets:UIEdgeInsetsMake(0.0f, 10.0f, 0.0f, 10.0f)];
     [_edgeView addSubview:_edgeHighlightView];
     
+    if (usesOpenStreetMap)
+        [self addMapAttribution];
+    
     self.scrollViewsForAutomaticInsetsAdjustment = @[ _tableView ];
     
     if (![self _updateControllerInset:false])
         [self controllerInsetUpdated:UIEdgeInsetsZero];
+}
+
+- (void)addMapAttribution
+{
+    _attributionButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _attributionButton.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.7f];
+    _attributionButton.titleLabel.font = TGSystemFontOfSize(10.0f);
+    [_attributionButton setTitle:TGLocalized(@"Map.OpenStreetMapAttribution") forState:UIControlStateNormal];
+    [_attributionButton setTitleColor:[UIColor colorWithWhite:0.2f alpha:1.0f] forState:UIControlStateNormal];
+    [_attributionButton addTarget:self action:@selector(attributionPressed) forControlEvents:UIControlEventTouchUpInside];
+    [_mapViewWrapper addSubview:_attributionButton];
+    [self layoutMapAttribution];
+}
+
+- (void)attributionPressed
+{
+    [[LegacyComponentsGlobals provider] openURL:[NSURL URLWithString:TGOpenStreetMapCopyrightURL]];
+}
+
+- (void)layoutMapAttribution
+{
+    if (_attributionButton == nil)
+        return;
+    
+    CGSize textSize = [_attributionButton.titleLabel sizeThatFits:CGSizeZero];
+    CGSize size = CGSizeMake(CGCeil(textSize.width) + 10.0f, CGCeil(textSize.height) + 6.0f);
+    _attributionButton.frame = CGRectMake(_mapViewWrapper.frame.size.width - size.width, CGRectGetMinY(_edgeView.frame) - size.height, size.width, size.height);
 }
 
 - (void)layoutControllerForSize:(CGSize)size duration:(NSTimeInterval)duration
@@ -329,6 +367,7 @@ const CGFloat TGLocationMapInset = 100.0f;
         _mapViewWrapper.frame = CGRectMake(0, TGLocationMapClipHeight - _tableViewTopInset, self.view.frame.size.width, _tableViewTopInset + 10.0f);
         _mapView.frame = CGRectMake(0, -TGLocationMapInset, self.view.frame.size.width, _tableViewTopInset + 2 * TGLocationMapInset + 10.0f);
         _edgeView.frame = CGRectMake(0.0f, _tableViewTopInset - 10.0f, _mapViewWrapper.frame.size.width, _edgeView.frame.size.height);
+        [self layoutMapAttribution];
         
         [self updateInsets];
     };
@@ -403,6 +442,10 @@ const CGFloat TGLocationMapInset = 100.0f;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
 - (MKOverlayView *)mapView:(MKMapView *)mapView viewForOverlay:(id <MKOverlay>)overlay
 {
+#if !defined(ONEGRAM_ARMV6)
+    if ([overlay isKindOfClass:[TGOpenStreetMapOverlay class]])
+        return [[TGOpenStreetMapOverlayView alloc] initWithOverlay:overlay];
+#endif
     if ([overlay isKindOfClass:[MKPolygon class]])
     {
         MKPolygonView *overlayView = [[MKPolygonView alloc] initWithPolygon:overlay];

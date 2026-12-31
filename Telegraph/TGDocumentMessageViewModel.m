@@ -277,6 +277,7 @@ static NSString *TGDocumentMessagePreviewUri(TGDocumentMediaAttachment *document
             int variant = 0;
             [_dateModel setText:[TGDateUtils stringForShortTime:(int)status.date daytimeVariant:&variant] daytimeVariant:variant];
             _messageViewsModel.count = status.viewCount.viewCount;
+            _messageViewsModel.forwardCount = status.viewCount.forwardCount;
             if (status.isEdited && _editedLabelModel == nil) {
                 _editedLabelModel = [[TGModernLabelViewModel alloc] initWithText:TGOnegramEditedLabel() textColor:_dateModel.textColor font:[TGModernDateViewModel dateFont] maxWidth:CGFLOAT_MAX];
                 [_infoModel addSubmodel:_editedLabelModel];
@@ -608,7 +609,7 @@ static NSString *TGDocumentMessagePreviewUri(TGDocumentMediaAttachment *document
         }
         if (needsContentsUpdate != NULL)
             *needsContentsUpdate = true;
-        CGFloat captionHeight = hasCaption ? _textModel.frame.size.height + 4.0f : (infoWidth > FLT_EPSILON ? _dateModel.frame.size.height + 3.0f : 0.0f);
+        CGFloat captionHeight = hasCaption ? _textModel.frame.size.height + [self timeRowSpacingForTextModel:_textModel] + 4.0f : (infoWidth > FLT_EPSILON ? _dateModel.frame.size.height + 3.0f : 0.0f);
         return CGSizeMake(containerSize.width, self.groupedLayout.dimensions.height + captionHeight);
     }
     CGSize textSize = CGSizeZero;
@@ -654,6 +655,7 @@ static NSString *TGDocumentMessagePreviewUri(TGDocumentMediaAttachment *document
     
     if (_textModel.text.length != 0 && ![_textModel.text isEqualToString:@" "]) {
         textSize = _textModel.frame.size;
+        textSize.height += [self timeRowSpacingForTextModel:_textModel];
         if (_imageModel != nil) {
             textSize.height += 2.0f;
         } else {

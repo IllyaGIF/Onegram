@@ -18,7 +18,9 @@ void requestProgress(u32 id, usize bytes = 0);
 void endRequest(u32 id, const char* result);
 bool startMonitor();
 void stopMonitor();
+void measure(u32 nav, StringView name, double start, double duration);
 void error(u32 nav, StringView message);
+void notice(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
 class Scope {
 public:

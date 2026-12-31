@@ -19,6 +19,7 @@ typedef enum {
 + (NSTimeInterval)callPreferredIOBufferDuration;
 
 - (id<SDisposable>)requestSessionWithType:(TGAudioSessionType)type interrupted:(void (^)())interrupted;
+- (id<SDisposable>)requestRecordingSessionMixedWithMusic:(TGAudioSessionType)type interrupted:(void (^)())interrupted;
 - (void)cancelCurrentSession;
 - (id<SDisposable>)suppressNotificationSounds;
 - (bool)notificationSoundsSuppressed;

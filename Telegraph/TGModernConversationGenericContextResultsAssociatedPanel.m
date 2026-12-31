@@ -375,6 +375,7 @@
         };
     }
     cell.pallete = self.pallete;
+    cell.peerId = _peerId;
     if (!_doNotBindContent) {
         [cell setResult:_results.results[indexPath.row]];
     }

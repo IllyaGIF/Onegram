@@ -24,9 +24,9 @@ struct ScenePlane {
     PixelRect tileArea(i32 column, i32 row, i32 size, float scale) const;
 };
 
-enum class SceneLayerKind : u8 { Clip, Surface, Plane };
+enum class SceneLayerKind : u8 { Clip, Surface, Plane, Live };
 
-enum class ScrollBindingKind : u8 { None, Scroller, Fixed, Sticky };
+enum class ScrollBindingKind : u8 { None, Scroller, Fixed, Sticky, Bottom };
 
 struct ScrollBinding {
     ScrollBindingKind kind { ScrollBindingKind::None };
@@ -38,6 +38,8 @@ struct ScrollBinding {
     u64 container { 0 };
     float containerX { 0 };
     float containerY { 0 };
+    bool followsBottom { false };
+    float revealedHeight { 0 };
 
     bool follows(u64 scroller) const { return kind != ScrollBindingKind::None && (port == scroller || (container && container == scroller)); }
     PlanePoint shift(float x, float y) const;
@@ -55,6 +57,8 @@ struct SceneLayer {
     Radii radii {};
     PlaneTransform motion;
     const SurfaceAnimation* animation { nullptr };
+    image::LiveSurface* live { nullptr };
+    u32 backdrop { 0 };
     ScrollBinding binding;
 };
 
@@ -78,15 +82,19 @@ public:
 struct SceneView {
     Rect visible {};
     float scale { 1 };
+    u32 canvasColor { 0 };
 };
 
 class Compositor {
 public:
+    ~Compositor() { reset(); }
+
     Ref<Scene> compose(const Ref<DisplayList>& list, float scrollX, float scrollY, const SceneView& view, u64 now);
     void reset();
     void reduceMemory(u64 now);
     u64 nextExpiry() const { return m_nextExpiry; }
     bool takeWithdrawnAnimations();
+    bool takeWithdrawnSurfaces();
     bool anchorsDetached() const { return m_anchorsDetached; }
 
 private:
@@ -119,6 +127,7 @@ private:
         bool carries;
         bool swept;
         float pixels;
+        bool followsBottom;
 
         bool anchored() const { return sticky || (command.flags & kSurfaceFixed); }
     };
@@ -129,6 +138,8 @@ private:
     void observe(u64 now);
     void selectSurfaces();
     void reportAnimations();
+    void countLiveSurface(image::Image* image);
+    void settleLiveSurfaces();
     Ref<Scene> build(const Ref<DisplayList>& list, float scrollX, float scrollY, const SceneView& view, float& cost, float& anchoredCost);
     i32 dearestSurface(float excess) const;
 
@@ -140,6 +151,11 @@ private:
     u64 m_nextSweep { 0 };
     u64 m_reducedUntil { 0 };
     bool m_withdrawn { false };
+    bool m_withdrawnSurfaces { false };
+    Vector<Ref<image::LiveSurface>, Pool::Raster> m_liveSurfaces;
+    Vector<Ref<image::LiveSurface>, Pool::Raster> m_requestedSurfaces;
+    Vector<const image::LiveSurface*, Pool::Raster> m_drawnSurfaces;
+    Vector<const image::LiveSurface*, Pool::Raster> m_repeatedSurfaces;
     bool m_reportPlanes { false };
     u64 m_nextPlaneReport { 0 };
     bool m_anchorsDetached { false };

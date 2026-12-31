@@ -5,7 +5,9 @@
 #import "TGAppDelegate.h"
 #import "TGTelegraph.h"
 #import "TGDatabase.h"
+#import "TGStoryMediaAttachment.h"
 #import "TGPollMediaAttachment.h"
+#import "TGStructuredMediaAttachment.h"
 
 NSString *const TGOnegramBookmarksDidChangeNotification = @"TGOnegramBookmarksDidChangeNotification";
 
@@ -150,6 +152,13 @@ static int64_t TGOnegramBookmarksCacheUserId = 0;
                 text = TGLocalized(@"Message.Location");
             else if ([attachment isKindOfClass:[TGContactMediaAttachment class]])
                 text = TGLocalized(@"Message.Contact");
+            else if ([attachment isKindOfClass:[TGStoryMediaAttachment class]])
+            {
+                text = TGLocalized(@"Message.Story");
+                break;
+            }
+            else if ([attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+                text = [(TGStructuredMediaAttachment *)attachment previewText];
             else if ([attachment isKindOfClass:[TGPollMediaAttachment class]])
                 text = ((TGPollMediaAttachment *)attachment).question;
             else if ([attachment isKindOfClass:[TGDocumentMediaAttachment class]])

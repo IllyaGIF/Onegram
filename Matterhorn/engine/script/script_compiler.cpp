@@ -7,7 +7,7 @@
 #include "platform/trace.h"
 #include "script/script_runtime.h"
 
-#include <quickjs.h>
+#include "js/js.h"
 #include <string.h>
 
 #if defined(__APPLE__)
@@ -156,6 +156,8 @@ void PreparedScript::release(PreparedScript* script)
 
 bool PreparedScript::compileInBackground(net::EventLoop& loop, net::Task completed, void* context, bool urgent)
 {
+    if (!js::kCompilesDetached)
+        return false;
     m_loop = &loop;
     m_completed = completed;
     m_context = context;
@@ -165,29 +167,14 @@ bool PreparedScript::compileInBackground(net::EventLoop& loop, net::Task complet
 void PreparedScript::compile()
 {
     m_started = platform::monotonicMicroseconds();
-    if (JSRuntime* runtime = JS_NewRuntime()) {
-        JS_SetMaxStackSize(runtime, ScriptRuntime::kStackLimit);
-        JS_SetGCThreshold(runtime, ~static_cast<size_t>(0));
-        if (JSContext* context = JS_NewContextRaw(runtime)) {
-            JS_AddIntrinsicEval(context);
-            JS_AddIntrinsicRegExpCompiler(context);
-            JSValue function = JS_Eval(context, m_source.code.data(), m_source.length(), m_source.name.data(), m_source.flags);
-            const bool serializable = !JS_IsException(function) && !(JS_IsModule(function)
-                && JS_ModuleHasImportAttributes(static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(function))));
-            size_t size = 0;
-            u8* bytes = serializable ? JS_WriteObject(context, &size, function, JS_WRITE_OBJ_BYTECODE) : nullptr;
-            if (bytes) {
-                m_bytecode = static_cast<u8*>(memory::tryAllocate(Pool::Script, size));
-                if (m_bytecode) {
-                    memcpy(m_bytecode, bytes, size);
-                    m_bytecodeSize = size;
-                }
-                js_free(context, bytes);
-            }
-            JS_FreeValue(context, function);
-            JS_FreeContext(context);
+    usize size = 0;
+    if (u8* bytes = js::compileDetached(m_source.code.data(), m_source.length(), m_source.name.data(), m_source.kind, &size)) {
+        m_bytecode = static_cast<u8*>(memory::tryAllocate(Pool::Script, size));
+        if (m_bytecode) {
+            memcpy(m_bytecode, bytes, size);
+            m_bytecodeSize = size;
         }
-        JS_FreeRuntime(runtime);
+        js::release(bytes);
     }
 #if defined(__APPLE__)
     if (m_bytecode && m_source.cacheable)

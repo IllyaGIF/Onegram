@@ -40,7 +40,15 @@ enum class NumberRange : u8 {
     Any,
     NonNegative,
     Positive,
+    FiniteNonNegative,
 };
+
+inline constexpr float kInfinity = 3.0e38f;
+
+inline bool isFinite(double number)
+{
+    return number > -kInfinity && number < kInfinity;
+}
 
 struct LengthOptions {
     NumberRange range { NumberRange::Any };

@@ -13,9 +13,11 @@
 #import "../OnegramUI/Lists/OGSettingsCell.h"
 
 #import "TGCollectionMenuView.h"
+#import "TGHeaderCollectionItem.h"
 #import "TGCollectionMenuLayout.h"
 #if ONEGRAM_MATERIAL
 #import "TGMaterialFormView.h"
+#import "TGMaterialNavigationBarDecorator.h"
 #endif
 
 static UIColor *TGCollectionMenuClassicBackgroundColor(void)
@@ -45,6 +47,9 @@ PSUICollectionViewDelegateFlowLayout,
 TGCollectionMenuViewDelegate,
 TGCollectionMenuLayoutDataSource,
 TGCollectionMenuLayoutDelegateFlowLayout
+#if ONEGRAM_MATERIAL
+, TGMaterialNavigationPage
+#endif
 >
 {
     bool _editingMode;
@@ -59,9 +64,14 @@ TGCollectionMenuLayoutDelegateFlowLayout
     id<SDisposable> _presentationDisposable;
     
     __weak TGNavigationController *_weakNavController;
+    
+    NSString *_focusedItemTitle;
+    NSString *_focusedItemHeader;
+    NSUInteger _focusAttemptsLeft;
 }
 
 @end
+
 
 @implementation TGCollectionMenuController
 
@@ -270,6 +280,17 @@ TGCollectionMenuLayoutDelegateFlowLayout
     return [self supportsMaterialContent] && [TGMaterialFormView available];
 }
 
+- (TGPresentationPallete *)materialNavigationPagePallete
+{
+    return [(TGMaterialFormView *)_collectionView.contentHost contentPallete];
+}
+
+- (UIColor *)materialNavigationEdgeColor
+{
+    TGMaterialFormView *materialView = (TGMaterialFormView *)_collectionView.contentHost;
+    return [materialView displaysProfileHeader] ? [materialView contentPallete].accentContainerColor : nil;
+}
+
 - (void)updateMaterialContent
 {
     if (_collectionView == nil)
@@ -386,6 +407,60 @@ TGCollectionMenuLayoutDelegateFlowLayout
     return nil;
 }
 
+- (void)focusItemWithTitle:(NSString *)title header:(NSString *)header
+{
+    _focusedItemTitle = [title copy];
+    _focusedItemHeader = [header copy];
+    _focusAttemptsLeft = 10;
+}
+
+- (NSIndexPath *)indexPathForItemWithTitle:(NSString *)title header:(NSString *)header
+{
+    NSInteger sectionIndex = -1;
+    for (TGCollectionMenuSection *section in _menuSections.sections)
+    {
+        sectionIndex++;
+        NSInteger itemIndex = -1;
+        NSString *currentHeader = nil;
+        for (TGCollectionItem *item in section.items)
+        {
+            itemIndex++;
+            if ([item isKindOfClass:[TGHeaderCollectionItem class]])
+            {
+                currentHeader = ((TGHeaderCollectionItem *)item).title;
+                continue;
+            }
+            if (![item respondsToSelector:@selector(title)] || (header.length != 0 && ![header isEqualToString:currentHeader]))
+                continue;
+            if ([title isEqual:[item valueForKey:@"title"]])
+                return [NSIndexPath indexPathForItem:itemIndex inSection:sectionIndex];
+        }
+    }
+    return nil;
+}
+
+- (void)revealFocusedItemWithTitle
+{
+    if (_focusedItemTitle == nil)
+        return;
+    NSIndexPath *indexPath = [self indexPathForItemWithTitle:_focusedItemTitle header:_focusedItemHeader];
+    if (indexPath != nil || _focusAttemptsLeft == 0)
+    {
+        _focusedItemTitle = nil;
+        _focusedItemHeader = nil;
+        if (indexPath != nil)
+            [_collectionView focusItemAtIndexPath:indexPath];
+        return;
+    }
+    _focusAttemptsLeft--;
+    __weak TGCollectionMenuController *weakSelf = self;
+    TGDispatchAfter(0.3, dispatch_get_main_queue(), ^
+    {
+        __strong TGCollectionMenuController *strongSelf = weakSelf;
+        [strongSelf revealFocusedItemWithTitle];
+    });
+}
+
 - (NSUInteger)indexForSection:(TGCollectionMenuSection *)section
 {
     int index = -1;
@@ -471,6 +546,7 @@ TGCollectionMenuLayoutDelegateFlowLayout
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+    [self revealFocusedItemWithTitle];
     
     _weakNavController = (TGNavigationController *)self.navigationController;
     
@@ -676,6 +752,21 @@ forItemAtIndexPath:(NSIndexPath *)__unused indexPath
     [cell.boundItem unbindView];
 }
 
+- (UIEdgeInsets)layoutInsetsForSectionAtIndex:(NSInteger)index
+{
+    if (index >= (NSInteger)_menuSections.sections.count)
+        return UIEdgeInsetsZero;
+    TGCollectionMenuSection *section = _menuSections.sections[index];
+    UIEdgeInsets insets = section.insets;
+    if (section.items.count == 0 || ![(TGCollectionItem *)section.items[0] spansContainerWidth])
+    {
+        CGFloat margin = TGCollectionItemViewPadSideMargin(_collectionView.frame.size.width);
+        insets.left += margin;
+        insets.right += margin;
+    }
+    return insets;
+}
+
 - (CGSize)collectionView:(PSUICollectionView *)collectionView
 layout:(PSUICollectionViewLayout *)__unused collectionViewLayout
 sizeForItemAtIndexPath:(NSIndexPath *)indexPath
@@ -697,16 +788,16 @@ sizeForItemAtIndexPath:(NSIndexPath *)indexPath
     
     if (item != nil)
     {
+        UIEdgeInsets layoutInsets = [self layoutInsetsForSectionAtIndex:indexPath.section];
+        UIEdgeInsets sectionInsets = ((TGCollectionMenuSection *)_menuSections.sections[indexPath.section]).insets;
+        layoutSize.width -= (layoutInsets.left - sectionInsets.left) + (layoutInsets.right - sectionInsets.right);
         CGSize itemSize = [item itemSizeForContainerSize:layoutSize
                                            safeAreaInset:[TGViewController safeAreaInsetForOrientation:orientation]];
         if ([item scalesWithInterface] && itemSize.height > FLT_EPSILON)
             itemSize.height = OGInterfaceMetric(itemSize.height);
         if (iosMajorVersion() < 7)
         {
-            UIEdgeInsets sectionInsets = UIEdgeInsetsZero;
-            if (indexPath.section < (NSInteger)_menuSections.sections.count)
-                sectionInsets = ((TGCollectionMenuSection *)_menuSections.sections[indexPath.section]).insets;
-            CGFloat maximumWidth = MAX(TGScreenPixel, collectionView.bounds.size.width - sectionInsets.left - sectionInsets.right);
+            CGFloat maximumWidth = MAX(TGScreenPixel, collectionView.bounds.size.width - layoutInsets.left - layoutInsets.right);
             if (itemSize.width >= maximumWidth)
                 itemSize.width = maximumWidth;
         }
@@ -728,10 +819,7 @@ layout:(PSUICollectionViewLayout *)__unused collectionViewLayout
 insetForSectionAtIndex:(NSInteger)section
 {
     if (collectionView == _collectionView)
-    {
-        return ((TGCollectionMenuSection *)
-                _menuSections.sections[section]).insets;
-    }
+        return [self layoutInsetsForSectionAtIndex:section];
     
     return UIEdgeInsetsZero;
 }
@@ -920,6 +1008,8 @@ willMoveToIndexPath:(NSIndexPath *)toIndexPath
 
 - (void)updateItemPositions:(bool)ignoreDragging
 {
+    if (_collectionView.contentHost != nil)
+        return;
     for (NSIndexPath *indexPath in [_collectionView indexPathsForVisibleItems])
     {
         TGCollectionMenuSection *section =

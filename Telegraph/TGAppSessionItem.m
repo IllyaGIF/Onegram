@@ -16,6 +16,19 @@
     return self;
 }
 
+- (void)setPressed:(void (^)(void))pressed
+{
+    _pressed = [pressed copy];
+    self.selectable = _pressed != nil;
+    self.deselectAutomatically = true;
+}
+
+- (void)itemSelected:(id)__unused actionTarget
+{
+    if (_pressed != nil)
+        _pressed();
+}
+
 - (Class)itemViewClass
 {
     return [TGAppSessionItemView class];

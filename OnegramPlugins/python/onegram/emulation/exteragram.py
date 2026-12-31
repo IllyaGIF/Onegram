@@ -21,22 +21,28 @@ _LINKS = re.compile(r'\[([^\]]+?)\]\(((?:https?://|tg://)?[^\s()]+)\)'
                     r'|((?:https?://|tg://)[^\s<>"]*[^\s<>".,;:!?)\]*]|\bt\.me/[\w/+-]*[\w/])'
                     r'|(?<![\w/@.])(@\w+)')
 
+_FOCUS_HIGHLIGHT_ALPHA = 0x33
+_FOCUS_HIGHLIGHT_DURATION = 1.2
+
 _STRINGS = {
     'en': {'install_title': 'Install plugin', 'version': 'Version', 'author': 'Author', 'install': 'Install',
            'installed': 'Plugin installed', 'cancel': 'Cancel', 'done': 'Done', 'enter_value': 'Enter value',
            'reset': 'Reset', 'reset_title': 'Reset settings',
            'reset_question': 'Are you sure you want to reset the settings of **%s**?',
-           'reset_done': 'Settings of %s have been reset'},
+           'reset_done': 'Settings of %s have been reset',
+           'copy_link': 'Copy link'},
     'ru': {'install_title': 'Установка плагина', 'version': 'Версия', 'author': 'Автор', 'install': 'Установить',
            'installed': 'Плагин установлен', 'cancel': 'Отмена', 'done': 'Готово', 'enter_value': 'Введите значение',
            'reset': 'Сбросить', 'reset_title': 'Сброс настроек',
            'reset_question': 'Вы точно хотите сбросить настройки плагина **%s**?',
-           'reset_done': 'Настройки плагина %s сброшены'},
+           'reset_done': 'Настройки плагина %s сброшены',
+           'copy_link': 'Копировать ссылку'},
     'uk': {'install_title': 'Встановлення плагіна', 'version': 'Версія', 'author': 'Автор', 'install': 'Встановити',
            'installed': 'Плагін встановлено', 'cancel': 'Скасувати', 'done': 'Готово', 'enter_value': 'Введіть значення',
            'reset': 'Скинути', 'reset_title': 'Скидання налаштувань',
            'reset_question': 'Ви дійсно бажаєте скинути налаштування плагіна **%s**?',
-           'reset_done': 'Налаштування плагіна %s скинуто'},
+           'reset_done': 'Налаштування плагіна %s скинуто',
+           'copy_link': 'Копіювати посилання'},
 }
 
 
@@ -836,10 +842,15 @@ class PluginsController(JavaObject):
     def runOnPluginsQueue(runnable):
         _background(lambda: _run(runnable))
 
-    @staticmethod
     @signature('java.lang.String', returns='void')
-    def openPluginSettings(plugin_id):
+    def _open_settings(plugin_id):
         open_plugin_settings(plugin_id)
+
+    @signature('java.lang.String', 'java.lang.String', returns='void')
+    def _open_linked_setting(plugin_id, link_alias):
+        open_plugin_settings(plugin_id, link_alias)
+
+    openPluginSettings = staticmethod(variants(_open_settings, _open_linked_setting))
 
     def getPluginEngine(self, identifier):
         return PluginsController.engines.get(PluginsConstants.PYTHON) if plugins.manager().record(str(identifier)) is not None else None
@@ -1109,8 +1120,11 @@ def _background(function):
 @java_class('com.exteragram.messenger.plugins.ui.PluginSettingsActivity')
 class PluginSettingsActivity(BaseFragment):
     __java_instance_fields__ = {'plugin': 'com.exteragram.messenger.plugins.Plugin', 'items': 'java.util.ArrayList'}
-    def __init__(self, plugin, page=None):
+    def __init__(self, plugin, page=None, link_alias=None):
         BaseFragment.__init__(self)
+        self._focused_alias = link_alias
+        self._linked_views = {}
+        self._scroll = None
         self._plugin_id = plugin.getId() if isinstance(plugin, Plugin) else str(plugin)
         self.plugin = plugin if isinstance(plugin, Plugin) else Plugin(plugins.manager().record(self._plugin_id))
         self.items = ArrayList()
@@ -1166,9 +1180,26 @@ class PluginSettingsActivity(BaseFragment):
         container.setOrientation(LinearLayout.VERTICAL)
         scroll.addView(container)
         self._list = container
+        self._scroll = scroll
         self.fragmentView = scroll
         self._populate()
         return scroll
+
+    def onTransitionAnimationEnd(self, is_open, backward):
+        BaseFragment.onTransitionAnimationEnd(self, is_open, backward)
+        if is_open and not backward:
+            self._reveal_focused_row()
+
+    def _reveal_focused_row(self):
+        alias, self._focused_alias = self._focused_alias, None
+        view = self._linked_views.get(str(alias or '').lower())
+        if view is None or self._scroll is None:
+            return
+        from onegram.emulation.android_graphics_drawable import ColorDrawable
+        self._scroll.smoothScrollTo(0, max(0, view.getTop() - (self._scroll.getHeight() - view.getHeight()) // 2))
+        highlight = ColorDrawable(color_by_name('featuredStickers_addButton') & 0xffffff | _FOCUS_HIGHLIGHT_ALPHA << 24)
+        view.setForeground(highlight)
+        native_views.post(lambda: view.setForeground(None) if view.getForeground() is highlight else None, _FOCUS_HIGHLIGHT_DURATION)
 
     def reload(self):
         if self._description is None or self.isFinished:
@@ -1292,6 +1323,7 @@ class PluginSettingsActivity(BaseFragment):
         from onegram import scope
         from onegram.emulation.android_app import _call
         container.removeAllViews()
+        self._linked_views = {}
         page = settings_ui._page(self._description['page'])
         context = container.getContext()
         self.items = ArrayList()
@@ -1324,6 +1356,8 @@ class PluginSettingsActivity(BaseFragment):
                 row.description['divider'] = divider
                 _register_view(page, row, view, item)
                 self._bind_clicks(page, row, row.description, view)
+                if row.description.get('link_alias'):
+                    self._linked_views.setdefault(str(row.description['link_alias']).lower(), view)
             if item.clickCallback is not None:
                 view.setOnClickListener(lambda child, callback=item.clickCallback: _call(callback, 'run'))
             view.setEnabled(item.enabled)
@@ -1488,12 +1522,26 @@ class PluginSettingsActivity(BaseFragment):
         if clickable:
             view.setOnClickListener(lambda target: self._clicked(page, row, description, target))
             view.setBackground(_selector(view))
-        if description.get('long_click'):
-            view.setOnLongClickListener(lambda target: self._long_clicked(page, row))
+        link = settings_ui.link(page.identifier, description)
+        if description.get('long_click') or link is not None:
+            view.setOnLongClickListener(lambda target: self._long_clicked(page, row, target, link))
 
-    def _long_clicked(self, page, row):
-        result = settings_ui.action(page.identifier, row.description['id'], 'long_click')
-        return row.item.on_long_click is not None or bool(result.get('handled'))
+    def _long_clicked(self, page, row, view, link):
+        if row.description.get('long_click'):
+            result = settings_ui.action(page.identifier, row.description['id'], 'long_click')
+            if row.item.on_long_click is not None or bool(result.get('handled')):
+                return True
+        if link is None:
+            return False
+        from onegram.emulation.telegram_popups import ItemOptions
+        ItemOptions.makeOptions(self, view).add(_icon('msg_link'), _string('copy_link'), lambda: self._copy_link(link)).show()
+        return True
+
+    def _copy_link(self, link):
+        from onegram.emulation.telegram_components import BulletinFactory
+        from onegram.emulation.telegram_messenger import AndroidUtilities
+        if AndroidUtilities.addToClipboard(link):
+            BulletinFactory.of(self).createCopyLinkBulletin().show()
 
     def _clicked(self, page, row, description, view):
         description = self._current(page, description)
@@ -1661,7 +1709,7 @@ def _selector(view):
     return Theme.getSelectorDrawable(True)
 
 
-def open_plugin_settings(plugin_id):
+def open_plugin_settings(plugin_id, link_alias=None):
     from onegram.emulation import telegram_ui
     plugin_id = str(plugin_id)
     record = plugins.manager().record(plugin_id)
@@ -1677,7 +1725,7 @@ def open_plugin_settings(plugin_id):
         if current is not record or not current.loaded:
             return
         try:
-            if not telegram_ui.present_fragment(PluginSettingsActivity(plugin_id)):
+            if not telegram_ui.present_fragment(PluginSettingsActivity(plugin_id, link_alias=link_alias)):
                 sink.write(5, 'pysdk', 'Cannot open settings for %s: navigation is unavailable' % plugin_id)
         except Exception:
             sink.report_exception('opening settings for %s' % plugin_id)

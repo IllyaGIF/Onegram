@@ -25,7 +25,7 @@ static const CGFloat TGModernConversationRestrictedInputPanelCurrentVerticalInse
 @implementation TGModernConversationRestrictedInputPanel
 
 - (CGFloat)baseHeight {
-    if ([TGPresentation currentStyle])
+    if ([TGPresentation floatingStyle])
         return TGModernConversationRestrictedInputPanelCurrentHeight + TGModernConversationRestrictedInputPanelCurrentVerticalInset * 2.0f;
     
     static CGFloat value = 0.0f;
@@ -62,7 +62,7 @@ static const CGFloat TGModernConversationRestrictedInputPanelCurrentVerticalInse
 {
     [super setPresentation:presentation];
     
-    _current = [TGPresentation currentStyle];
+    _current = [TGPresentation floatingStyle];
     self.backgroundColor = _current ? [UIColor clearColor] : presentation.pallete.barBackgroundColor;
     _stripeLayer.backgroundColor = presentation.pallete.barSeparatorColor.CGColor;
     _stripeLayer.hidden = _current;
@@ -76,7 +76,7 @@ static const CGFloat TGModernConversationRestrictedInputPanelCurrentVerticalInse
     _currentGlassView.hidden = !_current;
     if (_current)
     {
-        [TGCurrentStyle configureGlassView:_currentGlassView dark:presentation.pallete.isDark];
+        [TGCurrentStyle configureGlassView:_currentGlassView pallete:presentation.pallete];
         _currentGlassView.cornerRadius = TGModernConversationRestrictedInputPanelCurrentHeight / 2.0f;
     }
     [self setNeedsLayout];

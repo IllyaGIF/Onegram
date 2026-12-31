@@ -1,5 +1,9 @@
 #include "layout/box_model.h"
+#include "layout/algorithms.h"
+#include "dom/form_control.h"
 #include "style/transform_animation.h"
+#include "text/bidi.h"
+#include "text/shaper.h"
 #include "style/computed_value.h"
 
 #include <math.h>
@@ -13,11 +17,11 @@ LayoutUnit resolveLength(const Length& length, LayoutUnit basis)
 {
     switch (length.type()) {
     case LengthType::Fixed:
-        return LayoutUnit::fromFloat(length.value());
+        return LayoutUnit::fromFloatTruncated(length.value());
     case LengthType::Percent:
     case LengthType::Calc:
     case LengthType::Expression:
-        return LayoutUnit::fromFloat(length.resolve(basis.isIndefinite() ? 0 : basis.toFloat()));
+        return LayoutUnit::fromFloatTruncated(length.resolve(basis.isIndefinite() ? 0 : basis.toFloat()));
     default:
         return LayoutUnit();
     }
@@ -33,6 +37,11 @@ LayoutUnit resolveMargin(const Length& length, LayoutUnit containingWidth)
 bool isAutoSize(const Length& length)
 {
     return length.isKeyword() || length.isNumber();
+}
+
+bool fillsAvailableSpace(const Length& length)
+{
+    return length.isAuto() || length.isKeyword(Keyword::Stretch) || length.isKeyword(Keyword::WebkitFillAvailable);
 }
 
 bool isDefiniteHeight(const Length& length, LayoutUnit containingHeight)
@@ -57,12 +66,39 @@ void resolveBorderAndPadding(Box& box, LayoutUnit containingWidth)
         box.padding = {};
 }
 
+constexpr float kOutsideBulletGap = 8;
+constexpr float kMarkerImageGap = 7;
+constexpr float kInsideBulletGap = 0.68f;
+
+bool isBulletStyle(Keyword style)
+{
+    return style == Keyword::Disc || style == Keyword::Circle || style == Keyword::Square;
+}
+
+static float markerGap(const Box& marker)
+{
+    const ComputedStyle& style = marker.computed();
+    const css::Value* content = style.rare().content.get();
+    if (content && !content->isKeyword(Keyword::Normal))
+        return 0;
+    if (marker.firstChild && marker.firstChild->kind == BoxKind::Replaced)
+        return kMarkerImageGap * style.effectiveZoom;
+    const css::Value* type = style.text().listStyleType.get();
+    if (!type || !type->isKeyword() || !isBulletStyle(type->keywordValue()))
+        return 0;
+    return marker.has(kBoxOutsideMarker) ? kOutsideBulletGap * style.effectiveZoom : kInsideBulletGap * style.font().fontSize;
+}
+
 void resolveMargins(Box& box, LayoutUnit containingWidth)
 {
     const style::StyleSurroundData& surround = box.computed().surround();
     box.margin = { resolveMargin(surround.marginTop, containingWidth), resolveMargin(surround.marginRight, containingWidth), resolveMargin(surround.marginBottom, containingWidth), resolveMargin(surround.marginLeft, containingWidth) };
     if (box.kind == BoxKind::TableCell || box.kind == BoxKind::TableRow || box.kind == BoxKind::TableSection || box.kind == BoxKind::TableColumn)
         box.margin = {};
+    if (box.kind == BoxKind::ListMarker) {
+        if (const float gap = markerGap(box); gap > 0)
+            (box.has(kBoxRtl) ? box.margin.left : box.margin.right) = LayoutUnit::fromFloat(gap);
+    }
 }
 
 LayoutUnit borderPaddingWidth(const Box& box)
@@ -83,20 +119,108 @@ LayoutUnit specifiedToBorderBox(const Box& box, LayoutUnit specified, bool horiz
     return specified + edges;
 }
 
-LayoutUnit clampBorderBoxWidth(const Box& box, LayoutUnit width, LayoutUnit containingWidth)
+static IntrinsicSizes limitSizes(Box& box, LayoutContext& context)
+{
+    LayoutUnit height, width;
+    if (box.kind == BoxKind::Replaced) {
+        width = static_cast<const ReplacedBox&>(box).intrinsicWidth;
+        const float ratio = replacedRatio(box);
+        if (ratio > 0) {
+            const LayoutUnit edges = borderPaddingHeight(box);
+            const LayoutUnit natural = static_cast<const ReplacedBox&>(box).intrinsicHeight + edges;
+            if (!resolveBorderBoxHeight(box, LayoutUnit::indefinite(), height))
+                height = clampBorderBoxHeight(box, natural, LayoutUnit::indefinite());
+            if (height != natural)
+                width = LayoutUnit::fromFloat((height - edges).toFloat() * ratio);
+        }
+        return { width + borderPaddingWidth(box), width + borderPaddingWidth(box) };
+    }
+    if (ratioWidth(box, LayoutUnit(), width) && resolveBorderBoxHeight(box, LayoutUnit::indefinite(), height) && ratioWidth(box, height, width))
+        return { width, width };
+    return contentIntrinsicSizes(box, context);
+}
+
+static LayoutUnit withoutMargins(const Box& box, LayoutUnit width)
+{
+    return width.isIndefinite() ? width : maxUnit(LayoutUnit(), width - box.margin.horizontal());
+}
+
+static bool resolveWidthLimit(Box& box, LayoutContext& context, const Length& limit, LayoutUnit containingWidth, LayoutUnit fitWidth, LayoutUnit& width)
+{
+    if (!isAutoSize(limit)) {
+        if (limit.hasPercent() && containingWidth.isIndefinite())
+            return false;
+        width = specifiedToBorderBox(box, resolveLength(limit, containingWidth), true);
+        return true;
+    }
+    if (!limit.isKeyword() || limit.isAuto())
+        return false;
+    if (box.kind == BoxKind::Replaced && !static_cast<const ReplacedBox&>(box).hasIntrinsicWidth && !fillsAvailableSpace(limit))
+        return false;
+    switch (limit.keywordValue()) {
+    case Keyword::MinContent:
+    case Keyword::WebkitMinContent:
+        width = limitSizes(box, context).minimum;
+        return true;
+    case Keyword::MaxContent:
+    case Keyword::WebkitMaxContent:
+        width = limitSizes(box, context).maximum;
+        return true;
+    case Keyword::FitContent:
+    case Keyword::WebkitFitContent: {
+        const IntrinsicSizes sizes = limitSizes(box, context);
+        const LayoutUnit available = withoutMargins(box, fitWidth);
+        width = available.isIndefinite() ? sizes.maximum : minUnit(sizes.maximum, maxUnit(sizes.minimum, available));
+        return true;
+    }
+    case Keyword::Stretch:
+    case Keyword::WebkitFillAvailable:
+        if (containingWidth.isIndefinite())
+            return false;
+        width = maxUnit(borderPaddingWidth(box), withoutMargins(box, containingWidth));
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool resolveWidthLimit(Box& box, LayoutContext& context, const Length& limit, LayoutUnit containingWidth, LayoutUnit& width)
+{
+    return resolveWidthLimit(box, context, limit, containingWidth, containingWidth, width);
+}
+
+LayoutUnit clampBorderBoxWidth(Box& box, LayoutContext& context, LayoutUnit width, LayoutUnit containingWidth, LayoutUnit fitWidth)
 {
     const style::StyleBoxData& data = box.computed().box();
-    if (!isAutoSize(data.maxWidth) && !(data.maxWidth.hasPercent() && containingWidth.isIndefinite()))
-        width = minUnit(width, specifiedToBorderBox(box, resolveLength(data.maxWidth, containingWidth), true));
+    LayoutUnit limit;
+    if (resolveWidthLimit(box, context, data.maxWidth, containingWidth, fitWidth, limit))
+        width = minUnit(width, limit);
     LayoutUnit minimum = borderPaddingWidth(box);
-    if (!isAutoSize(data.minWidth) && !(data.minWidth.hasPercent() && containingWidth.isIndefinite()))
-        minimum = maxUnit(minimum, specifiedToBorderBox(box, resolveLength(data.minWidth, containingWidth), true));
+    if (resolveWidthLimit(box, context, data.minWidth, containingWidth, fitWidth, limit))
+        minimum = maxUnit(minimum, limit);
     return maxUnit(width, minimum);
+}
+
+LayoutUnit clampBorderBoxWidth(Box& box, LayoutContext& context, LayoutUnit width, LayoutUnit containingWidth)
+{
+    return clampBorderBoxWidth(box, context, width, containingWidth, containingWidth);
+}
+
+LayoutUnit limitByContentHeight(const Box& box, LayoutUnit height, LayoutUnit contentHeight)
+{
+    const style::StyleBoxData& data = box.computed().box();
+    if (!fillsAvailableSpace(data.maxHeight) && data.maxHeight.isKeyword() && !data.maxHeight.isKeyword(Keyword::None))
+        height = minUnit(height, contentHeight);
+    if (!fillsAvailableSpace(data.minHeight) && data.minHeight.isKeyword())
+        height = maxUnit(height, contentHeight);
+    return height;
 }
 
 LayoutUnit clampBorderBoxHeight(const Box& box, LayoutUnit height, LayoutUnit containingHeight)
 {
     const style::StyleBoxData& data = box.computed().box();
+    if (box.kind == BoxKind::TableCell)
+        return maxUnit(height, borderPaddingHeight(box));
     if (isDefiniteHeight(data.maxHeight, containingHeight))
         height = minUnit(height, specifiedToBorderBox(box, resolveLength(data.maxHeight, containingHeight), false));
     LayoutUnit minimum = borderPaddingHeight(box);
@@ -111,32 +235,80 @@ bool supportsSizeContainment(const Box& box)
         || box.kind == BoxKind::Replaced;
 }
 
-bool containsSize(const Box& box, bool horizontal)
+static bool hasContainment(const style::StyleBoxData& data, Keyword first, Keyword second = Keyword::Invalid, Keyword third = Keyword::Invalid, Keyword fourth = Keyword::Invalid)
 {
-    const auto type = box.computed().box().containerType;
-    if (type != Keyword::Size && type != Keyword::InlineSize)
+    const Value* value = data.contain.get();
+    if (!value)
         return false;
-    if (!supportsSizeContainment(box))
-        return false;
-    return type == Keyword::Size || horizontal == (box.computed().text().writingMode == Keyword::HorizontalTb);
+    const bool list = value->kind == css::ValueKind::List;
+    const Value* parts = list ? value->items() : value;
+    const u32 count = list ? value->count : 1;
+    for (u32 index = 0; index < count; ++index) {
+        const Keyword keyword = parts[index].keywordValue();
+        if (keyword != Keyword::Invalid && (keyword == first || keyword == second || keyword == third || keyword == fourth))
+            return true;
+    }
+    return false;
 }
 
-LayoutUnit containedIntrinsicSize(const Box& box, bool horizontal)
+static bool specifiedIntrinsicSize(const Box& box, bool horizontal, LayoutUnit& size)
 {
     const auto& style = box.computed().box();
     const auto* value = (horizontal ? style.containIntrinsicWidth : style.containIntrinsicHeight).get();
     if (value && value->kind == css::ValueKind::List && value->count)
         value = &value->items()[value->count - 1];
-    return value && value->kind == css::ValueKind::Dimension && value->unit == css::Unit::Px
-        ? LayoutUnit::fromFloat(value->number) : LayoutUnit();
+    if (!value || value->kind != css::ValueKind::Dimension || value->unit != css::Unit::Px)
+        return false;
+    size = LayoutUnit::fromFloat(value->number);
+    return true;
 }
 
-bool resolveBorderBoxWidth(const Box& box, LayoutUnit containingWidth, LayoutUnit& width)
+bool containsSizeExplicitly(const Box& box, bool horizontal)
+{
+    const auto& data = box.computed().box();
+    const auto type = data.containerType;
+    const bool both = type == Keyword::Size || data.contentVisibility == Keyword::Hidden || hasContainment(data, Keyword::Size, Keyword::Strict);
+    if (!both && type != Keyword::InlineSize && !hasContainment(data, Keyword::InlineSize))
+        return false;
+    if (!supportsSizeContainment(box))
+        return false;
+    if (box.kind == BoxKind::Replaced && box.node && dom::isElement(box.node)) {
+        dom::Element* element = dom::asElement(box.node);
+        const u32 tag = dom::tagId(element);
+        if (tag == LXB_TAG_TEXTAREA || (tag == LXB_TAG_INPUT && dom::isTextControl(element)))
+            return false;
+        LayoutUnit size;
+        if (tag == LXB_TAG_SELECT && !horizontal && !specifiedIntrinsicSize(box, false, size))
+            return false;
+    }
+    return both || horizontal == (box.computed().text().writingMode == Keyword::HorizontalTb);
+}
+
+bool containsLayout(const style::StyleBoxData& data)
+{
+    return data.contentVisibility == Keyword::Auto || data.contentVisibility == Keyword::Hidden
+        || (hasContainValue(data) && hasContainment(data, Keyword::Paint, Keyword::Layout, Keyword::Strict, Keyword::Content));
+}
+
+LayoutUnit containedIntrinsicSize(const Box& box, bool horizontal)
+{
+    LayoutUnit size;
+    specifiedIntrinsicSize(box, horizontal, size);
+    return size;
+}
+
+bool sizesFromTracks(const Box& box, bool horizontal)
+{
+    LayoutUnit size;
+    return box.kind == BoxKind::Grid && containsSize(box, horizontal) && !specifiedIntrinsicSize(box, horizontal, size);
+}
+
+bool resolveBorderBoxWidth(Box& box, LayoutContext& context, LayoutUnit containingWidth, LayoutUnit& width)
 {
     const Length& specified = box.computed().box().width;
     if (isAutoSize(specified) || (specified.hasPercent() && containingWidth.isIndefinite()))
         return false;
-    width = clampBorderBoxWidth(box, specifiedToBorderBox(box, maxUnit(LayoutUnit(), resolveLength(specified, containingWidth)), true), containingWidth);
+    width = clampBorderBoxWidth(box, context, specifiedToBorderBox(box, maxUnit(LayoutUnit(), resolveLength(specified, containingWidth)), true), containingWidth);
     return true;
 }
 
@@ -144,7 +316,7 @@ bool resolveBorderBoxHeight(const Box& box, LayoutUnit containingHeight, LayoutU
 {
     const Length& specified = box.computed().box().height;
     if (!isDefiniteHeight(specified, containingHeight)) {
-        if (!containsSize(box, false))
+        if (!containsSize(box, false) || sizesFromTracks(box, false))
             return false;
         height = clampBorderBoxHeight(box, containedIntrinsicSize(box, false) + borderPaddingHeight(box), containingHeight);
         return true;
@@ -269,6 +441,11 @@ bool transformed(const style::StyleVisualData& visual)
         || activeTransform(visual.rotate.get()) || activeTransform(visual.scale.get());
 }
 
+bool filters(const style::StyleVisualData& visual)
+{
+    return hasEffect(visual.filter.get()) || hasEffect(visual.backdropFilter.get());
+}
+
 bool sameTextGeometry(const style::StyleTextData& previous, const style::StyleTextData& next)
 {
     if (&previous == &next)
@@ -285,9 +462,22 @@ bool sameTextGeometry(const style::StyleTextData& previous, const style::StyleTe
     return text.equals(next);
 }
 
+bool sameBoxGeometry(const style::StyleBoxData& previous, const style::StyleBoxData& next)
+{
+    if (&previous == &next)
+        return true;
+    auto box = previous;
+    box.textDecorationLine = next.textDecorationLine;
+    box.textDecorationStyle = next.textDecorationStyle;
+    box.textDecorationColor = next.textDecorationColor;
+    box.textDecorationThickness = next.textDecorationThickness;
+    return box.equals(next);
+}
+
 bool sameVisualGeometry(const style::StyleVisualData& previous, const style::StyleVisualData& next)
 {
     return transformed(previous) == transformed(next)
+        && filters(previous) == filters(next)
         && previous.perspective.isKeyword() == next.perspective.isKeyword()
         && previous.transformStyle == next.transformStyle
         && previous.offsetPath == next.offsetPath
@@ -327,12 +517,20 @@ bool affectsLayout(const ComputedStyle& previous, const ComputedStyle& next)
         | style::kStyleHasFirstLine | style::kStyleHasFirstLetter;
     if (previous.flags != next.flags || (next.flags & generatedContent) || previous.effectiveZoom != next.effectiveZoom)
         return true;
-    if (&previous.font() != &next.font() || !sameTextGeometry(previous.text(), next.text()) || &previous.box() != &next.box()
+    if (&previous.font() != &next.font() || !sameTextGeometry(previous.text(), next.text()) || !sameBoxGeometry(previous.box(), next.box())
         || &previous.surround() != &next.surround() || &previous.layout() != &next.layout() || &previous.rare() != &next.rare())
         return true;
-    return !(previous.background().backgroundImage == next.background().backgroundImage)
-        || !sameBorderGeometry(previous.border(), next.border())
+    return !sameBorderGeometry(previous.border(), next.border())
         || !sameVisualGeometry(previous.visual(), next.visual());
+}
+
+bool affectsDecoratedText(const ComputedStyle& previous, const ComputedStyle& next)
+{
+    const auto decorates = [](const ComputedStyle& style) {
+        const auto* line = style.box().textDecorationLine.get();
+        return line && !line->isKeyword(Keyword::None);
+    };
+    return (decorates(previous) || decorates(next)) && (&previous.box() != &next.box() || &previous.text() != &next.text());
 }
 
 bool hasBoxTransform(const Box& box)
@@ -358,15 +556,8 @@ bool preserves3D(const Box& box)
     const auto& visual = style.visual();
     if (visual.transformStyle != Keyword::Preserve3d)
         return false;
-    if (const auto* contain = style.box().contain.get()) {
-        const auto* parts = contain->kind == css::ValueKind::List ? contain->items() : contain;
-        const u32 count = contain->kind == css::ValueKind::List ? contain->count : 1;
-        for (u32 i = 0; i < count; ++i) {
-            const auto keyword = parts[i].keywordValue();
-            if (keyword == Keyword::Paint || keyword == Keyword::Strict || keyword == Keyword::Content)
-                return false;
-        }
-    }
+    if (hasContainment(style.box(), Keyword::Paint, Keyword::Strict, Keyword::Content))
+        return false;
     const auto allowedOverflow = [](style::Keyword value) { return value == Keyword::Visible || value == Keyword::Clip || value == Keyword::Invalid; };
     return visual.opacity == 1 && style.box().contentVisibility != Keyword::Hidden
         && allowedOverflow(style.box().overflowX) && allowedOverflow(style.box().overflowY)
@@ -375,11 +566,107 @@ bool preserves3D(const Box& box)
         && !hasEffect(visual.maskImage.get()) && !hasEffect(visual.clip.get());
 }
 
+static bool announcesTransform(const Value* value)
+{
+    if (!value || value->kind != css::ValueKind::List)
+        return false;
+    for (u32 index = 0; index < value->count; ++index) {
+        const Value& item = value->items()[index];
+        if (item.kind != css::ValueKind::Integer)
+            continue;
+        switch (static_cast<css::PropertyId>(item.integer)) {
+        case css::PropertyId::Transform:
+        case css::PropertyId::Translate:
+        case css::PropertyId::Rotate:
+        case css::PropertyId::Scale:
+        case css::PropertyId::TransformStyle:
+        case css::PropertyId::Perspective:
+        case css::PropertyId::Filter:
+        case css::PropertyId::BackdropFilter:
+            return true;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
 bool establishesTransformContext(const Box& box)
 {
-    return hasBoxTransform(box) || hasPerspective(box) || (!box.has(kBoxAnonymous) &&
-        box.kind != BoxKind::Inline && box.kind != BoxKind::Text && box.kind != BoxKind::LineBreak &&
-        box.computed().visual().transformStyle == Keyword::Preserve3d);
+    if (hasBoxTransform(box) || hasPerspective(box))
+        return true;
+    if (box.has(kBoxAnonymous) || box.kind == BoxKind::Inline || box.kind == BoxKind::Text || box.kind == BoxKind::LineBreak)
+        return false;
+    const auto& style = box.computed();
+    const auto& visual = style.visual();
+    if (visual.transformStyle == Keyword::Preserve3d || announcesTransform(visual.willChange.get()) || containsLayout(style.box()))
+        return true;
+    const bool documentElement = box.parent && box.parent->kind == BoxKind::Viewport;
+    return !documentElement && filters(visual);
+}
+
+bool announcesZIndex(const ComputedStyle& style)
+{
+    const Value* value = style.visual().willChange.get();
+    if (!value || value->kind != css::ValueKind::List)
+        return false;
+    for (u32 index = 0; index < value->count; ++index) {
+        const Value& item = value->items()[index];
+        if (item.kind == css::ValueKind::Integer && static_cast<css::PropertyId>(item.integer) == css::PropertyId::ZIndex)
+            return true;
+    }
+    return false;
+}
+
+static bool announcesStacking(const Value* value)
+{
+    if (!value || value->kind != css::ValueKind::List)
+        return false;
+    for (u32 index = 0; index < value->count; ++index) {
+        const Value& item = value->items()[index];
+        if (item.kind != css::ValueKind::Integer)
+            continue;
+        switch (static_cast<css::PropertyId>(item.integer)) {
+        case css::PropertyId::Opacity:
+        case css::PropertyId::Transform:
+        case css::PropertyId::Translate:
+        case css::PropertyId::Rotate:
+        case css::PropertyId::Scale:
+        case css::PropertyId::TransformStyle:
+        case css::PropertyId::Perspective:
+        case css::PropertyId::Filter:
+        case css::PropertyId::BackdropFilter:
+        case css::PropertyId::ClipPath:
+        case css::PropertyId::MaskImage:
+        case css::PropertyId::MixBlendMode:
+        case css::PropertyId::Isolation:
+        case css::PropertyId::Position:
+            return true;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+bool hasStackingEffect(const ComputedStyle& style)
+{
+    const auto& visual = style.visual();
+    return visual.opacity < 1 || visual.backfaceVisibility == Keyword::Hidden || visual.isolation == Keyword::Isolate
+        || (visual.mixBlendMode != Keyword::Normal && visual.mixBlendMode != Keyword::Invalid)
+        || hasEffect(visual.filter.get()) || hasEffect(visual.backdropFilter.get())
+        || announcesStacking(visual.willChange.get()) || containsLayout(style.box());
+}
+
+Box* containingBlockFor(const Box& box)
+{
+    for (Box* ancestor = box.parent; ancestor; ancestor = ancestor->parent) {
+        if (ancestor->kind == BoxKind::Viewport)
+            return ancestor;
+        if (establishesTransformContext(*ancestor) || (!box.has(kBoxFixed) && ancestor->has(kBoxPositionedContainer)))
+            return ancestor;
+    }
+    return nullptr;
 }
 
 bool isViewportFixed(const Box& box)
@@ -514,6 +801,45 @@ bool serializeBoxTransform(const Box& box, Vector<char>& output)
     return serializeBoxStyleTransform(box, box.computed().visual(), output);
 }
 
+i32 parseInteger(StringView text, bool& ok)
+{
+    usize index = 0;
+    while (index < text.length() && isAsciiWhitespace(text[index]))
+        ++index;
+    bool negative = false;
+    if (index < text.length() && (text[index] == '-' || text[index] == '+')) {
+        negative = text[index] == '-';
+        ++index;
+    }
+    i64 result = 0;
+    usize digits = 0;
+    while (index < text.length() && text[index] >= '0' && text[index] <= '9') {
+        result = result * 10 + (text[index] - '0');
+        if (result > 0x7fffffff)
+            result = 0x7fffffff;
+        ++index;
+        ++digits;
+    }
+    ok = digits > 0;
+    return static_cast<i32>(negative ? -result : result);
+}
+
+static float naturalRatio(const Box& box)
+{
+    if (!containsSize(box, true) && !containsSize(box, false))
+        return static_cast<const ReplacedBox&>(box).intrinsicRatio;
+    if (!box.node || !dom::isElement(box.node))
+        return 0;
+    dom::Element* element = dom::asElement(box.node);
+    const u32 tag = dom::tagId(element);
+    if (tag != LXB_TAG_IMG && tag != LXB_TAG_CANVAS && tag != LXB_TAG_VIDEO)
+        return 0;
+    bool hasWidth = false, hasHeight = false;
+    const i32 width = parseInteger(dom::attribute(element, "width"), hasWidth);
+    const i32 height = parseInteger(dom::attribute(element, "height"), hasHeight);
+    return hasWidth && hasHeight && width > 0 && height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 0;
+}
+
 float aspectRatioOf(const Box& box)
 {
     const Value* value = box.computed().box().aspectRatio.get();
@@ -529,9 +855,8 @@ float aspectRatioOf(const Box& box)
         ratio = nullptr;
     }
     if (automatic && box.kind == BoxKind::Replaced) {
-        const ReplacedBox& replaced = static_cast<const ReplacedBox&>(box);
-        if (replaced.intrinsicRatio > 0)
-            return replaced.intrinsicRatio;
+        if (const float natural = naturalRatio(box); natural > 0)
+            return natural;
     }
     if (!ratio || ratio->kind != css::ValueKind::List || ratio->count != 2)
         return 0;
@@ -540,6 +865,64 @@ float aspectRatioOf(const Box& box)
     if (width <= 0 || height <= 0)
         return 0;
     return width / height;
+}
+
+static bool isLegacyBox(const ComputedStyle& style)
+{
+    return style.display() == Keyword::WebkitBox || style.display() == Keyword::WebkitInlineBox;
+}
+
+u32 lineClampOf(const ComputedStyle& style)
+{
+    if (!isLegacyBox(style))
+        return 0;
+    const auto& layout = style.layout();
+    return layout.webkitBoxOrient == Keyword::Vertical && layout.webkitLineClamp > 0 ? static_cast<u32>(layout.webkitLineClamp) : 0;
+}
+
+Keyword flexDirectionOf(const ComputedStyle& style)
+{
+    if (!isLegacyBox(style))
+        return style.layout().flexDirection;
+    const auto& layout = style.layout();
+    const bool reverse = layout.webkitBoxDirection == Keyword::Reverse;
+    if (layout.webkitBoxOrient == Keyword::Vertical)
+        return reverse ? Keyword::ColumnReverse : Keyword::Column;
+    return reverse ? Keyword::RowReverse : Keyword::Row;
+}
+
+static u32 documentMode(const Box& box)
+{
+    const Box* current = &box;
+    while (current && !current->node)
+        current = current->parent;
+    return current ? current->node->owner_document->compat_mode : LXB_DOM_DOCUMENT_CMODE_NO_QUIRKS;
+}
+
+bool inQuirksMode(const Box& box)
+{
+    return documentMode(box) == LXB_DOM_DOCUMENT_CMODE_QUIRKS;
+}
+
+bool inStandardsMode(const Box& box)
+{
+    return documentMode(box) == LXB_DOM_DOCUMENT_CMODE_NO_QUIRKS;
+}
+
+ScrollDirections scrollDirections(const Box& box)
+{
+    const auto writingMode = box.computed().text().writingMode;
+    const bool horizontal = writingMode == Keyword::HorizontalTb;
+    return { horizontal ? box.has(kBoxRtl) : writingMode == Keyword::VerticalRl || writingMode == Keyword::SidewaysRl,
+        !horizontal && (box.has(kBoxRtl) != (writingMode == Keyword::SidewaysLr)) };
+}
+
+float replacedRatio(const Box& box)
+{
+    if (box.kind != BoxKind::Replaced)
+        return 0;
+    const float ratio = aspectRatioOf(box);
+    return ratio > 0 ? ratio : naturalRatio(box);
 }
 
 namespace {
@@ -584,10 +967,161 @@ bool ratioWidth(const Box& box, LayoutUnit height, LayoutUnit& width)
     return true;
 }
 
+bool holdsFieldText(const Box& box)
+{
+    return box.kind == BoxKind::Replaced && box.firstChild && box.node && dom::isElement(box.node)
+        && dom::isHtml(dom::asElement(box.node)) && dom::tagId(dom::asElement(box.node)) == LXB_TAG_TEXTAREA;
+}
+
+bool isTextField(const Box& box)
+{
+    return box.kind == BoxKind::Replaced && box.node && dom::isElement(box.node) && dom::tagId(dom::asElement(box.node)) == LXB_TAG_INPUT
+        && dom::isTextControl(dom::asElement(box.node));
+}
+
+void fieldText(dom::Element* element, Vector<u16>& text)
+{
+    Vector<char> value;
+    dom::formControlValue(element, value);
+    decodeUtf8ToUtf16(reinterpret_cast<const u8*>(value.data()), value.size(), text);
+    if (dom::tagId(element) != LXB_TAG_INPUT || !dom::attribute(element, "type").equalsIgnoringAsciiCase("password"))
+        return;
+    usize length = 0;
+    for (usize index = 0; index < text.size(); ++index) {
+        if (text[index] >= 0xd800 && text[index] <= 0xdbff && index + 1 < text.size() && text[index + 1] >= 0xdc00 && text[index + 1] <= 0xdfff)
+            ++index;
+        text[length++] = 0x2022;
+    }
+    text.resize(length);
+}
+
+bool readsRightToLeft(const Box& box, const Vector<u16>& text, LayoutContext& context)
+{
+    if (box.computed().box().unicodeBidi != Keyword::Plaintext || text.isEmpty())
+        return box.has(kBoxRtl);
+    if (!text::hasRightToLeft(text.data(), text.size()))
+        return false;
+    Arena& scratch = context.scratch();
+    const Arena::Marker marker = scratch.mark();
+    u8* levels = static_cast<u8*>(scratch.allocate(text.size(), 1));
+    const u8 level = text::resolveBidiLevels(text.data(), text.size(), text::BidiDirection::Auto, scratch, levels);
+    scratch.rewind(marker);
+    return level & 1;
+}
+
+float shapeFieldLine(const Vector<u16>& text, u32 start, u32 end, bool rtl, text::FontCascade& fonts, LayoutContext& context, Vector<text::ShapeResult>& runs)
+{
+    const auto shape = [&](u32 from, u32 to, bool reversed) {
+        text::ShapeResult& run = runs.emplace();
+        context.shaper().shape(text.data(), text.size(), from, to, fonts, reversed, run);
+        return run.width / 64.0f;
+    };
+    const usize length = end - start;
+    if (!length)
+        return 0;
+    if (!rtl && !text::hasRightToLeft(text.data() + start, length))
+        return shape(start, end, false);
+    Arena& scratch = context.scratch();
+    const Arena::Marker marker = scratch.mark();
+    u8* levels = static_cast<u8*>(scratch.allocate(length, 1));
+    text::resolveBidiLevels(text.data() + start, length, rtl ? text::BidiDirection::Rtl : text::BidiDirection::Ltr, scratch, levels);
+    Vector<u32> starts;
+    Vector<u8> runLevels;
+    for (u32 index = 0; index < length; ++index) {
+        if (index && levels[index] == levels[index - 1])
+            continue;
+        starts.push(start + index);
+        runLevels.push(levels[index]);
+    }
+    scratch.rewind(marker);
+    const usize count = starts.size();
+    starts.push(end);
+    Vector<u32> order;
+    order.resize(count);
+    text::reorderBidiLine(runLevels.data(), count, order.data());
+    float width = 0;
+    for (const u32 run : order)
+        width += shape(starts[run], starts[run + 1], runLevels[run] & 1);
+    return width;
+}
+
+LayoutUnit fieldOverflow(const Box& box, LayoutContext& context)
+{
+    Vector<u16> text;
+    fieldText(dom::asElement(box.node), text);
+    if (text.isEmpty())
+        return LayoutUnit();
+    const bool rtl = box.has(kBoxRtl);
+    if (readsRightToLeft(box, text, context) != rtl)
+        return LayoutUnit();
+    Vector<text::ShapeResult> runs;
+    const float width = shapeFieldLine(text, 0, static_cast<u32>(text.size()), rtl, context.fontsFor(box.computed()), context, runs);
+    const LayoutUnit overflow = maxUnit(LayoutUnit(), LayoutUnit::fromFloat(width) - box.contentWidth());
+    return rtl ? -overflow : overflow;
+}
+
+float fieldLineStart(const Box& box, Keyword align, float available, float width, bool rtl)
+{
+    if (isTextField(box) && width > available)
+        return rtl ? available - width : 0;
+    if (align == Keyword::Center)
+        return (available - width) * 0.5f;
+    const bool right = align == Keyword::Right || (align == Keyword::Start && rtl) || (align == Keyword::End && !rtl);
+    return right ? available - width : 0;
+}
+
+u32 fieldOffsetAt(const Box& box, float x, LayoutContext& context)
+{
+    Vector<u16> text;
+    fieldText(dom::asElement(box.node), text);
+    const bool rtl = readsRightToLeft(box, text, context);
+    Vector<text::ShapeResult> runs;
+    const float width = shapeFieldLine(text, 0, static_cast<u32>(text.size()), rtl, context.fontsFor(box.computed()), context, runs);
+    const float available = box.contentWidth().toFloat();
+    float pen = fieldLineStart(box, box.computed().text().textAlign, available, width, rtl);
+    if (width > available && rtl == box.has(kBoxRtl))
+        pen -= fieldScroll(box, rtl ? available - width : width - available);
+    u32 nearest = 0;
+    float distance = INFINITY;
+    const auto consider = [&](u32 offset, float position) {
+        if (fabsf(position - x) < distance) {
+            distance = fabsf(position - x);
+            nearest = offset;
+        }
+    };
+    for (const text::ShapeResult& shape : runs) {
+        for (const text::ShapedRun& run : shape.runs) {
+            for (u32 index = 0; index < run.glyphCount; ++index) {
+                const text::ShapedGlyph& glyph = shape.glyphs[run.glyphStart + index];
+                const float next = pen + glyph.advance / 64.0f;
+                consider(glyph.cluster, run.rightToLeft ? next : pen);
+                const bool last = run.rightToLeft ? index == 0 : index + 1 == run.glyphCount;
+                if (last)
+                    consider(run.end, run.rightToLeft ? pen : next);
+                pen = next;
+            }
+        }
+    }
+    return nearest;
+}
+
+float fieldScroll(const Box& box, float overflow)
+{
+    const auto* data = dom::data(dom::asElement(box.node));
+    const float offset = data ? data->scrollX : 0;
+    return overflow < 0 ? fmaxf(overflow, fminf(0, offset)) : fminf(overflow, fmaxf(0, offset));
+}
+
+bool isScrollContainer(const Box& box)
+{
+    const style::StyleBoxData& data = box.computed().box();
+    return box.has(kBoxClipsOverflow) && data.overflowX != Keyword::Visible && data.overflowX != Keyword::Clip;
+}
+
 bool ratioHeightGrows(const Box& box, LayoutUnit containingHeight)
 {
     LayoutUnit height;
-    return box.computed().box().minHeight.isAuto() && !box.has(kBoxClipsOverflow) && !containsSize(box, false)
+    return box.computed().box().minHeight.isAuto() && !isScrollContainer(box) && !containsSize(box, false)
         && ratioHeight(box, box.width, containingHeight, height);
 }
 

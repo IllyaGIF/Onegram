@@ -1,6 +1,7 @@
 #include "paint/rasterizer.h"
 
 #include "base/memory.h"
+#include "paint/box_blur.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -21,6 +22,10 @@ constexpr i32 kSampleBits = 7;
 constexpr i32 kSampleOne = 1 << kSampleBits;
 constexpr i32 kSampleRun = 256;
 constexpr float kMaximumSampleExtent = 32000;
+constexpr float kFullSizeBlur = 8;
+constexpr i32 kMaximumShrink = 5;
+constexpr float kMaximumFilterReach = 512;
+constexpr u32 kFactorBits = 10;
 
 MH_ALWAYS_INLINE u32 scaleColor(u32 color, u32 alpha)
 {
@@ -113,19 +118,38 @@ void blendPixels(u32* destination, const u32* source, i32 count, u32 alpha)
     }
 }
 
-void blendMaskedPixels(u32* destination, const u32* source, const u8* mask, i32 count)
+MH_ALWAYS_INLINE u8 multiplyCoverage(u32 a, u32 b)
+{
+    u32 value = a * b + 128;
+    return static_cast<u8>((value + (value >> 8)) >> 8);
+}
+
+MH_ALWAYS_INLINE i32 endOfRun(const u8* mask, i32 start, i32 count)
+{
+    const u8 value = mask[start];
+    const u32 pattern = value * 0x01010101u;
+    i32 stop = start + 1;
+    for (u32 word; stop + 4 <= count; stop += 4) {
+        memcpy(&word, mask + stop, sizeof(word));
+        if (word != pattern)
+            break;
+    }
+    while (stop < count && mask[stop] == value)
+        ++stop;
+    return stop;
+}
+
+void blendMaskedPixels(u32* destination, const u32* source, const u8* mask, i32 count, u32 opacity = 255)
 {
     if (!mask) {
-        blendPixels(destination, source, count, 255);
+        blendPixels(destination, source, count, opacity);
         return;
     }
     for (i32 column = 0; column < count;) {
         const u8 value = mask[column];
-        i32 stop = column + 1;
-        while (stop < count && mask[stop] == value)
-            ++stop;
+        const i32 stop = endOfRun(mask, column, count);
         if (value)
-            blendPixels(destination + column, source + column, stop - column, value);
+            blendPixels(destination + column, source + column, stop - column, opacity == 255 ? value : multiplyCoverage(value, opacity));
         column = stop;
     }
 }
@@ -273,12 +297,6 @@ void narrowRange(float start, float step, float low, float high, i32& first, i32
         first = static_cast<i32>(floorf(from));
     if (to + 2 < last)
         last = static_cast<i32>(floorf(to)) + 2;
-}
-
-MH_ALWAYS_INLINE u8 multiplyCoverage(u32 a, u32 b)
-{
-    u32 value = a * b + 128;
-    return static_cast<u8>((value + (value >> 8)) >> 8);
 }
 
 u32 layerAlpha(float opacity)
@@ -461,7 +479,12 @@ public:
 
     void roundedRect(const Rect& rect, const Radii& input)
     {
-        const auto radii = input.constrained(rect.width, rect.height);
+        Radii radii = input.constrained(rect.width, rect.height);
+        float* corners = &radii.topLeftX;
+        for (u32 corner = 0; corner < 8; corner += 2) {
+            if (!(corners[corner] > 0 && corners[corner + 1] > 0))
+                corners[corner] = corners[corner + 1] = 0;
+        }
         float left = rect.x;
         float top = rect.y;
         float right = rect.right();
@@ -479,6 +502,16 @@ public:
         lineTo(left, top + radii.topLeftY);
         if (radii.topLeftX > 0 && radii.topLeftY > 0)
             cubicTo(left, top + radii.topLeftY * (1 - kKappa), left + radii.topLeftX * (1 - kKappa), top, left + radii.topLeftX, top);
+    }
+
+    void roundedHole(const Rect& rect, const Radii& radii)
+    {
+        const usize first = m_points.size();
+        roundedRect(rect, radii);
+        for (usize from = first, to = m_points.size() - 1; from < to; ++from, --to) {
+            swap(m_points[from], m_points[to]);
+            swap(m_tags[from], m_tags[to]);
+        }
     }
 
     FT_Outline outline(bool evenOdd)
@@ -647,6 +680,7 @@ Rasterizer::Rasterizer(Surface& target, text::GlyphCache& glyphs, image::ImageCa
     , m_images(images)
     , m_buffers(buffers)
 {
+    m_images.discardEndedImages();
     m_clips.push({ 0, 0, target.width, target.height, nullptr, 0, nullptr });
 }
 
@@ -734,9 +768,7 @@ void Rasterizer::blendSpan(i32 x, i32 y, i32 length, u8 coverage, u32 color)
         const u8* mask = current.maskAt(start, y);
         for (i32 column = 0; column < count;) {
             const u8 value = mask[column];
-            i32 stop = column + 1;
-            while (stop < count && mask[stop] == value)
-                ++stop;
+            const i32 stop = endOfRun(mask, column, count);
             const u8 alpha = multiplyCoverage(coverage, value);
             const u32 source = alpha == 255 ? color : scaleColor(color, alpha);
             if ((source >> 24) == 255)
@@ -837,8 +869,8 @@ void Rasterizer::fillRing(const FillRingCommand& command)
     PathBuilder builder(m_transform);
     builder.roundedRect(command.outer, command.outerRadii);
     if (!command.inner.isEmpty())
-        builder.roundedRect(command.inner, command.innerRadii);
-    FT_Outline outline = builder.outline(true);
+        builder.roundedHole(command.inner, command.innerRadii);
+    FT_Outline outline = builder.outline(false);
     SpanTarget target { this, premultiply(command.color) };
     renderOutline(m_glyphs.library(), outline, m_clips.last(), &blendSpans, &target);
 }
@@ -854,7 +886,10 @@ void Rasterizer::drawGlyphs(const GlyphsCommand& command, const GlyphPosition* p
     u32 color = premultiply(command.color);
     if (!m_transform.uniformPositive()) {
         SpanTarget target { this, color };
+        const bool colored = m_glyphs.hasColors(*font);
         for (u32 index = 0; index < command.count; ++index) {
+            if (colored && drawTransformedColorGlyph(*font, positions[index], color >> 24))
+                continue;
             auto* outline = m_glyphs.outline(*font, positions[index].glyph);
             if (!outline)
                 continue;
@@ -880,6 +915,12 @@ void Rasterizer::drawGlyphs(const GlyphsCommand& command, const GlyphPosition* p
         i32 y0 = top < current.y0 ? current.y0 : top;
         i32 y1 = top + bitmap->height > current.y1 ? current.y1 : top + bitmap->height;
         prepareTarget(x0, y0, x1, y1);
+        if (bitmap->format == text::kGlyphColor) {
+            const auto* pixels = reinterpret_cast<const u32*>(bitmap->pixels);
+            for (i32 row = y0; row < y1 && x0 < x1; ++row)
+                blendMaskedPixels(pixelAt(x0, row), pixels + (row - top) * bitmap->width + (x0 - left), current.maskAt(x0, row), x1 - x0, color >> 24);
+            continue;
+        }
         for (i32 row = y0; row < y1; ++row) {
             const u8* coverage = bitmap->pixels + (row - top) * bitmap->width + (x0 - left);
             u32* destination = pixelAt(x0, row);
@@ -898,9 +939,8 @@ void Rasterizer::drawGlyphs(const GlyphsCommand& command, const GlyphPosition* p
 
 void Rasterizer::drawTransformedImage(const DrawImageCommand& command, image::Image& picture)
 {
-    PlaneTransform inverse;
     const Rect& source = command.destination;
-    if (source.isEmpty() || !m_transform.inverse(inverse))
+    if (source.isEmpty())
         return;
     const auto& info = picture.info();
     const float width = source.width * hypotf(m_transform.a, m_transform.b);
@@ -910,54 +950,83 @@ void Rasterizer::drawTransformedImage(const DrawImageCommand& command, image::Im
         && image::scaledDimension(info.height, level + 1) >= height)
         ++level;
     const image::Bitmap* bitmap = picture.decoded(level, m_images);
-    if (!bitmap || !bitmap->width || !bitmap->height)
+    if (bitmap && bitmap->width && bitmap->height)
+        drawTransformedBitmap(*bitmap, source, command.clip, 255, command.joined);
+}
+
+bool Rasterizer::drawTransformedColorGlyph(const text::RasterFont& font, const GlyphPosition& position, u32 opacity)
+{
+    const float scale = fminf(8, fmaxf(hypotf(m_transform.a, m_transform.b), hypotf(m_transform.c, m_transform.d)));
+    if (!(scale > 0))
+        return false;
+    const text::GlyphBitmap* glyph = m_glyphs.glyph(font, position.glyph, 0, scale);
+    if (!glyph || glyph->format != text::kGlyphColor || !glyph->pixels)
+        return false;
+    const image::Bitmap bitmap { const_cast<u32*>(reinterpret_cast<const u32*>(glyph->pixels)), glyph->width, glyph->height };
+    const Rect area { position.x + glyph->left / scale, position.y - glyph->top / scale, glyph->width / scale, glyph->height / scale };
+    drawTransformedBitmap(bitmap, area, area, opacity);
+    return true;
+}
+
+void Rasterizer::drawTransformedBitmap(const image::Bitmap& bitmap, const Rect& source, const Rect& bounds, u32 opacity, bool joined)
+{
+    PlaneTransform inverse;
+    if (source.isEmpty() || !m_transform.inverse(inverse))
         return;
-    const Rect& bounds = command.clip;
     const bool clipped = bounds.x > source.x || bounds.y > source.y || bounds.right() < source.right() || bounds.bottom() < source.bottom();
-    if (clipped)
+    if (clipped && !joined)
         pushClip(bounds);
     pushClip(source);
     const Clip& current = m_clips.last();
-    const float scaleX = bitmap->width / source.width, scaleY = bitmap->height / source.height;
+    const float scaleX = bitmap.width / source.width, scaleY = bitmap.height / source.height;
     const float stepX = inverse.a * scaleX, stepY = inverse.b * scaleY;
     const float marginX = fabsf(stepX) + fabsf(inverse.c * scaleX) + 1;
     const float marginY = fabsf(stepY) + fabsf(inverse.d * scaleY) + 1;
-    const bool linear = inverse.affine() && bitmap->width + 2 * marginX < kMaximumSampleExtent
-        && bitmap->height + 2 * marginY < kMaximumSampleExtent;
+    const bool linear = inverse.affine() && bitmap.width + 2 * marginX < kMaximumSampleExtent
+        && bitmap.height + 2 * marginY < kMaximumSampleExtent;
     prepareTarget(current.x0, current.y0, current.x1, current.y1);
+    const float left = bounds.x > source.x ? bounds.x : -INFINITY, right = bounds.right() < source.right() ? bounds.right() : INFINITY;
+    const float top = bounds.y > source.y ? bounds.y : -INFINITY, bottom = bounds.bottom() < source.bottom() ? bounds.bottom() : INFINITY;
     u32 samples[kSampleRun];
     for (i32 y = current.y0; y < current.y1; ++y) {
         i32 first = 0, last = current.x1 - current.x0;
         const auto origin = inverse.map(current.x0 + 0.5f, y + 0.5f);
         const float rowX = (origin.x - source.x) * scaleX - 0.5f, rowY = (origin.y - source.y) * scaleY - 0.5f;
         if (linear) {
-            narrowRange(rowX, stepX, -marginX, bitmap->width + marginX, first, last);
-            narrowRange(rowY, stepY, -marginY, bitmap->height + marginY, first, last);
+            narrowRange(rowX, stepX, -marginX, bitmap.width + marginX, first, last);
+            narrowRange(rowY, stepY, -marginY, bitmap.height + marginY, first, last);
         }
         for (i32 start = first; start < last; start += kSampleRun) {
             const i32 count = min(kSampleRun, last - start);
             if (linear) {
-                sampleImage(*bitmap, static_cast<i32>((rowX + start * stepX) * 65536), static_cast<i32>((rowY + start * stepY) * 65536),
+                sampleImage(bitmap, static_cast<i32>((rowX + start * stepX) * 65536), static_cast<i32>((rowY + start * stepY) * 65536),
                     static_cast<i32>(stepX * 65536), static_cast<i32>(stepY * 65536), samples, count);
             } else {
                 for (i32 index = 0; index < count; ++index) {
                     const auto point = inverse.map(current.x0 + start + index + 0.5f, y + 0.5f);
-                    const float sampleX = fminf(bitmap->width - 1, fmaxf(0, (point.x - source.x) * scaleX - 0.5f));
-                    const float sampleY = fminf(bitmap->height - 1, fmaxf(0, (point.y - source.y) * scaleY - 0.5f));
+                    const float sampleX = fminf(bitmap.width - 1, fmaxf(0, (point.x - source.x) * scaleX - 0.5f));
+                    const float sampleY = fminf(bitmap.height - 1, fmaxf(0, (point.y - source.y) * scaleY - 0.5f));
                     const u32 left = static_cast<u32>(sampleX), top = static_cast<u32>(sampleY);
-                    const u32 right = left + (left + 1 < bitmap->width), bottom = top + (top + 1 < bitmap->height);
+                    const u32 right = left + (left + 1 < bitmap.width), bottom = top + (top + 1 < bitmap.height);
                     const u32 weightX = static_cast<u32>((sampleX - left) * 256), weightY = static_cast<u32>((sampleY - top) * 256);
-                    const u32* upper = bitmap->pixels + static_cast<usize>(top) * bitmap->width;
-                    const u32* lower = bitmap->pixels + static_cast<usize>(bottom) * bitmap->width;
+                    const u32* upper = bitmap.pixels + static_cast<usize>(top) * bitmap.width;
+                    const u32* lower = bitmap.pixels + static_cast<usize>(bottom) * bitmap.width;
                     samples[index] = interpolate(interpolate(upper[left], upper[right], weightX), interpolate(lower[left], lower[right], weightX), weightY);
                 }
             }
             const i32 x = current.x0 + start;
-            blendMaskedPixels(pixelAt(x, y), samples, current.maskAt(x, y), count);
+            if (joined && clipped) {
+                for (i32 index = 0; index < count; ++index) {
+                    const auto point = inverse.map(x + index + 0.5f, y + 0.5f);
+                    if (point.x < left || point.x >= right || point.y < top || point.y >= bottom)
+                        samples[index] = 0;
+                }
+            }
+            blendMaskedPixels(pixelAt(x, y), samples, current.maskAt(x, y), count, opacity);
         }
     }
     popClip();
-    if (clipped)
+    if (clipped && !joined)
         popClip();
 }
 
@@ -1155,6 +1224,8 @@ void Rasterizer::endLayer()
         return;
     Layer layer = m_layers.last();
     m_layers.pop();
+    if (layer.pixels && layer.steps)
+        applyFilter(layer);
     while (m_clips.size() > layer.clipDepth)
         popClip();
     if (!layer.pixels) {
@@ -1164,6 +1235,11 @@ void Rasterizer::endLayer()
     const Target source = m_target;
     const PixelRect& painted = source.painted;
     m_target = layer.target;
+    if (layer.steps) {
+        compositeFilter(source, layer.shrink);
+        m_buffers.give(layer.pixels);
+        return;
+    }
     if (layer.blend != LayerBlend::SourceOver) {
         if (!m_layers.isEmpty() && m_layers.last().pixels)
             compositeLayer(source, layer.blend);
@@ -1208,6 +1284,186 @@ void Rasterizer::compositeLayer(const Target& source, LayerBlend blend)
             *destination = scaleColor(above, alpha) + (keepsDestination ? scaleColor(below, 255 - (above >> 24)) : 0);
         }
     }
+}
+
+PlaneTransform Rasterizer::beginFilter(const FilterCommand& command, const FilterStep* steps)
+{
+    const Clip current = m_clips.last();
+    const float scale = scaleOf(m_transform);
+    float widest = 0;
+    for (u32 index = 0; index < command.count; ++index) {
+        if (steps[index].kind == FilterKind::Blur || steps[index].kind == FilterKind::Shadow)
+            widest = fmaxf(widest, steps[index].sigma() * scale);
+    }
+    i32 shrink = 0;
+    for (; shrink < kMaximumShrink && widest >= kFullSizeBlur; ++shrink)
+        widest /= 2;
+    const float ratio = 1.0f / static_cast<float>(1 << shrink);
+    const PlaneTransform reduction { ratio, 0, 0, ratio, 0, 0 };
+    m_transform = reduction * m_transform;
+    const float reach = fminf(kMaximumFilterReach, ceilf(command.reach * scale * ratio) + 2);
+    float left = floorf(current.x0 * ratio) - reach, top = floorf(current.y0 * ratio) - reach;
+    float right = ceilf(current.x1 * ratio) + reach, bottom = ceilf(current.y1 * ratio) + reach;
+    if (command.bounded) {
+        const Rect bounds = outset(map(command.bounds), reach, reach);
+        left = fmaxf(left, floorf(bounds.x));
+        top = fmaxf(top, floorf(bounds.y));
+        right = fminf(right, ceilf(bounds.right()));
+        bottom = fminf(bottom, ceilf(bounds.bottom()));
+    }
+    Clip clip { 0, 0, 0, 0, nullptr, 0, nullptr };
+    if (left < right && top < bottom)
+        clip = { static_cast<i32>(left), static_cast<i32>(top), static_cast<i32>(right), static_cast<i32>(bottom), nullptr, 0, nullptr };
+    const i32 width = clip.x1 - clip.x0;
+    const usize count = static_cast<usize>(width) * (clip.y1 - clip.y0);
+    u32* pixels = count ? static_cast<u32*>(m_buffers.tryTake(count * sizeof(u32))) : nullptr;
+    m_layers.push({ m_target, pixels, 1, m_clips.size(), LayerBlend::SourceOver, steps, command.count, shrink, m_transform });
+    if (pixels)
+        m_target = { pixels, width, clip.x0, clip.y0, true, { 0, 0, 0, 0 } };
+    else
+        clip = { 0, 0, 0, 0, nullptr, 0, nullptr };
+    m_clips.push(clip);
+    return reduction;
+}
+
+void Rasterizer::applyFilter(const Layer& layer)
+{
+    while (m_clips.size() > layer.clipDepth + 1)
+        popClip();
+    const float scale = scaleOf(layer.transform);
+    for (u32 index = 0; index < layer.stepCount && !m_target.painted.isEmpty(); ++index) {
+        const FilterStep& step = layer.steps[index];
+        const float sigma = fminf(step.sigma() * scale, kMaximumFilterReach / 3);
+        if (step.kind == FilterKind::Color) {
+            applyColorStep(step);
+        } else if (step.kind == FilterKind::Blur) {
+            applyBlurStep(sigma);
+        } else {
+            const float depth = layer.transform.i > 0 ? layer.transform.i : 1;
+            const float x = step.values[1] / depth, y = step.values[2] / depth;
+            const auto offset = [](float value) { return static_cast<i32>(lroundf(clamp(value, -kMaximumFilterReach, kMaximumFilterReach))); };
+            applyShadowStep(step, sigma, offset(x * layer.transform.a + y * layer.transform.c), offset(x * layer.transform.b + y * layer.transform.d));
+        }
+    }
+}
+
+void Rasterizer::applyColorStep(const FilterStep& step)
+{
+    i32 factors[12];
+    for (u32 index = 0; index < 12; ++index)
+        factors[index] = static_cast<i32>(lroundf(step.values[index] * (1 << kFactorBits)));
+    const u32 opacity = layerAlpha(step.values[12]);
+    const PixelRect& painted = m_target.painted;
+    for (i32 y = painted.y0; y < painted.y1; ++y) {
+        u32* row = pixelAt(painted.x0, y);
+        for (i32 x = 0; x < painted.x1 - painted.x0; ++x) {
+            const u32 pixel = row[x];
+            const i32 alpha = static_cast<i32>(pixel >> 24);
+            if (!alpha)
+                continue;
+            const i32 red = (pixel >> 16) & 0xff, green = (pixel >> 8) & 0xff, blue = pixel & 0xff;
+            const auto channel = [&](const i32* line) {
+                const i32 value = line[0] * red + line[1] * green + line[2] * blue + line[3] * alpha + (1 << (kFactorBits - 1));
+                return static_cast<u32>(clamp(value >> kFactorBits, 0, alpha));
+            };
+            const u32 result = static_cast<u32>(alpha) << 24 | channel(factors) << 16 | channel(factors + 4) << 8 | channel(factors + 8);
+            row[x] = opacity == 255 ? result : scaleColor(result, opacity);
+        }
+    }
+}
+
+void Rasterizer::applyBlurStep(float sigma)
+{
+    const i32 reach = static_cast<i32>(BlurWindow(sigma).reach());
+    if (!reach)
+        return;
+    const Clip bounds = m_clips.last();
+    const PixelRect source = m_target.painted;
+    const PixelRect area { max(bounds.x0, source.x0 - reach), max(bounds.y0, source.y0 - reach), min(bounds.x1, source.x1 + reach), min(bounds.y1, source.y1 + reach) };
+    prepareTarget(area.x0, area.y0, area.x1, area.y1);
+    const u32 width = static_cast<u32>(area.x1 - area.x0), height = static_cast<u32>(area.y1 - area.y0);
+    auto* samples = static_cast<ColorSample*>(m_buffers.take(static_cast<usize>(width) * height * sizeof(ColorSample)));
+    for (u32 y = 0; y < height; ++y) {
+        const u32* row = pixelAt(area.x0, area.y0 + static_cast<i32>(y));
+        for (u32 x = 0; x < width; ++x) {
+            const auto wide = [&](u32 shift) { return static_cast<u16>(((row[x] >> shift) & 0xff) << 4); };
+            samples[y * width + x] = ColorSample { wide(0), wide(8), wide(16), wide(24) };
+        }
+    }
+    blurLines<ColorLane>(samples + static_cast<usize>(source.y0 - area.y0) * width, sigma, static_cast<u32>(source.y1 - source.y0), width, width, 1);
+    blurLines<ColorLane>(samples, sigma, width, height, 1, width);
+    for (u32 y = 0; y < height; ++y) {
+        u32* row = pixelAt(area.x0, area.y0 + static_cast<i32>(y));
+        for (u32 x = 0; x < width; ++x) {
+            const ColorSample sample = (samples[y * width + x] + 8) >> 4;
+            row[x] = static_cast<u32>(sample[0]) | static_cast<u32>(sample[1]) << 8 | static_cast<u32>(sample[2]) << 16 | static_cast<u32>(sample[3]) << 24;
+        }
+    }
+    m_buffers.give(samples);
+}
+
+void Rasterizer::applyShadowStep(const FilterStep& step, float sigma, i32 shiftX, i32 shiftY)
+{
+    const Clip bounds = m_clips.last();
+    const PixelRect source = m_target.painted;
+    const i32 reach = static_cast<i32>(BlurWindow(sigma).reach());
+    const PixelRect area { source.x0 - reach, source.y0 - reach, source.x1 + reach, source.y1 + reach };
+    const u32 width = static_cast<u32>(area.x1 - area.x0), height = static_cast<u32>(area.y1 - area.y0);
+    const usize count = static_cast<usize>(width) * height;
+    auto* coverage = static_cast<u16*>(m_buffers.take(count * sizeof(u16)));
+    memset(coverage, 0, count * sizeof(u16));
+    for (i32 y = source.y0; y < source.y1; ++y) {
+        const u32* row = pixelAt(source.x0, y);
+        u16* line = coverage + static_cast<usize>(y - area.y0) * width + reach;
+        for (i32 x = 0; x < source.x1 - source.x0; ++x)
+            line[x] = static_cast<u16>((row[x] >> 24) << 4);
+    }
+    blurLines<CoverageLane>(coverage + static_cast<usize>(reach) * width, sigma, static_cast<u32>(source.y1 - source.y0), width, width, 1);
+    blurLines<CoverageLane>(coverage, sigma, width, height, 1, width);
+    const bool keepsSource = step.kind == FilterKind::DropShadow;
+    if (!keepsSource)
+        m_target.painted = {};
+    const PixelRect drawn { max(bounds.x0, area.x0 + shiftX), max(bounds.y0, area.y0 + shiftY), min(bounds.x1, area.x1 + shiftX), min(bounds.y1, area.y1 + shiftY) };
+    prepareTarget(drawn.x0, drawn.y0, drawn.x1, drawn.y1);
+    const u32 color = premultiply(step.color);
+    for (i32 y = drawn.y0; y < drawn.y1 && drawn.x0 < drawn.x1; ++y) {
+        const u16* line = coverage + static_cast<usize>(y - shiftY - area.y0) * width + (drawn.x0 - shiftX - area.x0);
+        u32* row = pixelAt(drawn.x0, y);
+        for (i32 x = 0; x < drawn.x1 - drawn.x0; ++x) {
+            const u32 shadow = scaleColor(color, (line[x] + 8u) >> 4);
+            row[x] = keepsSource ? blendOver(shadow, row[x]) : shadow;
+        }
+    }
+    m_buffers.give(coverage);
+}
+
+void Rasterizer::compositeFilter(const Target& source, i32 shrink)
+{
+    const Clip current = m_clips.last();
+    const PixelRect& painted = source.painted;
+    if (painted.isEmpty())
+        return;
+    const i32 margin = shrink ? 1 : 0, factor = 1 << shrink;
+    const PixelRect area { max(current.x0, (painted.x0 - margin) * factor), max(current.y0, (painted.y0 - margin) * factor),
+        min(current.x1, (painted.x1 + margin) * factor), min(current.y1, (painted.y1 + margin) * factor) };
+    if (area.isEmpty())
+        return;
+    prepareTarget(area.x0, area.y0, area.x1, area.y1);
+    const i32 width = area.x1 - area.x0;
+    if (!shrink) {
+        for (i32 y = area.y0; y < area.y1; ++y)
+            blendMaskedPixels(pixelAt(area.x0, y), source.pixels + (y - source.originY) * source.stride + (area.x0 - source.originX), current.maskAt(area.x0, y), width);
+        return;
+    }
+    const image::Bitmap bitmap { source.pixels + (painted.y0 - source.originY) * source.stride, static_cast<u32>(source.stride), static_cast<u32>(painted.y1 - painted.y0) };
+    const i32 step = 1 << (16 - shrink);
+    const auto sampleAt = [&](i32 position, i32 origin) { return position * step + step / 2 - (1 << 15) - origin * (1 << 16); };
+    auto* line = static_cast<u32*>(m_buffers.take(static_cast<usize>(width) * sizeof(u32)));
+    for (i32 y = area.y0; y < area.y1; ++y) {
+        sampleImage(bitmap, sampleAt(area.x0, source.originX), sampleAt(y, painted.y0), step, 0, line, width);
+        blendMaskedPixels(pixelAt(area.x0, y), line, current.maskAt(area.x0, y), width);
+    }
+    m_buffers.give(line);
 }
 
 void Rasterizer::draw(const DisplayList& list, const Transform& transform, float viewportX, float viewportY, PaintPlane plane)
@@ -1325,7 +1581,8 @@ const u8* Rasterizer::drawDepthGroup(const DisplayList& list, const u8* cursor, 
             }
         }
     }
-    if (stable) {
+    constexpr usize kMaximumResolvedSurfaces = 256;
+    if (stable || surfaces.size() > kMaximumResolvedSurfaces) {
         for (auto index : order)
             render(surfaces[index]);
         m_transform = initialTransform;
@@ -1449,6 +1706,25 @@ void Rasterizer::execute(const DisplayList& list, const u8* cursor, const u8* en
         }
         case Op::EndLayer:
             endLayer();
+            break;
+        case Op::BeginFilter: {
+            FilterCommand command;
+            memcpy(&command, payload, sizeof(command));
+            const Clip& current = m_clips.last();
+            const float reach = command.reach;
+            if (current.x0 >= current.x1 || current.y0 >= current.y1 || (command.bounded && !touchesClip(outset(command.bounds, reach, reach)))) {
+                cursor = skipGroup(cursor, end, Op::BeginFilter, Op::EndFilter);
+                continue;
+            }
+            m_transforms.push(m_transform);
+            m_spaces.push({ base, false });
+            base = beginFilter(command, reinterpret_cast<const FilterStep*>(payload + sizeof(command))) * base;
+            break;
+        }
+        case Op::EndFilter:
+            endLayer();
+            m_transform = m_transforms.takeLast();
+            base = m_spaces.takeLast().base;
             break;
         case Op::BeginFixed:
             m_transforms.push(m_transform);

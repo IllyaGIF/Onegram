@@ -563,7 +563,7 @@ static const NSTimeInterval TGAccountSwitcherProgressDelay = 0.3;
         progressView.center = CGPointMake(CGFloor(overlayWindow.bounds.size.width / 2.0f), CGFloor(overlayWindow.bounds.size.height / 2.0f));
         progressView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 
-        UIActivityIndicatorView *indicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
+        TGActivityIndicatorView *indicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
         indicator.center = CGPointMake(40.0f, 40.0f);
         [indicator startAnimating];
         [progressView addSubview:indicator];

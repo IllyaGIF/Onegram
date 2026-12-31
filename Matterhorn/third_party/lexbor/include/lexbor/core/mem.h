@@ -33,6 +33,8 @@ struct lexbor_mem {
     lexbor_mem_chunk_t *chunk_first;
 
     size_t             chunk_min_size;
+    size_t             chunk_next_size;
+    size_t             chunk_max_size;
     size_t             chunk_length;
 };
 
@@ -66,6 +68,9 @@ lexbor_mem_chunk_make(lexbor_mem_t *mem, size_t length);
 LXB_API lexbor_mem_chunk_t *
 lexbor_mem_chunk_destroy(lexbor_mem_t *mem,
                          lexbor_mem_chunk_t *chunk, bool self_destroy);
+
+LXB_API void
+lexbor_mem_release_spare(void);
 
 /*
  * The memory allocated in lexbor_mem_alloc and lexbor_mem_calloc function

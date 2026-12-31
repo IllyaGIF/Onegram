@@ -3,6 +3,7 @@
 #import "TGImageView.h"
 
 #import "TGMediaSelectionContext.h"
+#import "TGMediaEditingContext.h"
 
 #import "TGModernGalleryTransitionView.h"
 
@@ -12,8 +13,40 @@
 @interface TGMediaPickerCell () <TGModernGalleryTransitionView>
 {
     SMetaDisposable *_itemSelectedDisposable;
+    SMetaDisposable *_itemSpoilerDisposable;
+    UIView *_spoilerView;
 }
 @end
+
+static UIImage *TGMediaPickerSpoilerPattern()
+{
+    static UIImage *image = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        const CGFloat side = 64.0f;
+        const CGFloat speckle = 1.5f;
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), false, 0.0f);
+        CGContextRef context = UIGraphicsGetCurrentContext();
+        CGContextSetFillColorWithColor(context, [UIColor colorWithWhite:0.25f alpha:0.75f].CGColor);
+        CGContextFillRect(context, CGRectMake(0.0f, 0.0f, side, side));
+        uint32_t seed = 0x5eed1u;
+        for (int i = 0; i < 220; i++)
+        {
+            seed = seed * 1103515245u + 12345u;
+            CGFloat x = (CGFloat)((seed >> 8) % 125) / 2.0f;
+            seed = seed * 1103515245u + 12345u;
+            CGFloat y = (CGFloat)((seed >> 8) % 125) / 2.0f;
+            seed = seed * 1103515245u + 12345u;
+            CGFloat alpha = 0.35f + (CGFloat)((seed >> 8) % 60) / 100.0f;
+            CGContextSetFillColorWithColor(context, [UIColor colorWithWhite:1.0f alpha:alpha].CGColor);
+            CGContextFillEllipseInRect(context, CGRectMake(x, y, speckle, speckle));
+        }
+        image = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
+    return image;
+}
 
 @implementation TGMediaPickerCell
 
@@ -50,6 +83,7 @@
 - (void)dealloc
 {
     [_itemSelectedDisposable dispose];
+    [_itemSpoilerDisposable dispose];
 }
 
 - (void)setItem:(NSObject *)item signal:(SSignal *)signal
@@ -84,6 +118,8 @@
         }]];
     }
     
+    [self updateSpoilerObservation];
+    
     if (_item == nil)
     {
         [_imageView reset];
@@ -91,6 +127,40 @@
     }
     
     [_imageView setSignal:signal];
+}
+
+- (void)updateSpoilerObservation
+{
+    if (!self.editingContext.spoilersAllowed || ![_item conformsToProtocol:@protocol(TGMediaEditableItem)])
+    {
+        [_itemSpoilerDisposable setDisposable:nil];
+        [self setCoveredBySpoiler:false];
+        return;
+    }
+    
+    if (_itemSpoilerDisposable == nil)
+        _itemSpoilerDisposable = [[SMetaDisposable alloc] init];
+    
+    __weak TGMediaPickerCell *weakSelf = self;
+    [_itemSpoilerDisposable setDisposable:[[self.editingContext spoilerSignalForItem:(NSObject<TGMediaEditableItem> *)_item] startWithNext:^(NSNumber *hasSpoiler)
+    {
+        __strong TGMediaPickerCell *strongSelf = weakSelf;
+        [strongSelf setCoveredBySpoiler:hasSpoiler.boolValue];
+    }]];
+}
+
+- (void)setCoveredBySpoiler:(bool)covered
+{
+    if (covered && _spoilerView == nil)
+    {
+        _spoilerView = [[UIView alloc] initWithFrame:_imageView.bounds];
+        _spoilerView.userInteractionEnabled = false;
+        _spoilerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _spoilerView.backgroundColor = [UIColor colorWithPatternImage:TGMediaPickerSpoilerPattern()];
+        _spoilerView.opaque = false;
+        [_imageView addSubview:_spoilerView];
+    }
+    _spoilerView.hidden = !covered;
 }
 
 - (void)checkButtonPressed

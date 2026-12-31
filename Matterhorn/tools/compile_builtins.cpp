@@ -9,6 +9,38 @@ struct Source {
     const char* text;
 };
 
+static const char kWindowProxy[] =
+#include "script/window_proxy.inc"
+    ;
+static const char kTrackLibrary[] =
+#include "script/track_prelude.inc"
+    ;
+static const char kCacheLibrary[] =
+#include "script/cache_prelude.inc"
+    ;
+static const char kAudioLibrary[] =
+#include "audio/web_audio_prelude.inc"
+    ;
+static const char kCryptoLibrary[] =
+#include "crypto/web_crypto_prelude.inc"
+    ;
+static const char kRealtimeLibrary[] =
+#include "net/realtime_prelude.inc"
+    ;
+static const char kWasmLibrary[] =
+#include "wasm/wasm_prelude.inc"
+    ;
+static const char kDeviceLibrary[] =
+#include "device/device_prelude.inc"
+#include "device/motion_prelude.inc"
+#include "device/sensor_prelude.inc"
+#include "device/notification_prelude.inc"
+#include "device/library_prelude.inc"
+    ;
+static const char kGraphicsLibrary[] =
+#include "webgl/webgl_library.inc"
+    ;
+
 static bool compile(JSContext* context, const Source& source)
 {
     JSValue function = JS_Eval(context, source.text, strlen(source.text), source.name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY | JS_EVAL_FLAG_NATIVE_CODE);
@@ -40,6 +72,16 @@ int main()
 {
     const Source sources[] = {
         { "matterhorn:prelude", mh::script::kPrelude },
+        { "matterhorn:streams", mh::script::kStreamLibrary },
+        { "matterhorn:window-proxy", kWindowProxy },
+        { "matterhorn:track", kTrackLibrary },
+        { "<cache-storage>", kCacheLibrary },
+        { "<webaudio-mse>", kAudioLibrary },
+        { "<web-crypto>", kCryptoLibrary },
+        { "<realtime-apis>", kRealtimeLibrary },
+        { "<wasm-init>", kWasmLibrary },
+        { "matterhorn:device", kDeviceLibrary },
+        { "matterhorn:webgl", kGraphicsLibrary },
 #include "intl/intl.inc"
     };
     JSRuntime* runtime = JS_NewRuntime();

@@ -44,7 +44,7 @@
     STimer *_timer;
     
     NSTimeInterval _editingTimeout;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 }
 
 @end
@@ -450,7 +450,7 @@
     _displayProgress = displayProgress;
     if (_displayProgress) {
         if (_activityIndicator == nil) {
-            _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+            _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
             [self addSubview:_activityIndicator];
             [_activityIndicator startAnimating];
             _activityIndicator.alpha = 0.0f;
@@ -460,7 +460,7 @@
             [self setNeedsLayout];
         }
     } else if (_activityIndicator != nil) {
-        UIActivityIndicatorView *activityIndicator = _activityIndicator;
+        TGActivityIndicatorView *activityIndicator = _activityIndicator;
         _activityIndicator = nil;
         [UIView animateWithDuration:0.3 animations:^{
             activityIndicator.alpha = 0.0f;

@@ -40,6 +40,7 @@ extern NSString *TGCustomEmojiAttributeName;
 @class TGKeyCommandController;
 
 extern NSString *const TGOnegramInputFormatAttributeName;
+extern NSString *const TGOnegramInputQuoteAttributeName;
 
 @protocol HPGrowingTextViewDelegate <NSObject>
 

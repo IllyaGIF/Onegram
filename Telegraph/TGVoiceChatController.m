@@ -1,4 +1,5 @@
 #import "TGVoiceChatController.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGProgressSpinnerView.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGMenuSheetController.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGMenuSheetItemView.h"
@@ -502,7 +503,7 @@ static UIImage *TGVoiceChatBottomGradientImage(void)
     UIButton *_nextFeed;
     UIButton *_rotateFeed;
     UIButton *_retryFeed;
-    UIActivityIndicatorView *_videoSpinner;
+    TGActivityIndicatorView *_videoSpinner;
     NSArray *_feeds;
     NSString *_endpoint;
     bool _expanded;
@@ -1086,7 +1087,7 @@ static UIImage *TGVoiceChatBottomGradientImage(void)
             _videoTile.backgroundColor = [UIColor blackColor];
             _videoTile.clipsToBounds = true;
             [_liveHeader addSubview:_videoTile];
-            _videoSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+            _videoSpinner = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
             [_videoTile addSubview:_videoSpinner];
             _retryFeed = [UIButton buttonWithType:UIButtonTypeCustom];
             _retryFeed.titleLabel.font = TGMediumSystemFontOfSize(14);

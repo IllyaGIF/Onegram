@@ -1,5 +1,6 @@
 #pragma once
 
+#include "css/custom_syntax.h"
 #include "base/atom.h"
 #include "css/media_query.h"
 #include "css/property_parser.h"
@@ -27,6 +28,7 @@ struct DeclarationBlock {
     bool hasContent { false };
     bool hasCustom { false };
     bool hasFlow { false };
+    bool onlyPixelLengths { false };
     const StringView* baseUrl { nullptr };
 };
 
@@ -116,7 +118,7 @@ struct FontFaceRule {
 
 struct PropertyRule {
     Atom name;
-    StringView syntax;
+    CustomSyntax syntax;
     StringView initial;
     bool inherits;
     bool hasInitial;
@@ -153,7 +155,7 @@ struct StyleSheetParseOptions {
 
 class StyleSheet {
 public:
-    explicit StyleSheet(CascadeOrigin origin);
+    explicit StyleSheet(CascadeOrigin origin, usize chunkSize = 16 * 1024);
 
     StyleSheet(const StyleSheet&) = delete;
     StyleSheet& operator=(const StyleSheet&) = delete;

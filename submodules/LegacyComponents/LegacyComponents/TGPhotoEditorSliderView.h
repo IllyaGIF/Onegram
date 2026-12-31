@@ -24,6 +24,7 @@
 @property (nonatomic, strong) UIColor *trackColor;
 @property (nonatomic, assign) CGFloat trackCornerRadius;
 @property (nonatomic, assign) bool bordered;
+@property (nonatomic, assign) bool materialStyle;
 
 @property (nonatomic, strong) UIImage *knobImage;
 @property (nonatomic, readonly) UIImageView *knobView;

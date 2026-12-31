@@ -483,6 +483,14 @@ static NSString *TGOnegramTranslatorFormBody(NSArray *pairs)
         constructor = @"messageEntityCustomEmoji";
         fields[@"document_id"] = @(((TGMessageEntityCustomEmoji *)entity).documentId);
     }
+    else if ([entity isKindOfClass:[TGMessageEntityBlockquote class]])
+        constructor = @"messageEntityBlockquote";
+    else if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]])
+    {
+        constructor = @"messageEntityFormattedDate";
+        fields[@"flags"] = @(((TGMessageEntityFormattedDate *)entity).formatFlags);
+        fields[@"date"] = @(((TGMessageEntityFormattedDate *)entity).date);
+    }
     if (constructor == nil)
         return nil;
     return [TGTLDynamicObject objectWithConstructor:constructor fields:fields];
@@ -516,6 +524,10 @@ static NSString *TGOnegramTranslatorFormBody(NSArray *pairs)
         NSString *url = [object stringField:@"url"];
         return url.length != 0 ? [[TGMessageEntityTextUrl alloc] initWithRange:range url:url] : nil;
     }
+    if ([object isConstructor:@"messageEntityBlockquote"])
+        return [[TGMessageEntityBlockquote alloc] initWithRange:range];
+    if ([object isConstructor:@"messageEntityFormattedDate"])
+        return [[TGMessageEntityFormattedDate alloc] initWithRange:range date:[object int32Field:@"date"] formatFlags:[object int32Field:@"flags"]];
     if ([object isConstructor:@"messageEntityUrl"])
         return [[TGMessageEntityUrl alloc] initWithRange:range];
     if ([object isConstructor:@"messageEntityMention"])

@@ -147,7 +147,7 @@ inline ulong getTimeStamp(UIEvent *event)
             CAEAGLLayer *eaglLayer = static_cast<CAEAGLLayer *>(self.layer);
             eaglLayer.opaque = TRUE;
             eaglLayer.drawableProperties = @{
-                kEAGLDrawablePropertyRetainedBacking: @(YES),
+                kEAGLDrawablePropertyRetainedBacking: @(NO),
                 kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8
             };
         }

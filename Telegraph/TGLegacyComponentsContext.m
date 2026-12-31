@@ -85,7 +85,7 @@
 
 - (bool)prefersLightStatusBar
 {
-    return TGAppDelegateInstance.rootController.presentation.pallete.isDark || [TGPresentation glossyMessagesStyle] || [TGPresentation classicTelegramStyle];
+    return TGAppDelegateInstance.rootController.presentation.pallete.isDark || [TGPresentation glossyMessagesStyle] || [TGPresentation classicThemeStyle];
 }
 
 - (void)forceStatusBarAppearanceUpdate {

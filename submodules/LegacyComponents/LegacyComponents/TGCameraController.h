@@ -34,6 +34,7 @@ typedef enum {
 @property (nonatomic, assign) bool inhibitMultipleCapture;
 @property (nonatomic, assign) bool inhibitMute;
 @property (nonatomic, assign) bool hasTimer;
+@property (nonatomic, assign) bool allowsMediaSpoilers;
 @property (nonatomic, strong) TGSuggestionContext *suggestionContext;
 @property (nonatomic, assign) bool shortcut;
 

@@ -18,6 +18,7 @@
 + (UIControl *)switchControlWithValue:(BOOL)value enabled:(BOOL)enabled;
 + (void)applyStyleToSlider:(UISlider *)slider;
 + (void)applyStyleToSettingsTable:(UITableView *)tableView sheet:(BOOL)sheet;
++ (void)highlightRow:(NSInteger)row inSettingsTable:(UITableView *)tableView;
 
 + (id)presentAlertWithTitle:(NSString *)title message:(NSString *)message buttons:(NSArray *)buttons fromView:(UIView *)view selection:(void (^)(int32_t index))selection;
 + (id)presentSheetWithTitle:(NSString *)title buttons:(NSArray *)buttons fromView:(UIView *)view selection:(void (^)(int32_t index))selection;
@@ -47,6 +48,7 @@
 - (void)showValue:(NSString *)value;
 - (void)showDisclosure;
 - (void)showCheckmark:(BOOL)checked;
+- (void)playFocusHighlight;
 
 @end
 

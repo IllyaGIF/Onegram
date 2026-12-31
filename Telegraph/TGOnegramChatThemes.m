@@ -201,7 +201,7 @@ static bool TGOnegramChatThemeColorsMatch(UIColor *lhs, UIColor *rhs)
 + (TGPresentation *)presentationForPeerId:(int64_t)peerId basePresentation:(TGPresentation *)basePresentation
 {
     UIColor *accentColor = [self accentColorForPeerId:peerId];
-    if (basePresentation == nil || accentColor == nil || [TGPresentation brandedIOS6Style] || [TGPresentation messagesStyle])
+    if (basePresentation == nil || accentColor == nil || ![TGOnegramSettings boolForKey:TGOnegramSettingMessagesChatThemes] || [TGPresentation brandedIOS6Style] || [TGPresentation messagesStyle])
         return basePresentation;
     TGPresentationPallete *basePallete = basePresentation.pallete;
     if ([(id)basePallete respondsToSelector:@selector(og_basePallete)])

@@ -57,6 +57,8 @@
 #import "TGCustomActionSheet.h"
 #import "TGForumTopicSignals.h"
 #import "TGForumTopicEditController.h"
+#import "TGNextUnreadChat.h"
+#import <QuartzCore/QuartzCore.h>
 
 #import "TGCallRatingView.h"
 
@@ -342,6 +344,11 @@ static NSUInteger TGIOS6ForumTopicInitialBatchCount(void)
 - (void)_validatePts
 {
     return;
+}
+
+- (bool)isDiscussionThread
+{
+    return _ios6DiscussionThread;
 }
 
 - (void)setDiscussionThread:(bool)discussionThread
@@ -2912,6 +2919,7 @@ static NSString *TGIOS6ForumMessagePreview(TGMessage *message)
         [conversationController.companion bindController:conversationController];
         
         conversationController.shouldIgnoreAppearAnimationOnce = !animated;
+        conversationController.nextUnreadChatFolderId = performActions[@"nextUnreadChatFolderId"];
         if (performActions[@"text"] != nil) {
             [conversationController setInputText:performActions[@"text"] replace:[performActions[@"textReplace"] boolValue] selectRange:NSMakeRange(0, 0)];
         }
@@ -2931,7 +2939,12 @@ static NSString *TGIOS6ForumMessagePreview(TGMessage *message)
             conversationController.shouldOpenKeyboardOnce = true;
         }
         
-        if (navigationController)
+        TGModernConversationController *replacedController = performActions[@"replacedController"];
+        if (replacedController != nil && [replacedController.navigationController.viewControllers containsObject:replacedController])
+        {
+            [self replaceController:replacedController withController:conversationController];
+        }
+        else if (navigationController)
         {
             [navigationController pushViewController:conversationController animated:true];
         }
@@ -3200,6 +3213,58 @@ static NSString *TGIOS6ForumMessagePreview(TGMessage *message)
     conversationController.shouldIgnoreAppearAnimationOnce = true;
     
     return conversationController;
+}
+
+- (void)replaceController:(UIViewController *)controller withController:(UIViewController *)nextController
+{
+    UINavigationController *navigationController = controller.navigationController;
+    NSMutableArray *viewControllers = [navigationController.viewControllers mutableCopy];
+    [viewControllers replaceObjectAtIndex:[viewControllers indexOfObject:controller] withObject:nextController];
+    
+    CATransition *transition = [CATransition animation];
+    transition.type = kCATransitionPush;
+    transition.subtype = kCATransitionFromTop;
+    transition.duration = 0.35;
+    transition.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [navigationController.view.layer addAnimation:transition forKey:@"nextChat"];
+    [navigationController setViewControllers:viewControllers animated:false];
+}
+
+- (void)replaceConversationController:(TGModernConversationController *)controller withConversationId:(int64_t)conversationId performActions:(NSDictionary *)performActions
+{
+    NSMutableDictionary *actions = [[NSMutableDictionary alloc] initWithDictionary:performActions];
+    actions[@"replacedController"] = controller;
+    [self navigateToConversationWithId:conversationId conversation:nil performActions:actions atMessage:nil clearStack:false openKeyboard:false canOpenKeyboardWhileInTransition:false animated:false];
+}
+
+- (SSignal *)nextUnreadTopicInPeerId:(int64_t)peerId afterTopicId:(int32_t)topicId
+{
+    TGConversation *conversation = [TGDatabaseInstance() loadChannels:@[@(peerId)]][@(peerId)];
+    if (conversation == nil)
+        return [SSignal single:[NSNull null]];
+    
+    TGIOS6GetForumTopicsRpc *rpc = [[TGIOS6GetForumTopicsRpc alloc] init];
+    rpc.peer = [TGTelegraphInstance createInputPeerForConversation:peerId accessHash:conversation.accessHash];
+    rpc.limit = 100;
+    return [[[TGTelegramNetworking instance] requestSignal:rpc] map:^id(id result)
+    {
+        NSArray *serverTopics = nil;
+        @try { serverTopics = [result valueForKey:@"ios6_forumTopics"]; } @catch (__unused NSException *exception) { }
+        TGForumTopic *nextTopic = nil;
+        for (id serverTopic in serverTopics)
+        {
+            if (TGIOS6ForumTopicInt(serverTopic, @"deleted") != 0)
+                continue;
+            TGForumTopic *topic = TGIOS6ForumTopicFromServerTopic(serverTopic);
+            bool hidden = (topic.flags & (1 << 6)) != 0;
+            if (hidden || topic.topicId == topicId || topic.unreadCount <= 0 || topic.topMessage <= nextTopic.topMessage)
+                continue;
+            nextTopic = topic;
+        }
+        if (nextTopic == nil)
+            return [NSNull null];
+        return [[TGNextUnreadChat alloc] initWithPeerId:peerId topicId:nextTopic.topicId title:nextTopic.title topMessageId:nextTopic.topMessage iconColor:nextTopic.iconColor unreadCount:nextTopic.unreadCount];
+    }];
 }
 
 - (TGModernConversationController *)currentControllerWithPeerId:(int64_t)peerId

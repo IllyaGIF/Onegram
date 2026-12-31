@@ -1,4 +1,5 @@
 #import "TGNotificationMediaPreviewView.h"
+#import "TGSecretChatMaps.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -218,6 +219,7 @@ const int32_t TGNotificationMediaCornerRadius = 5;
                 
                 imageSize = CGSizeMake(240, 128);
                 _imageUri = [NSString stringWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&flat=1&offset=-10&cornerRadius=%" PRId32 "", locationAttachment.latitude, locationAttachment.longitude, (int)imageSize.width, (int)imageSize.height, TGNotificationMediaCornerRadius];
+                _imageUri = [TGSecretChatMaps thumbnailUri:_imageUri forPeerId:message.cid];
             }
                 break;
                 

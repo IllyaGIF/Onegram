@@ -685,6 +685,7 @@ typedef enum {
                 break;
                 
             case TGMusicPlayerRepeatTypeOne:
+            case TGMusicPlayerRepeatTypeOnce:
                 [_controlRepeatButton setImage:[UIImage imageNamed:@"MusicPlayerControlRepeatOne.png"] forState:UIControlStateNormal];
                 _controlRepeatButton.selected = true;
                 break;

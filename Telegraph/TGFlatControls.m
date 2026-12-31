@@ -5,8 +5,10 @@
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 #import "../OnegramPlatform/OGPlatformUIKit.h"
+#import "../OnegramUI/Material/OGMaterialSlider.h"
 #import "../OnegramUI/Material/OGMaterialSwitch.h"
 
+#import "TGMaterialDesign.h"
 #import "TGPresentation.h"
 
 static const CGFloat TGFlatSwitchWidth = 51.0f;
@@ -90,15 +92,15 @@ static OGMaterialSwitch *TGMaterialSwitchCreate(void)
     OGMaterialSwitch *switchView = [[OGMaterialSwitch alloc] init];
     TGPresentationPallete *pallete = TGPresentation.current.pallete;
     UIColor *accentColor = pallete.collectionMenuSwitchColor ?: pallete.accentColor;
-    UIColor *outlineColor = pallete.isDark ? UIColorRGB(0x938f99) : UIColorRGB(0x79747e);
-    UIColor *offTrackColor = pallete.isDark ? UIColorRGB(0x36343b) : UIColorRGB(0xe6e0e9);
+    UIColor *outlineColor = pallete.isDark ? UIColorRGB(0x708094) : UIColorRGB(0xa3a8ad);
+    UIColor *offTrackColor = pallete.isDark ? UIColorRGB(0x263647) : UIColorRGB(0xdee3e8);
     [switchView setOnTrackColor:accentColor onThumbColor:pallete.accentContrastColor ?: [UIColor whiteColor] offTrackColor:offTrackColor outlineColor:outlineColor];
     return switchView;
 }
 
 static Class TGSwitchControlClass(void)
 {
-    if ([TGPresentation materialStyle])
+    if ([TGMaterialDesign switchesEnabled])
         return [OGMaterialSwitch class];
     if ([TGPresentation classicTelegramStyle])
         return [TGClassicSwitch class];
@@ -132,8 +134,18 @@ CGFloat TGSwitchControlWidth(void)
     return (CGFloat)[width doubleValue];
 }
 
+UISlider *TGSliderControlCreate(void)
+{
+    return [TGMaterialDesign slidersEnabled] ? [[OGMaterialSlider alloc] init] : [[UISlider alloc] init];
+}
+
 void TGFlatControlsApplySliderStyle(UISlider *slider, UIColor *accentColor, UIColor *trackColor)
 {
+    if ([slider isKindOfClass:[OGMaterialSlider class]])
+    {
+        [(OGMaterialSlider *)slider setActiveColor:accentColor ?: TGAccentColor() inactiveColor:nil];
+        return;
+    }
     UIImage *thumbImage = TGFlatThumbImage(28.0f);
     [slider setThumbImage:thumbImage forState:UIControlStateNormal];
     [slider setThumbImage:thumbImage forState:UIControlStateHighlighted];

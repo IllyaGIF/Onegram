@@ -56,6 +56,9 @@
 
 - (void)updateTelegramAppearance
 {
+    if (self.presentation == nil)
+        return;
+    
     bool redButton = [self displaysTelegramRedButton];
     _titleLabel.textColor = redButton ? [UIColor whiteColor] : (_customTitleColor ?: self.presentation.pallete.collectionMenuAccentColor);
     _titleLabel.highlightedTextColor = [TGPresentation classicTelegramStyle] ? [UIColor whiteColor] : nil;

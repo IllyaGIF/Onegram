@@ -9,6 +9,7 @@
 #import "OGCoreYAML.h"
 #import "AWGConfig.h"
 #import "AWGCrypto.h"
+#import "VLESSChain.h"
 #include <arpa/inet.h>
 
 static NSString *VLUnescape(NSString *s) {
@@ -64,6 +65,58 @@ static NSString *VLText(id value) {
     return nil;
 }
 
+enum {
+    VLShadowTLSVersionInvalid = -1,
+    VLShadowTLSVersionSigned = 3
+};
+
+static NSString *VLShadowTLSText(id host, id password, id version, NSString *defaultVersion) {
+    NSDictionary *values = [NSDictionary dictionaryWithObjectsAndKeys:VLText(version).length ? VLText(version) : defaultVersion, @"version",
+                            VLText(host) ?: @"", @"host", VLText(password) ?: @"", @"password", nil];
+    NSData *data = OGCoreJSONDataWithObject(values, NULL);
+    return data ? [AWGCrypto base64Encode:data] : nil;
+}
+
+static BOOL VLNamesShadowTLS(NSString *plugin) {
+    NSString *name = [plugin lowercaseString];
+    return [name isEqualToString:@"shadow-tls"] || [name isEqualToString:@"shadowtls"];
+}
+
+static NSArray *VLPluginParts(NSString *plugin) {
+    NSMutableArray *parts = [NSMutableArray array];
+    NSMutableString *current = [NSMutableString string];
+    for (NSUInteger i = 0; i < plugin.length; i++) {
+        unichar c = [plugin characterAtIndex:i];
+        if (c == '\\' && i + 1 < plugin.length) c = [plugin characterAtIndex:++i];
+        else if (c == ';') {
+            [parts addObject:[NSString stringWithString:current]];
+            [current setString:@""];
+            continue;
+        }
+        [current appendString:[NSString stringWithCharacters:&c length:1]];
+    }
+    [parts addObject:[NSString stringWithString:current]];
+    return parts;
+}
+
+static NSString *VLPluginShadowTLS(NSString *plugin) {
+    NSArray *parts = VLPluginParts(plugin);
+    if (!VLNamesShadowTLS([parts objectAtIndex:0])) return nil;
+    NSMutableDictionary *options = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 1; i < parts.count; i++) {
+        NSString *part = [parts objectAtIndex:i];
+        NSRange equals = [part rangeOfString:@"="];
+        if (equals.location == NSNotFound) {
+            NSString *flag = [part lowercaseString];
+            if ([flag hasPrefix:@"v"] && [flag integerValue] == 0 && [[flag substringFromIndex:1] integerValue] > 0) [options setObject:[flag substringFromIndex:1] forKey:@"version"];
+            continue;
+        }
+        [options setObject:[part substringFromIndex:equals.location + 1] forKey:[[part substringToIndex:equals.location] lowercaseString]];
+    }
+    return VLShadowTLSText([options objectForKey:@"host"] ?: [options objectForKey:@"sni"], [options objectForKey:@"password"] ?: [options objectForKey:@"passwd"],
+                           [options objectForKey:@"version"] ?: [options objectForKey:@"v"], @"3");
+}
+
 static void VLAddProfileLine(NSString *protocol, NSString *host, id portValue, NSString *credential, NSString *secret,
                              NSDictionary *query, NSString *name, NSMutableArray *lines) {
     NSString *portText = VLText(portValue);
@@ -74,7 +127,10 @@ static void VLAddProfileLine(NSString *protocol, NSString *host, id portValue, N
     if ([protocol isEqualToString:@"hysteria2"]) {
         NSString *user = credential.length ? [VLEscape(credential) stringByAppendingString:@"@"] : @"";
         VLAddLine([NSString stringWithFormat:@"hysteria2://%@%@/%@#%@", user, authority, queryText, fragment], lines);
-    } else if ([protocol isEqualToString:@"vless"] || [protocol isEqualToString:@"vmess"] || [protocol isEqualToString:@"trojan"]) {
+    } else if ([protocol isEqualToString:@"tuic"]) {
+        if (!credential.length) return;
+        VLAddLine([NSString stringWithFormat:@"tuic://%@:%@@%@%@#%@", VLEscape(credential), VLEscape(secret ?: @""), authority, queryText, fragment], lines);
+    } else if ([protocol isEqualToString:@"vless"] || [protocol isEqualToString:@"vmess"] || [protocol isEqualToString:@"trojan"] || [protocol isEqualToString:@"anytls"]) {
         if (!credential.length) return;
         VLAddLine([NSString stringWithFormat:@"%@://%@@%@%@#%@", protocol, VLEscape(credential), authority, queryText, fragment], lines);
     } else if ([protocol isEqualToString:@"ss"]) {
@@ -109,6 +165,45 @@ static NSString *VLHopSeconds(id value) {
     return seconds > 0 ? [NSString stringWithFormat:@"%ld", (long)seconds] : nil;
 }
 
+static uint64_t VLRate(id value, double plainUnit, BOOL allowsBytes) {
+    NSCharacterSet *blank = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *text = [[VLText(value) stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByTrimmingCharactersInSet:blank];
+    NSUInteger digits = 0;
+    while (digits < text.length && ([text characterAtIndex:digits] == '.' || ([text characterAtIndex:digits] >= '0' && [text characterAtIndex:digits] <= '9'))) digits++;
+    if (!digits || digits > 20) return 0;
+    double amount = [[text substringToIndex:digits] doubleValue];
+    NSString *unit = [[text substringFromIndex:digits] stringByTrimmingCharactersInSet:blank];
+    BOOL bytes = allowsBytes && [unit hasSuffix:@"Bps"];
+    double scale = plainUnit;
+    if (unit.length) {
+        unit = [unit lowercaseString];
+        scale = 1;
+        NSRange prefix = [@"kmgt" rangeOfString:[unit substringToIndex:1]];
+        if (prefix.location != NSNotFound) {
+            for (NSUInteger i = 0; i <= prefix.location; i++) scale *= 1000;
+            unit = [unit substringFromIndex:1];
+        }
+        if (unit.length && ![[NSArray arrayWithObjects:@"b", @"bps", @"bit", @"bit/s", nil] containsObject:unit]) return 0;
+        if (bytes) scale *= 8;
+    }
+    double bits = amount * scale;
+    return bits >= 65535 && bits <= 1e10 ? (uint64_t)(bits / 8 + 0.5) : 0;
+}
+
+static void VLSetRate(NSMutableDictionary *query, NSString *key, uint64_t rate) {
+    if (!rate) return;
+    unsigned long long bits = rate * 8, whole = bits / 1000000, part = bits % 1000000;
+    [query setObject:part ? [NSString stringWithFormat:@"%llu.%06llu", whole, part] : [NSString stringWithFormat:@"%llu", whole] forKey:key];
+}
+
+static uint64_t VLQueryRate(NSDictionary *query, NSString *direction) {
+    for (NSString *format in [NSArray arrayWithObjects:@"%@mbps", @"%@_mbps", @"%@-mbps", @"%@", nil]) {
+        uint64_t rate = VLRate([query objectForKey:[NSString stringWithFormat:format, direction]], 1e6, YES);
+        if (rate) return rate;
+    }
+    return VLRate([query objectForKey:[@"brutal" stringByAppendingString:direction]], 1, NO);
+}
+
 static void VLAddClashProxy(NSDictionary *proxy, NSMutableArray *lines) {
     NSString *type = [VLText([proxy objectForKey:@"type"]) lowercaseString];
     NSString *host = VLText([proxy objectForKey:@"server"]);
@@ -119,6 +214,7 @@ static void VLAddClashProxy(NSDictionary *proxy, NSMutableArray *lines) {
     BOOL tls = VLTruthy([proxy objectForKey:@"tls"]) || [type isEqualToString:@"trojan"];
     if ([type isEqualToString:@"trojan"] && [proxy objectForKey:@"tls"] && !VLTruthy([proxy objectForKey:@"tls"])) tls = NO;
     NSString *network = [VLText([proxy objectForKey:@"network"]) lowercaseString] ?: @"tcp";
+    VLSetQueryValue(query, @"shadow-tls", [proxy objectForKey:@"shadow-tls"]);
     if ([type isEqualToString:@"vless"] || [type isEqualToString:@"vmess"] || [type isEqualToString:@"trojan"]) {
         [query setObject:reality ? @"reality" : tls ? @"tls" : @"none" forKey:@"security"];
         VLSetQueryValue(query, @"sni", [proxy objectForKey:@"servername"] ?: [proxy objectForKey:@"sni"]);
@@ -161,15 +257,34 @@ static void VLAddClashProxy(NSDictionary *proxy, NSMutableArray *lines) {
         VLSetQueryValue(query, @"sni", [proxy objectForKey:@"sni"]);
         VLSetQueryValue(query, @"obfs", [proxy objectForKey:@"obfs"]);
         VLSetQueryValue(query, @"obfs-password", [proxy objectForKey:@"obfs-password"]);
+        VLSetQueryValue(query, @"obfs-min-packet-size", [proxy objectForKey:@"obfs-min-packet-size"]);
+        VLSetQueryValue(query, @"obfs-max-packet-size", [proxy objectForKey:@"obfs-max-packet-size"]);
         VLSetQueryValue(query, @"pinSHA256", [proxy objectForKey:@"fingerprint"]);
         VLSetQueryValue(query, @"alpn", [proxy objectForKey:@"alpn"]);
         VLSetQueryValue(query, @"mport", [proxy objectForKey:@"ports"]);
         VLSetQueryValue(query, @"hopinterval", VLHopSeconds([proxy objectForKey:@"hop-interval"]));
+        VLSetRate(query, @"upmbps", VLRate([proxy objectForKey:@"up"], 1e6, YES));
+        VLSetRate(query, @"downmbps", VLRate([proxy objectForKey:@"down"], 1e6, YES));
         if (VLTruthy([proxy objectForKey:@"skip-cert-verify"])) [query setObject:@"1" forKey:@"insecure"];
         VLAddProfileLine(@"hysteria2", host, port, VLText([proxy objectForKey:@"password"]) ?: @"", nil, query, name, lines);
+    } else if ([type isEqualToString:@"tuic"]) {
+        VLSetQueryValue(query, @"sni", [proxy objectForKey:@"sni"]);
+        VLSetQueryValue(query, @"alpn", [proxy objectForKey:@"alpn"]);
+        VLSetQueryValue(query, @"congestion_control", [proxy objectForKey:@"congestion-controller"]);
+        VLSetQueryValue(query, @"udp_relay_mode", [proxy objectForKey:@"udp-relay-mode"]);
+        VLSetQueryValue(query, @"pinSHA256", [proxy objectForKey:@"fingerprint"]);
+        if (VLTruthy([proxy objectForKey:@"disable-sni"])) [query setObject:@"1" forKey:@"disable_sni"];
+        if (VLTruthy([proxy objectForKey:@"skip-cert-verify"])) [query setObject:@"1" forKey:@"allow_insecure"];
+        VLAddProfileLine(@"tuic", host, port, VLText([proxy objectForKey:@"uuid"]), VLText([proxy objectForKey:@"password"]), query, name, lines);
     } else if ([type isEqualToString:@"ss"]) {
         NSString *plugin = VLText([proxy objectForKey:@"plugin"]);
         NSDictionary *pluginOptions = VLDictionary([proxy objectForKey:@"plugin-opts"]);
+        if (VLNamesShadowTLS(plugin)) {
+            VLSetQueryValue(query, @"shadow-tls", VLShadowTLSText([pluginOptions objectForKey:@"host"], [pluginOptions objectForKey:@"password"], [pluginOptions objectForKey:@"version"], @"2"));
+            plugin = nil;
+        }
+        if ([query objectForKey:@"shadow-tls"]) VLSetQueryValue(query, @"fp", [proxy objectForKey:@"client-fingerprint"]);
+        if (VLTruthy([proxy objectForKey:@"udp-over-tcp"])) [query setObject:@"1" forKey:@"uot"];
         if (plugin.length && pluginOptions.count) {
             NSMutableArray *parts = [NSMutableArray arrayWithObject:plugin];
             for (NSString *key in [NSArray arrayWithObjects:@"mode", @"host", @"path", nil])
@@ -179,6 +294,17 @@ static void VLAddClashProxy(NSDictionary *proxy, NSMutableArray *lines) {
         }
         if (plugin.length) [query setObject:plugin forKey:@"plugin"];
         VLAddProfileLine(@"ss", host, port, VLText([proxy objectForKey:@"cipher"]), VLText([proxy objectForKey:@"password"]), query, name, lines);
+    } else if ([type isEqualToString:@"anytls"]) {
+        VLSetQueryValue(query, @"sni", [proxy objectForKey:@"sni"] ?: [proxy objectForKey:@"servername"]);
+        VLSetQueryValue(query, @"fp", [proxy objectForKey:@"client-fingerprint"]);
+        VLSetQueryValue(query, @"alpn", [proxy objectForKey:@"alpn"]);
+        if (reality) {
+            [query setObject:@"reality" forKey:@"security"];
+            VLSetQueryValue(query, @"pbk", [reality objectForKey:@"public-key"]);
+            VLSetQueryValue(query, @"sid", [reality objectForKey:@"short-id"]);
+        }
+        if (VLTruthy([proxy objectForKey:@"skip-cert-verify"])) [query setObject:@"1" forKey:@"insecure"];
+        VLAddProfileLine(@"anytls", host, port, VLText([proxy objectForKey:@"password"]), nil, query, name, lines);
     } else if ([type isEqualToString:@"socks5"] && !tls) {
         VLAddProfileLine(@"socks", host, port, VLText([proxy objectForKey:@"username"]), VLText([proxy objectForKey:@"password"]), nil, name, lines);
     } else if ([type isEqualToString:@"http"]) {
@@ -186,6 +312,28 @@ static void VLAddClashProxy(NSDictionary *proxy, NSMutableArray *lines) {
         if (tls && VLTruthy([proxy objectForKey:@"skip-cert-verify"])) [query setObject:@"1" forKey:@"allowinsecure"];
         VLAddProfileLine(tls ? @"https" : @"http", host, port, VLText([proxy objectForKey:@"username"]), VLText([proxy objectForKey:@"password"]), query, name, lines);
     }
+}
+
+static NSDictionary *VLSingBoxOutboundWithDetour(NSDictionary *outbound, NSArray *outbounds) {
+    NSString *detour = VLString([outbound objectForKey:@"detour"]);
+    if (!detour.length || !VLString([outbound objectForKey:@"type"])) return outbound;
+    for (id value in outbounds) {
+        NSDictionary *carrier = VLDictionary(value);
+        if (![[VLString([carrier objectForKey:@"type"]) lowercaseString] isEqualToString:@"shadowtls"] ||
+            ![VLString([carrier objectForKey:@"tag"]) isEqualToString:detour]) continue;
+        NSDictionary *tls = VLDictionary([carrier objectForKey:@"tls"]);
+        NSString *host = VLText([carrier objectForKey:@"server"]), *port = VLText([carrier objectForKey:@"server_port"]);
+        NSString *shadow = VLShadowTLSText([tls objectForKey:@"server_name"] ?: host, [carrier objectForKey:@"password"], [carrier objectForKey:@"version"], @"1");
+        if (!host.length || !port.length || !shadow) return outbound;
+        NSMutableDictionary *joined = [NSMutableDictionary dictionaryWithDictionary:outbound];
+        [joined setObject:host forKey:@"server"];
+        [joined setObject:port forKey:@"server_port"];
+        [joined setObject:shadow forKey:@"shadow-tls"];
+        NSString *fingerprint = VLText([VLDictionary([tls objectForKey:@"utls"]) objectForKey:@"fingerprint"]);
+        if (fingerprint.length) [joined setObject:fingerprint forKey:@"shadow-fp"];
+        return joined;
+    }
+    return outbound;
 }
 
 static void VLAddSingBoxOutbound(NSDictionary *outbound, NSMutableArray *lines) {
@@ -198,6 +346,8 @@ static void VLAddSingBoxOutbound(NSDictionary *outbound, NSMutableArray *lines) 
     NSDictionary *transport = VLDictionary([outbound objectForKey:@"transport"]);
     BOOL tls = VLTruthy([tlsSettings objectForKey:@"enabled"]);
     NSMutableDictionary *query = [NSMutableDictionary dictionary];
+    VLSetQueryValue(query, @"shadow-tls", [outbound objectForKey:@"shadow-tls"]);
+    VLSetQueryValue(query, @"fp", [outbound objectForKey:@"shadow-fp"]);
     if ([type isEqualToString:@"vless"] || [type isEqualToString:@"vmess"] || [type isEqualToString:@"trojan"]) {
         [query setObject:VLTruthy([reality objectForKey:@"enabled"]) ? @"reality" : tls ? @"tls" : @"none" forKey:@"security"];
         VLSetQueryValue(query, @"sni", [tlsSettings objectForKey:@"server_name"]);
@@ -234,21 +384,49 @@ static void VLAddSingBoxOutbound(NSDictionary *outbound, NSMutableArray *lines) 
         if (VLTruthy([tlsSettings objectForKey:@"insecure"])) [query setObject:@"1" forKey:@"insecure"];
         VLSetQueryValue(query, @"obfs", [obfs objectForKey:@"type"]);
         VLSetQueryValue(query, @"obfs-password", [obfs objectForKey:@"password"]);
+        VLSetQueryValue(query, @"obfs-min-packet-size", [obfs objectForKey:@"min_packet_size"]);
+        VLSetQueryValue(query, @"obfs-max-packet-size", [obfs objectForKey:@"max_packet_size"]);
         NSMutableArray *hops = [NSMutableArray array];
         for (id range in VLArray([outbound objectForKey:@"server_ports"]) ?: [NSArray array])
             if (VLText(range).length) [hops addObject:[VLText(range) stringByReplacingOccurrencesOfString:@":" withString:@"-"]];
         if (hops.count) [query setObject:[hops componentsJoinedByString:@","] forKey:@"mport"];
         VLSetQueryValue(query, @"hopinterval", VLHopSeconds([outbound objectForKey:@"hop_interval"]));
+        VLSetRate(query, @"upmbps", VLRate([outbound objectForKey:@"up_mbps"], 1e6, NO));
+        VLSetRate(query, @"downmbps", VLRate([outbound objectForKey:@"down_mbps"], 1e6, NO));
         if (!port && hops.count) port = [NSNumber numberWithInteger:[[hops objectAtIndex:0] integerValue]];
         VLAddProfileLine(@"hysteria2", host, port, VLText([outbound objectForKey:@"password"]) ?: @"", nil, query, name, lines);
+    } else if ([type isEqualToString:@"tuic"]) {
+        VLSetQueryValue(query, @"sni", [tlsSettings objectForKey:@"server_name"]);
+        VLSetQueryValue(query, @"alpn", [tlsSettings objectForKey:@"alpn"]);
+        VLSetQueryValue(query, @"congestion_control", [outbound objectForKey:@"congestion_control"]);
+        VLSetQueryValue(query, @"udp_relay_mode", [outbound objectForKey:@"udp_relay_mode"]);
+        if (VLTruthy([tlsSettings objectForKey:@"disable_sni"])) [query setObject:@"1" forKey:@"disable_sni"];
+        if (VLTruthy([tlsSettings objectForKey:@"insecure"])) [query setObject:@"1" forKey:@"allow_insecure"];
+        VLAddProfileLine(@"tuic", host, port, VLText([outbound objectForKey:@"uuid"]), VLText([outbound objectForKey:@"password"]), query, name, lines);
     } else if ([type isEqualToString:@"shadowsocks"]) {
         NSString *plugin = VLText([outbound objectForKey:@"plugin"]);
-        if (plugin.length) [query setObject:plugin forKey:@"plugin"];
+        if (plugin.length) {
+            NSString *pluginText = VLText([outbound objectForKey:@"plugin_opts"]);
+            [query setObject:pluginText.length ? [NSString stringWithFormat:@"%@;%@", plugin, pluginText] : plugin forKey:@"plugin"];
+        }
+        id overTCP = [outbound objectForKey:@"udp_over_tcp"];
+        if (VLTruthy(VLDictionary(overTCP) ? [overTCP objectForKey:@"enabled"] : overTCP)) [query setObject:@"1" forKey:@"uot"];
         VLAddProfileLine(@"ss", host, port, VLText([outbound objectForKey:@"method"]), VLText([outbound objectForKey:@"password"]), query, name, lines);
+    } else if ([type isEqualToString:@"anytls"]) {
+        VLSetQueryValue(query, @"sni", [tlsSettings objectForKey:@"server_name"]);
+        VLSetQueryValue(query, @"alpn", [tlsSettings objectForKey:@"alpn"]);
+        VLSetQueryValue(query, @"fp", [VLDictionary([tlsSettings objectForKey:@"utls"]) objectForKey:@"fingerprint"]);
+        if (VLTruthy([reality objectForKey:@"enabled"])) {
+            [query setObject:@"reality" forKey:@"security"];
+            VLSetQueryValue(query, @"pbk", [reality objectForKey:@"public_key"]);
+            VLSetQueryValue(query, @"sid", [reality objectForKey:@"short_id"]);
+        }
+        if (VLTruthy([tlsSettings objectForKey:@"insecure"])) [query setObject:@"1" forKey:@"insecure"];
+        VLAddProfileLine(@"anytls", host, port, VLText([outbound objectForKey:@"password"]), nil, query, name, lines);
     } else if ([type isEqualToString:@"socks"]) {
         NSString *version = VLText([outbound objectForKey:@"version"]);
         if (!version.length || [version isEqualToString:@"5"])
-            VLAddProfileLine(@"socks", host, port, VLText([outbound objectForKey:@"username"]), VLText([outbound objectForKey:@"password"]), nil, name, lines);
+            VLAddProfileLine(@"socks", host, port, VLText([outbound objectForKey:@"username"]), VLText([outbound objectForKey:@"password"]), query, name, lines);
     } else if ([type isEqualToString:@"http"]) {
         if (tls) VLSetQueryValue(query, @"sni", [tlsSettings objectForKey:@"server_name"]);
         if (tls && VLTruthy([tlsSettings objectForKey:@"insecure"])) [query setObject:@"1" forKey:@"allowinsecure"];
@@ -368,13 +546,28 @@ static void VLAddXrayHysteria(NSDictionary *configuration, NSString *name, NSMut
     if (hysteriaObfs) [masks addObject:hysteriaObfs];
     for (id value in masks) {
         NSDictionary *mask = VLDictionary(value);
-        if (![[VLString([mask objectForKey:@"type"]) lowercaseString] isEqualToString:@"salamander"]) continue;
-        NSDictionary *maskSettings = VLDictionary([mask objectForKey:@"settings"]) ?: VLDictionary([mask objectForKey:@"salamander"]);
-        [query setObject:@"salamander" forKey:@"obfs"];
+        NSString *maskType = [VLString([mask objectForKey:@"type"]) lowercaseString];
+        if (![maskType isEqualToString:@"salamander"] && ![maskType isEqualToString:@"gecko"]) continue;
+        NSDictionary *maskSettings = VLDictionary([mask objectForKey:@"settings"]) ?: VLDictionary([mask objectForKey:maskType]);
+        NSArray *packetSize = [VLText([maskSettings objectForKey:@"packetSize"]) componentsSeparatedByString:@"-"];
         VLSetQueryValue(query, @"obfs-password", [maskSettings objectForKey:@"password"] ?: [mask objectForKey:@"password"]);
+        if ([[packetSize lastObject] integerValue] > 0) {
+            maskType = @"gecko";
+            VLSetQueryValue(query, @"obfs-min-packet-size", [packetSize objectAtIndex:0]);
+            VLSetQueryValue(query, @"obfs-max-packet-size", [packetSize lastObject]);
+        } else if ([maskType isEqualToString:@"gecko"]) {
+            VLSetQueryValue(query, @"obfs-min-packet-size", [maskSettings objectForKey:@"minPacketSize"]);
+            VLSetQueryValue(query, @"obfs-max-packet-size", [maskSettings objectForKey:@"maxPacketSize"]);
+        }
+        [query setObject:maskType forKey:@"obfs"];
         break;
     }
-    NSDictionary *hop = VLDictionary([hysteria objectForKey:@"udphop"]);
+    NSDictionary *quic = VLDictionary([VLDictionary([stream objectForKey:@"finalmask"]) objectForKey:@"quicParams"]);
+    NSString *congestion = [VLString([quic objectForKey:@"congestion"]) ?: VLString([hysteria objectForKey:@"congestion"]) lowercaseString];
+    if (!congestion.length || [congestion hasSuffix:@"brutal"])
+        VLSetRate(query, @"upmbps", VLRate([quic objectForKey:@"brutalUp"] ?: [hysteria objectForKey:@"up"], 1, NO));
+    VLSetRate(query, @"downmbps", VLRate([quic objectForKey:@"brutalDown"] ?: [hysteria objectForKey:@"down"], 1, NO));
+    NSDictionary *hop = VLDictionary([quic objectForKey:@"udpHop"]) ?: VLDictionary([hysteria objectForKey:@"udphop"]);
     VLSetQueryValue(query, @"mport", [hop objectForKey:@"port"] ?: [hop objectForKey:@"ports"]);
     VLSetQueryValue(query, @"hopinterval", VLHopSeconds([hop objectForKey:@"interval"]));
     id port = [server objectForKey:@"port"];
@@ -394,7 +587,7 @@ static void VLAddJSONLines(id object, NSMutableArray *lines) {
     if (outbounds) {
         NSString *remarks = VLString([configuration objectForKey:@"remarks"]);
         if (!remarks.length) {
-            for (id outbound in outbounds) VLAddJSONLines(outbound, lines);
+            for (id outbound in outbounds) VLAddJSONLines(VLDictionary(outbound) ? VLSingBoxOutboundWithDetour(outbound, outbounds) : outbound, lines);
             return;
         }
         NSDictionary *main = nil;
@@ -706,6 +899,10 @@ static void VLAddSurgeText(NSString *body, NSMutableArray *lines) {
         if ([options objectForKey:@"sni"]) [proxy setObject:[options objectForKey:@"sni"] forKey:@"sni"];
         if ([options objectForKey:@"skip-cert-verify"]) [proxy setObject:[options objectForKey:@"skip-cert-verify"] forKey:@"skip-cert-verify"];
         if ([options objectForKey:@"alpn"]) [proxy setObject:[options objectForKey:@"alpn"] forKey:@"alpn"];
+        if ([options objectForKey:@"shadow-tls-password"]) {
+            NSString *shadow = VLShadowTLSText([options objectForKey:@"shadow-tls-sni"] ?: [options objectForKey:@"sni"], [options objectForKey:@"shadow-tls-password"], [options objectForKey:@"shadow-tls-version"], @"1");
+            if (shadow) [proxy setObject:shadow forKey:@"shadow-tls"];
+        }
         if (VLTruthy([options objectForKey:@"ws"])) {
             NSMutableDictionary *ws = [NSMutableDictionary dictionary];
             if ([options objectForKey:@"ws-path"]) [ws setObject:[options objectForKey:@"ws-path"] forKey:@"path"];
@@ -732,6 +929,11 @@ static void VLAddSurgeText(NSString *body, NSMutableArray *lines) {
             NSString *password = [options objectForKey:@"password"] ?: user;
             if (!password.length) continue;
             [proxy setObject:@"trojan" forKey:@"type"];
+            [proxy setObject:password forKey:@"password"];
+        } else if ([type isEqualToString:@"anytls"]) {
+            NSString *password = [options objectForKey:@"password"] ?: user;
+            if (!password.length) continue;
+            [proxy setObject:@"anytls" forKey:@"type"];
             [proxy setObject:password forKey:@"password"];
         } else if ([type isEqualToString:@"ss"] || [type isEqualToString:@"shadowsocks"]) {
             NSString *cipher = [options objectForKey:@"encrypt-method"] ?: [options objectForKey:@"method"] ?: user;
@@ -860,10 +1062,37 @@ static BOOL VLValidUUID(NSString *text) {
         parsed = [c parseProxyURI:rest protocol:VLProtocolHTTP secure:[scheme isEqualToString:@"https"]];
     else if ([scheme isEqualToString:@"wireguard"] || [scheme isEqualToString:@"wg"]) parsed = [c parseWireGuardURI:rest];
     else if ([scheme isEqualToString:@"hysteria2"] || [scheme isEqualToString:@"hy2"]) parsed = [c parseHysteriaURI:rest];
+    else if ([scheme isEqualToString:@"tuic"]) parsed = [c parseTUICURI:rest];
+    else if ([scheme isEqualToString:@"anytls"]) parsed = [c parseAnyTLSURI:rest];
     if (!parsed) return nil;
+    c.identityLine = [self identityOfLine:s];
 
     if (!c.name.length) c.name = [NSString stringWithFormat:@"%@:%u", c.host, c.port];
     return c;
+}
+
+- (void)applyShadowTLS:(NSString *)text {
+    self.shadowTLSVersion = 0;
+    if (!text.length) return;
+    NSData *data = VLDecodeBase64(text);
+    NSDictionary *values = data ? VLDictionary(OGCoreJSONObjectWithData(data, NULL)) : nil;
+    NSString *version = VLText([values objectForKey:@"version"]), *port = VLText([values objectForKey:@"port"]);
+    self.shadowTLSHost = VLText([values objectForKey:@"host"]) ?: VLText([values objectForKey:@"sni"]) ?: @"";
+    self.shadowTLSPassword = VLText([values objectForKey:@"password"]) ?: @"";
+    self.shadowTLSAddress = VLText([values objectForKey:@"address"]) ?: @"";
+    if (port.length || self.shadowTLSAddress.length) {
+        NSString *address = nil;
+        uint16_t number = 0;
+        if (!VLParseHostPort([NSString stringWithFormat:@"%@:%@", VLURIHost(self.shadowTLSAddress.length ? self.shadowTLSAddress : self.host),
+                             port.length ? port : [NSString stringWithFormat:@"%u", self.port]], 0, &address, &number)) {
+            self.shadowTLSVersion = VLShadowTLSVersionInvalid;
+            return;
+        }
+        self.shadowTLSAddress = address;
+        self.shadowTLSPort = number;
+    }
+    NSInteger number = version.length ? [version integerValue] : VLShadowTLSVersionSigned;
+    self.shadowTLSVersion = values && number > 0 ? number : VLShadowTLSVersionInvalid;
 }
 
 - (void)applyQuery:(NSDictionary *)q defaultSecurity:(NSString *)defaultSecurity {
@@ -922,6 +1151,8 @@ static BOOL VLValidUUID(NSString *text) {
     self.grpcInitialWindowSize = [([q objectForKey:@"initialwindowssize"] ?: [q objectForKey:@"initial_windows_size"]) integerValue];
     self.grpcPermitWithoutStream = VLTruthy([q objectForKey:@"permitwithoutstream"] ?: [q objectForKey:@"permit_without_stream"]);
     self.mode        = [[q objectForKey:@"mode"] lowercaseString] ?: @"";
+    self.udpOverTCP  = VLTruthy([q objectForKey:@"uot"] ?: [q objectForKey:@"udp-over-tcp"]);
+    [self applyShadowTLS:[q objectForKey:@"shadow-tls"]];
     NSString *extraText = [q objectForKey:@"extra"];
     if (extraText.length) {
         NSData *extraData = [extraText dataUsingEncoding:NSUTF8StringEncoding];
@@ -1043,6 +1274,11 @@ static BOOL VLValidUUID(NSString *text) {
     NSMutableDictionary *query = [NSMutableDictionary dictionaryWithDictionary:q ?: [NSDictionary dictionary]];
     NSString *plugin = [query objectForKey:@"plugin"];
     [query removeObjectForKey:@"plugin"];
+    NSString *shadow = plugin.length ? VLPluginShadowTLS(plugin) : nil;
+    if (shadow) {
+        [query setObject:shadow forKey:@"shadow-tls"];
+        plugin = nil;
+    }
     NSArray *pluginParts = [plugin componentsSeparatedByString:@";"];
     NSString *pluginName = pluginParts.count ? [[pluginParts objectAtIndex:0] lowercaseString] : nil;
     if ([pluginName isEqualToString:@"v2ray-plugin"] || [pluginName isEqualToString:@"xray-plugin"]) {
@@ -1097,9 +1333,60 @@ static BOOL VLValidUUID(NSString *text) {
     self.password = userInfo.length ? VLUnescape(userInfo) : ([q objectForKey:@"auth"] ?: @"");
     self.method = [[q objectForKey:@"obfs"] lowercaseString] ?: @"";
     self.obfsPassword = [q objectForKey:@"obfs-password"] ?: @"";
+    self.obfsPacketMinimum = [[q objectForKey:@"obfs-min-packet-size"] integerValue];
+    self.obfsPacketMaximum = [[q objectForKey:@"obfs-max-packet-size"] integerValue];
     self.pinnedCertificate = [[[q objectForKey:@"pinsha256"] stringByReplacingOccurrencesOfString:@":" withString:@""] lowercaseString] ?: @"";
     if ([[q objectForKey:@"mport"] length]) self.hopPorts = [q objectForKey:@"mport"];
-    self.hopInterval = [[q objectForKey:@"hopinterval"] integerValue];
+    for (NSString *key in [NSArray arrayWithObjects:@"hopinterval", @"hop-interval", @"hop_interval", @"mporthopint", nil]) {
+        self.hopInterval = [VLHopSeconds([q objectForKey:key]) integerValue];
+        if (self.hopInterval) break;
+    }
+    self.uploadRate = VLQueryRate(q, @"up");
+    self.downloadRate = VLQueryRate(q, @"down");
+    return YES;
+}
+
+- (BOOL)parseAnyTLSURI:(NSString *)rest {
+    NSString *fragment = nil, *userInfo = nil;
+    NSDictionary *q = nil;
+    NSString *hostPort = VLSplitURI(rest, &fragment, &q, &userInfo);
+    NSString *host = nil;
+    uint16_t port = 0;
+    if (!VLParseHostPort(hostPort, 443, &host, &port)) return NO;
+    self.protocol = VLProtocolAnyTLS;
+    self.name = fragment;
+    self.host = host;
+    self.port = port;
+    [self applyQuery:q defaultSecurity:@"tls"];
+    self.password = userInfo.length ? VLUnescape(userInfo) : ([q objectForKey:@"password"] ?: @"");
+    return YES;
+}
+
+- (BOOL)parseTUICURI:(NSString *)rest {
+    NSString *fragment = nil, *userInfo = nil;
+    NSDictionary *q = nil;
+    NSString *hostPort = VLSplitURI(rest, &fragment, &q, &userInfo);
+    NSString *host = nil;
+    uint16_t port = 0;
+    if (!userInfo.length || !VLParseHostPort(hostPort, 443, &host, &port)) return NO;
+    if ([userInfo rangeOfString:@":"].location == NSNotFound) userInfo = VLUnescape(userInfo);
+    NSRange colon = [userInfo rangeOfString:@":"];
+    NSString *uuid = colon.location == NSNotFound ? userInfo : VLUnescape([userInfo substringToIndex:colon.location]);
+    NSString *password = colon.location == NSNotFound ? [q objectForKey:@"password"] : VLUnescape([userInfo substringFromIndex:colon.location + 1]);
+    if (!VLValidUUID(uuid)) return NO;
+    self.protocol = VLProtocolTUIC;
+    self.name = fragment;
+    self.host = host;
+    self.port = port;
+    [self applyQuery:q defaultSecurity:@"tls"];
+    self.security = VLSecurityTLS;
+    self.transport = VLTransportTCP;
+    self.uuid = uuid;
+    self.password = password ?: @"";
+    self.udpRelayMode = [([q objectForKey:@"udp_relay_mode"] ?: [q objectForKey:@"udp-relay-mode"]) lowercaseString] ?: @"";
+    self.hidesServerName = VLTruthy([q objectForKey:@"disable_sni"] ?: [q objectForKey:@"disable-sni"]);
+    if (VLTruthy([q objectForKey:@"allow_insecure"] ?: [q objectForKey:@"skip-cert-verify"])) self.allowInsecure = YES;
+    self.pinnedCertificate = [[[q objectForKey:@"pinsha256"] stringByReplacingOccurrencesOfString:@":" withString:@""] lowercaseString] ?: @"";
     return YES;
 }
 
@@ -1188,7 +1475,7 @@ static NSString *VLLinkScheme(NSString *line) {
 
 static NSString *VLOutboundKind(NSDictionary *outbound) {
     NSString *kind = [VLString([outbound objectForKey:@"protocol"]) ?: VLString([outbound objectForKey:@"type"]) lowercaseString];
-    NSArray *carried = [NSArray arrayWithObjects:@"vless", @"vmess", @"trojan", @"shadowsocks", @"socks", @"http", @"hysteria", @"hysteria2", nil];
+    NSArray *carried = [NSArray arrayWithObjects:@"vless", @"vmess", @"trojan", @"shadowsocks", @"socks", @"http", @"hysteria", @"hysteria2", @"tuic", @"anytls", @"shadowtls", nil];
     NSArray *local = [NSArray arrayWithObjects:@"direct", @"block", @"dns", @"selector", @"urltest", @"freedom", @"blackhole", @"loopback", nil];
     return kind.length && ![carried containsObject:kind] && ![local containsObject:kind] ? kind : nil;
 }
@@ -1204,6 +1491,23 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped);
     NSArray *lines = VLLinesFromText(text, counts);
     if (skipped) *skipped = VLSkippedSummary(counts);
     return lines;
+}
+
+static void VLAddTextLine(NSString *t, NSMutableArray *out, NSMutableDictionary *skipped) {
+    if ([[t lowercaseString] hasPrefix:@"vpn://"]) VLAddAmneziaLines(t, out);
+    else if ([VLESSHapp isLink:t]) {
+        NSString *opened = nil;
+        if ([VLESSHapp resolveLink:t text:&opened] != VLHappContentConfigurations) return;
+        for (NSString *line in VLLinesFromText(opened, skipped)) if (![out containsObject:line]) [out addObject:line];
+    }
+    else if ([VLESSIncy isLink:t]) {
+        NSString *source = [VLESSIncy sourceOfLink:t name:NULL];
+        NSString *lowered = [source lowercaseString];
+        if (!source.length || [lowered hasPrefix:@"https://"] || [lowered hasPrefix:@"http://"]) return;
+        for (NSString *line in VLLinesFromText(source, skipped)) if (![out containsObject:line]) [out addObject:line];
+    }
+    else if ([VLESSConfig configFromURI:t]) [out addObject:t];
+    else VLNoteSkipped(skipped, VLLinkScheme(t));
 }
 
 static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
@@ -1235,32 +1539,24 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
         return out;
     }
     if ([body hasPrefix:@"proxies:"] || [body rangeOfString:@"\nproxies:"].location != NSNotFound) {
-        NSArray *carried = [NSArray arrayWithObjects:@"vless", @"vmess", @"trojan", @"ss", @"hysteria2", @"hy2", @"socks5", @"http", nil];
+        NSArray *carried = [NSArray arrayWithObjects:@"vless", @"vmess", @"trojan", @"ss", @"hysteria2", @"hy2", @"tuic", @"anytls", @"socks5", @"http", nil];
         for (id proxy in VLArray([VLDictionary(OGCoreYAMLObjectWithString(body)) objectForKey:@"proxies"])) {
             if (!VLDictionary(proxy)) continue;
             NSString *type = [VLText([proxy objectForKey:@"type"]) lowercaseString];
             if (type.length && ![carried containsObject:type]) VLNoteSkipped(skipped, type);
+            else if ([type isEqualToString:@"tuic"] && !VLText([proxy objectForKey:@"uuid"]).length) VLNoteSkipped(skipped, @"tuic v4");
             else VLAddClashProxy(proxy, out);
         }
         return out;
     }
+    NSMutableSet *known = [NSMutableSet setWithArray:out];
+    NSUInteger counted = out.count;
     for (NSString *raw in [body componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
         NSString *t = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (!t.length || [t hasPrefix:@"#"] || [out containsObject:t]) continue;
-        if ([[t lowercaseString] hasPrefix:@"vpn://"]) VLAddAmneziaLines(t, out);
-        else if ([VLESSHapp isLink:t]) {
-            NSString *opened = nil;
-            if ([VLESSHapp resolveLink:t text:&opened] != VLHappContentConfigurations) continue;
-            for (NSString *line in VLLinesFromText(opened, skipped)) if (![out containsObject:line]) [out addObject:line];
-        }
-        else if ([VLESSIncy isLink:t]) {
-            NSString *source = [VLESSIncy sourceOfLink:t name:NULL];
-            NSString *lowered = [source lowercaseString];
-            if (!source.length || [lowered hasPrefix:@"https://"] || [lowered hasPrefix:@"http://"]) continue;
-            for (NSString *line in VLLinesFromText(source, skipped)) if (![out containsObject:line]) [out addObject:line];
-        }
-        else if ([VLESSConfig configFromURI:t]) [out addObject:t];
-        else VLNoteSkipped(skipped, VLLinkScheme(t));
+        if (t.length && ![t hasPrefix:@"#"] && ![known containsObject:t]) VLAddTextLine(t, out, skipped);
+        for (; counted < out.count; counted++) [known addObject:[out objectAtIndex:counted]];
+        [pool drain];
     }
     return out;
 }
@@ -1271,6 +1567,35 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
     return name.length ? [NSString stringWithFormat:@"%@#%@", base, VLEscape(name)] : base;
 }
 
++ (NSString *)identityOfLine:(NSString *)line {
+    NSString *text = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSRange fragment = [text rangeOfString:@"#"];
+    return fragment.location == NSNotFound ? text : [text substringToIndex:fragment.location];
+}
+
+- (BOOL)usesDatagramCarrier {
+    return self.protocol == VLProtocolHysteria2 || self.protocol == VLProtocolTUIC || self.protocol == VLProtocolWireGuard;
+}
+
+- (BOOL)usesShadowTLS {
+    return self.shadowTLSVersion != 0;
+}
+
+- (NSString *)shadowTLSUnsupportedReason {
+    if (![self usesShadowTLS]) return nil;
+    if (self.shadowTLSVersion < 0) return @"Некорректные параметры ShadowTLS";
+    if (self.shadowTLSVersion == 1) return @"ShadowTLS версии 1 не поддерживается: она не проверяет сервер, нужна версия 3";
+    if (self.shadowTLSVersion != VLShadowTLSVersionSigned) return [NSString stringWithFormat:@"ShadowTLS версии %ld не поддерживается, нужна версия 3", (long)self.shadowTLSVersion];
+    if ([self usesDatagramCarrier]) return @"ShadowTLS работает только с протоколами поверх TCP";
+    if (!self.shadowTLSPassword.length) return @"Не указан пароль ShadowTLS";
+    if ([self.shadowTLSPassword lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 511) return @"Слишком длинный пароль ShadowTLS";
+    if (!self.shadowTLSHost.length || [self.shadowTLSHost lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 253 ||
+        [self.shadowTLSHost rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound ||
+        [self.shadowTLSHost rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) return @"Некорректное имя сайта ShadowTLS";
+    if ([self.extra objectForKey:@"downloadSettings"]) return @"ShadowTLS не работает с downloadSettings";
+    return nil;
+}
+
 - (BOOL)isSupported {
     return [self unsupportedReason] == nil;
 }
@@ -1278,6 +1603,9 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
 - (NSString *)unsupportedReason {
     if (self.protocol == VLProtocolVLESS && !VLEncryptionIsPlain([self.encryption UTF8String]) && !VLEncryptionValidate([self.encryption UTF8String]))
         return @"Некорректная строка VLESS Encryption: ожидается mlkem768x25519plus с режимом, 0rtt или 1rtt и ключами";
+    if ([self usesDatagramCarrier] && [VLESSChain relayLineForConfig:self]) return @"Hysteria2, TUIC и WireGuard работают по UDP и не могут идти через первый сервер";
+    NSString *shadowReason = [self shadowTLSUnsupportedReason];
+    if (shadowReason) return shadowReason;
     if (self.protocol != VLProtocolVLESS && self.flow.length) return @"Vision (flow) работает только с VLESS";
     if (self.protocol == VLProtocolTrojan && !self.password.length) return @"Не указан пароль Trojan";
     if (self.protocol == VLProtocolVMess && self.alterID != 0) return @"VMess с alterId больше 0 (старый протокол MD5) не поддерживается";
@@ -1286,7 +1614,7 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
     if (self.protocol == VLProtocolShadowsocks) {
         OGShadowsocksMethod method;
         if (!OGShadowsocksMethodFromName([self.method UTF8String], &method)) return @"Неизвестный метод шифрования Shadowsocks";
-        if (self.plugin.length) return @"Плагин Shadowsocks не поддерживается (работает v2ray-plugin в режиме websocket)";
+        if (self.plugin.length) return @"Плагин Shadowsocks не поддерживается (работают v2ray-plugin в режиме websocket и shadow-tls версии 3)";
         if (!self.password.length) return @"Не указан пароль Shadowsocks";
     }
     OGProxyCodecOptions codecOptions;
@@ -1298,7 +1626,11 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
     }
     if (self.protocol == VLProtocolHysteria2) {
         uint8_t pin[32];
-        if (self.method.length && ![self.method isEqualToString:@"salamander"]) return @"Неизвестная обфускация Hysteria2";
+        BOOL gecko = [self.method isEqualToString:@"gecko"];
+        if (self.method.length && !gecko && ![self.method isEqualToString:@"salamander"]) return @"Неизвестная обфускация Hysteria2";
+        if (gecko && !self.obfsPassword.length) return @"Для gecko нужен obfs-password";
+        if (gecko && (self.obfsPacketMinimum < 0 || self.obfsPacketMaximum < 0 || (self.obfsPacketMaximum ?: 1200) > 2048 ||
+            (self.obfsPacketMinimum ?: 512) > (self.obfsPacketMaximum ?: 1200))) return @"Некорректный размер пакетов gecko";
         if ([self.method isEqualToString:@"salamander"] && !self.obfsPassword.length) return @"Для salamander нужен obfs-password";
         if ([self.obfsPassword lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 255 ||
             [self.password lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 511) return @"Слишком длинный пароль Hysteria2";
@@ -1306,6 +1638,19 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
             !VLDecodeHexBytes([self.pinnedCertificate UTF8String], 64, pin, sizeof(pin)))) return @"Некорректный pinSHA256";
         if (self.security != VLSecurityTLS || self.transport != VLTransportTCP) return @"Hysteria2 работает только поверх QUIC";
         if (![self hopPortRanges]) return @"Некорректный диапазон портов Hysteria2";
+    }
+    if (self.protocol == VLProtocolAnyTLS) {
+        if (!self.password.length) return @"Не указан пароль AnyTLS";
+        if (self.security != VLSecurityTLS && self.security != VLSecurityReality) return @"AnyTLS работает только поверх TLS или Reality";
+        if (self.transport != VLTransportTCP) return @"AnyTLS работает только с прямым TCP";
+    }
+    if (self.protocol == VLProtocolTUIC) {
+        uint8_t pin[32];
+        if (self.udpRelayMode.length && ![self.udpRelayMode isEqualToString:@"native"] && ![self.udpRelayMode isEqualToString:@"quic"])
+            return @"Неизвестный режим UDP у TUIC (ожидается native или quic)";
+        if ([self.password lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 511) return @"Слишком длинный пароль TUIC";
+        if (self.pinnedCertificate.length && (self.pinnedCertificate.length != 64 ||
+            !VLDecodeHexBytes([self.pinnedCertificate UTF8String], 64, pin, sizeof(pin)))) return @"Некорректный pinSHA256";
     }
     if (self.protocol == VLProtocolWireGuard) {
         NSData *privateKey = VLDecodeBase64(self.password);
@@ -1406,7 +1751,11 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
     if (self.protocol == VLProtocolSOCKS)
         return [NSString stringWithFormat:@"SOCKS5, %@:%u", self.host, self.port];
     if (self.protocol == VLProtocolHysteria2)
-        return [NSString stringWithFormat:@"Hysteria2, %@:%u%@", self.host, self.port, self.method.length ? @", salamander" : @""];
+        return [NSString stringWithFormat:@"Hysteria2, %@:%u%@", self.host, self.port, self.method.length ? [@", " stringByAppendingString:self.method] : @""];
+    if (self.protocol == VLProtocolAnyTLS)
+        return [NSString stringWithFormat:@"AnyTLS, %@:%u%@", self.host, self.port, self.security == VLSecurityReality ? @", reality" : @""];
+    if (self.protocol == VLProtocolTUIC)
+        return [NSString stringWithFormat:@"TUIC, %@:%u", self.host, self.port];
     if (self.protocol == VLProtocolWireGuard)
         return [NSString stringWithFormat:@"%@, %@:%u", [self usesAmnezia] ? @"AmneziaWG" : @"WireGuard", self.host, self.port];
     if (self.protocol == VLProtocolHTTP)
@@ -1453,8 +1802,16 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
         case VLProtocolHysteria2:
             [tags addObject:@"Hysteria2"];
             [tags addObject:@"QUIC"];
-            if (self.method.length) [tags addObject:@"Salamander"];
+            if (self.method.length) [tags addObject:[self.method isEqualToString:@"gecko"] ? @"Gecko" : @"Salamander"];
             if (self.hopPorts.length) [tags addObject:@"Hopping"];
+            break;
+        case VLProtocolAnyTLS:
+            [tags addObject:@"AnyTLS"];
+            [tags addObject:self.security == VLSecurityReality ? @"Reality" : @"TLS"];
+            break;
+        case VLProtocolTUIC:
+            [tags addObject:@"TUIC"];
+            [tags addObject:@"QUIC"];
             break;
         default:
             [tags addObject:self.protocol == VLProtocolTrojan ? @"Trojan" : self.protocol == VLProtocolVMess ? @"VMess" : @"VLESS"];
@@ -1465,6 +1822,7 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
             if (self.protocol == VLProtocolVLESS && !VLEncryptionIsPlain([self.encryption UTF8String])) [tags addObject:@"ML-KEM"];
             break;
     }
+    if ([self usesShadowTLS]) [tags addObject:@"ShadowTLS"];
     return [tags componentsJoinedByString:@" · "];
 }
 
@@ -1476,6 +1834,12 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
             [self.alpn componentsJoinedByString:@","] ?: @"", self.publicKey ?: @"", self.shortID ?: @"", (int)self.allowInsecure,
             self.path ?: @"", self.hostHeader ?: @"", self.serviceName ?: @"", self.authority ?: @"", self.mode ?: @"",
             self.grpcUserAgent ?: @"", extraText ?: @""];
+}
+
+- (NSString *)carrierIdentity {
+    NSString *shadow = [self usesShadowTLS] ? [NSString stringWithFormat:@"|shadow-tls|%ld|%@|%@|%@|%u", (long)self.shadowTLSVersion, self.shadowTLSHost,
+                                              self.shadowTLSPassword, self.shadowTLSAddress, self.shadowTLSPort] : @"";
+    return [NSString stringWithFormat:@"%@%@%@", [self connectionIdentity], shadow, [VLESSChain routeForConfig:self]];
 }
 
 - (BOOL)usesHTTPTransport {
@@ -1501,6 +1865,7 @@ static NSArray *VLLinesFromText(NSString *text, NSMutableDictionary *skipped) {
     NSString *address = VLText([settings objectForKey:@"address"]);
     NSString *port = VLText([settings objectForKey:@"port"]);
     config.protocol = self.protocol;
+    config.identityLine = self.identityLine;
     config.name = self.name;
     config.uuid = self.uuid;
     config.password = self.password;
@@ -1714,6 +2079,9 @@ static BOOL VLReadPlacement(id value, VLPlacement *placement, BOOL allowBody) {
 }
 
 - (BOOL)supportsDatagrams {
+    if (self.protocol == VLProtocolShadowsocks && self.udpOverTCP) return YES;
+    if ((self.protocol == VLProtocolShadowsocks || self.protocol == VLProtocolSOCKS) &&
+        ([VLESSChain relayLineForConfig:self] || ([self usesShadowTLS] && (self.protocol == VLProtocolSOCKS || !self.shadowTLSPort)))) return NO;
     if (self.protocol == VLProtocolShadowsocks) return self.transport == VLTransportTCP && self.security == VLSecurityNone;
     if (self.protocol == VLProtocolVMess && [self.method isEqualToString:@"zero"]) return NO;
     return self.protocol != VLProtocolHTTP;
@@ -1765,7 +2133,9 @@ static BOOL VLReadPlacement(id value, VLPlacement *placement, BOOL allowBody) {
     [_serviceName release]; [_authority release]; [_mode release]; [_extra release];
     [_username release]; [_password release]; [_method release]; [_plugin release]; [_wireGuard release];
     [_grpcUserAgent release];
+    [_udpRelayMode release];
     [_obfsPassword release]; [_pinnedCertificate release]; [_hopPorts release]; [_earlyDataHeader release];
+    [_identityLine release]; [_shadowTLSHost release]; [_shadowTLSPassword release]; [_shadowTLSAddress release];
     [super dealloc];
 }
 

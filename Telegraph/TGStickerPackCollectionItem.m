@@ -31,6 +31,7 @@
     view.enableEditing = _enableEditing;
     view.deleteStickerPack = _deleteStickerPack;
     view.addStickerPack = _addStickerPack;
+    view.hidesStickerCount = _hidesStickerCount;
     [view setStickerPack:_stickerPack];
     [view setUnread:_unread];
     [view setStatus:_status];

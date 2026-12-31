@@ -2,6 +2,8 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+#import "../submodules/LegacyComponents/LegacyComponents/TGImageUtils.h"
+
 #import "TGMessagesPresentationPallete.h"
 
 @interface TGMessagesBubbleView ()
@@ -38,16 +40,23 @@ static void TGMessagesUpdateBubbleGradient(const void *value, __unused void *con
     CFSetApplyFunction(TGMessagesVisibleBubbleViews(), &TGMessagesUpdateBubbleGradient, NULL);
 }
 
-+ (UIImage *)gradientImage
++ (UIImage *)gradientImageWithColors:(NSArray *)gradientColors
 {
-    static UIImage *image = nil;
+    static NSCache *images = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^
+    {
+        images = [[NSCache alloc] init];
+        images.countLimit = 4;
+    });
+    NSString *key = [[NSString alloc] initWithFormat:@"%06x:%06x", TGColorHexCode(gradientColors[0]), TGColorHexCode(gradientColors[1])];
+    UIImage *image = [images objectForKey:key];
+    if (image == nil)
     {
         CGSize size = CGSizeMake(1.0f, 480.0f);
         UIGraphicsBeginImageContextWithOptions(size, true, 0.0f);
         CGContextRef context = UIGraphicsGetCurrentContext();
-        NSArray *colors = @[(id)[TGMessagesPresentationPallete gradientTopColor].CGColor, (id)[TGMessagesPresentationPallete gradientBottomColor].CGColor];
+        NSArray *colors = @[(id)((UIColor *)gradientColors[0]).CGColor, (id)((UIColor *)gradientColors[1]).CGColor];
         CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
         CGGradientRef gradient = CGGradientCreateWithColors(colorSpace, (__bridge CFArrayRef)colors, NULL);
         CGContextDrawLinearGradient(context, gradient, CGPointZero, CGPointMake(0.0f, size.height), 0);
@@ -55,7 +64,9 @@ static void TGMessagesUpdateBubbleGradient(const void *value, __unused void *con
         CGColorSpaceRelease(colorSpace);
         image = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
-    });
+        if (image != nil)
+            [images setObject:image forKey:key];
+    }
     return image;
 }
 
@@ -65,7 +76,8 @@ static void TGMessagesUpdateBubbleGradient(const void *value, __unused void *con
     if (self != nil && [CALayer instancesRespondToSelector:@selector(setMask:)] && [CALayer instancesRespondToSelector:@selector(setContentsCenter:)])
     {
         _shapeView = [[UIView alloc] initWithFrame:self.bounds];
-        _gradientView = [[UIImageView alloc] initWithImage:[TGMessagesBubbleView gradientImage]];
+        _gradientColors = @[[TGMessagesPresentationPallete gradientTopColor], [TGMessagesPresentationPallete gradientBottomColor]];
+        _gradientView = [[UIImageView alloc] initWithImage:[TGMessagesBubbleView gradientImageWithColors:_gradientColors]];
         _gradientView.hidden = true;
         [self addSubview:_gradientView];
         _displaysGradient = true;
@@ -87,6 +99,14 @@ static void TGMessagesUpdateBubbleGradient(const void *value, __unused void *con
 {
     _bubbleImage = image;
     [self updateContents];
+}
+
+- (void)setGradientColors:(NSArray *)gradientColors
+{
+    if (gradientColors.count < 2 || [_gradientColors isEqualToArray:gradientColors])
+        return;
+    _gradientColors = gradientColors;
+    _gradientView.image = [TGMessagesBubbleView gradientImageWithColors:gradientColors];
 }
 
 - (void)setDisplaysGradient:(bool)displaysGradient

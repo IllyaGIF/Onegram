@@ -106,6 +106,20 @@ bool isForbiddenRequestHeader(StringView name)
     return false;
 }
 
+bool isTokenList(StringView value)
+{
+    usize begin = 0;
+    while (begin <= value.length()) {
+        const usize comma = value.find(',', begin);
+        const usize end = comma == StringView::kNotFound ? value.length() : comma;
+        const StringView element = value.substring(begin, end - begin).trimmedAsciiWhitespace();
+        if (!element.isEmpty() && !isHttpToken(element))
+            return false;
+        begin = end + 1;
+    }
+    return true;
+}
+
 bool headerTokenContains(StringView value, StringView token, bool ignoreCase)
 {
     usize begin = 0;

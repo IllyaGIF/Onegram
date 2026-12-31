@@ -11,4 +11,6 @@
 @property (nonatomic, strong) TGPaintSwatch *swatch;
 @property (nonatomic, assign) UIInterfaceOrientation orientation;
 
+- (TGPaintSwatch *)swatchWithCustomColor:(UIColor *)color;
+
 @end

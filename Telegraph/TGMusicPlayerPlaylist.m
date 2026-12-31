@@ -75,6 +75,39 @@
     return playlist;
 }
 
+- (TGMusicPlayerPlaylist *)playlistArrangedByKeys:(NSArray *)keys
+{
+    NSMutableDictionary *itemsByKey = [[NSMutableDictionary alloc] init];
+    for (TGMusicPlayerItem *item in _items)
+    {
+        if (item.key != nil)
+            itemsByKey[item.key] = item;
+    }
+    NSMutableArray *arranged = [[NSMutableArray alloc] init];
+    NSMutableSet *arrangedKeys = [[NSMutableSet alloc] init];
+    for (id key in keys)
+    {
+        TGMusicPlayerItem *item = itemsByKey[key];
+        if (item == nil || [arrangedKeys containsObject:key])
+            continue;
+        [arranged addObject:item];
+        [arrangedKeys addObject:key];
+    }
+    TGMusicPlayerItem *precedingItem = nil;
+    for (TGMusicPlayerItem *item in _items)
+    {
+        if (item.key == nil || ![arrangedKeys containsObject:item.key])
+        {
+            NSUInteger precedingIndex = precedingItem != nil ? [arranged indexOfObjectIdenticalTo:precedingItem] : NSNotFound;
+            [arranged insertObject:item atIndex:precedingIndex != NSNotFound ? precedingIndex + 1 : 0];
+        }
+        precedingItem = item;
+    }
+    TGMusicPlayerPlaylist *playlist = [self playlistWithItems:arranged];
+    playlist->_shuffledItems = _shuffledItems;
+    return playlist;
+}
+
 - (TGMusicPlayerPlaylist *)playlistContinuedWithItems:(NSArray *)items ascending:(bool)ascending
 {
     NSMutableDictionary *existing = [[NSMutableDictionary alloc] init];

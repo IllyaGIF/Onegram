@@ -52,6 +52,8 @@ struct lxb_html_document {
 
     const lxb_html_document_open_elements_pop_f *open_pop;
 
+    bool                                        has_slots;
+
     lxb_html_document_opt_t                     opt;
 };
 

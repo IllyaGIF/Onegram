@@ -75,6 +75,7 @@ bool styleDatePattern(const char* locale, int dateStyle, int timeStyle, Vector<u
 bool timeZoneIdentifier(const u16* name, usize length, Vector<u16>& identifier);
 DateFormatter* openDateFormatter(const char* locale, const u16* pattern, usize patternLength, const u16* timeZone, usize timeZoneLength);
 void closeDateFormatter(DateFormatter* formatter);
+bool segmentText(const char* locale, bool sentences, const u16* text, usize length, Vector<u32>& segments);
 bool formatDate(const DateFormatter* formatter, double time, Vector<u16>& result, const i32* fields, usize fieldCount, Vector<FormatField>* positions);
 
 }

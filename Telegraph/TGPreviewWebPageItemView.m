@@ -17,7 +17,7 @@
     WKWebView *_wkWebView;
     UIWebView *_uiWebView;
     TGScrollIndicatorView *_scrollIndicator;
-    UIActivityIndicatorView *_activityIndicatorView;
+    TGActivityIndicatorView *_activityIndicatorView;
     
     bool _passPanGesture;
 }
@@ -58,7 +58,7 @@
     else
         [self setupUIWebView];
     
-    _activityIndicatorView = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    _activityIndicatorView = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     _activityIndicatorView.userInteractionEnabled = false;
     [self addSubview:_activityIndicatorView];
     

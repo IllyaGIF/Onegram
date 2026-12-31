@@ -3,6 +3,7 @@
 
 #import "TGMediaAssetsLibrary.h"
 #import "TGSuggestionContext.h"
+#import "TGVideoAvatarEditorController.h"
 
 @class TGMediaAssetsPickerController;
 @class TGViewController;
@@ -14,7 +15,8 @@ typedef enum
     TGMediaAssetsControllerSetProfilePhotoIntent,
     TGMediaAssetsControllerSetCustomWallpaperIntent,
     TGMediaAssetsControllerPassportIntent,
-    TGMediaAssetsControllerPassportMultipleIntent
+    TGMediaAssetsControllerPassportMultipleIntent,
+    TGMediaAssetsControllerSetProfileMediaIntent
 } TGMediaAssetsControllerIntent;
 
 @interface TGMediaAssetsPallete : NSObject
@@ -62,6 +64,8 @@ typedef enum
 
 @property (nonatomic, copy) NSDictionary *(^descriptionGenerator)(id, NSString *, NSArray *, NSString *);
 @property (nonatomic, copy) void (^avatarCompletionBlock)(UIImage *image);
+@property (nonatomic, copy) TGVideoAvatarCompletion videoAvatarCompletionBlock;
+@property (nonatomic, copy) NSString *videoAvatarCoverPrompt;
 @property (nonatomic, copy) void (^completionBlock)(NSArray *signals);
 @property (nonatomic, copy) void (^singleCompletionBlock)(id<TGMediaEditableItem> item, TGMediaEditingContext *editingContext);
 @property (nonatomic, copy) void (^dismissalBlock)(void);

@@ -58,6 +58,8 @@ enum class Op : u8 {
     EndDepthGroup,
     BeginSurface,
     EndSurface,
+    BeginFilter,
+    EndFilter,
 };
 
 struct FillRectCommand {
@@ -125,12 +127,40 @@ struct LayerCommand {
     LayerBlend blend;
 };
 
+enum class FilterKind : u32 {
+    Color,
+    Blur,
+    Shadow,
+    DropShadow,
+};
+
+struct FilterStep {
+    FilterKind kind;
+    u32 color;
+    float values[13];
+
+    float sigma() const { return kind == FilterKind::Color ? 0 : values[0]; }
+    float reach() const;
+};
+
+struct FilterCommand {
+    Rect bounds;
+    float reach;
+    u32 bounded;
+    u32 count;
+};
+
 enum SurfaceFlag : u32 {
     kSurfaceLocal = 1,
     kSurfaceScrolls = 2,
     kSurfaceScrollable = 4,
     kSurfaceSticky = 8,
     kSurfaceFixed = 16,
+};
+
+struct FixedCommand {
+    u32 key[2];
+    u32 followsBottom;
 };
 
 struct SurfaceCommand {
@@ -202,6 +232,7 @@ struct DrawImageCommand {
     Rect destination;
     Rect clip;
     u32 image;
+    u32 joined;
 };
 
 struct PixelRect {
@@ -261,12 +292,14 @@ public:
     void popClip();
     void beginLayer(float opacity, LayerBlend blend = LayerBlend::SourceOver);
     void endLayer();
+    void beginFilter(const FilterStep* steps, u32 count, const Rect* bounds = nullptr);
+    void endFilter();
     void beginSurface(u64 identity, const PlaneTransform& transform, float opacity, bool local);
     void beginScroller(u64 identity, const PlaneTransform& transform, float scrollX, float scrollY, bool scrollable);
     void endSurface();
     void animateSurface(u64 identity, const PlaneTransform& outer, const Ref<SurfaceAnimation>& animation);
     const AnimatedSurface* animatedSurface(u64 identity) const;
-    void beginFixed(u64 identity = 0);
+    void beginFixed(u64 identity, bool followsBottom);
     void beginSticky(const StickySurface& sticky, float scrollX, float scrollY);
     const StickySurface* stickySurface(u64 identity) const;
     void noteAttachedSticky() { m_attachedSticky = true; }
@@ -287,7 +320,9 @@ public:
     void setViewportOffset(float x, float y) { m_viewportX = x; m_viewportY = y; }
     float viewportX() const { return m_viewportX; }
     float viewportY() const { return m_viewportY; }
-    void drawImage(image::Image& image, const Rect& destination, const Rect& clip);
+    void setRevealedHeight(float height) { m_revealedHeight = height; }
+    float revealedHeight() const { return m_revealedHeight; }
+    void drawImage(image::Image& image, const Rect& destination, const Rect& clip, bool joined = false);
 
     const u8* data() const { return m_bytes.data(); }
     usize size() const { return m_bytes.size(); }
@@ -314,6 +349,7 @@ private:
     Rect m_fixedBounds {};
     float m_viewportX { 0 };
     float m_viewportY { 0 };
+    float m_revealedHeight { 0 };
 };
 
 struct CommandHeader {
@@ -324,5 +360,7 @@ struct CommandHeader {
 
 Rect drawBounds(Op op, const u8* payload);
 bool drawsContent(Op op);
+float scaleOf(const PlaneTransform& transform);
+Rect outset(const Rect& rect, float x, float y);
 
 }

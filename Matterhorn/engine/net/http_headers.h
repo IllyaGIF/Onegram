@@ -38,4 +38,8 @@ private:
     Vector<Entry, Pool::Network> m_entries;
 };
 
+bool isHttpToken(StringView text);
+
+bool parseDecimal(StringView text, u64& value);
+
 }

@@ -1,3 +1,4 @@
+#import "TGOnegramSettings.h"
 #import "TGDialogListCellEditingControls.h"
 #import "../OnegramPlatform/OGPlatformText.h"
 #import "../OnegramPlatform/OGPlatformGraphics.h"
@@ -18,9 +19,15 @@ static CGFloat TGDialogListEditingLeftButtonWidth(void)
     return [TGPresentation brandedIOS6Style] ? 65.0f : leftButtonWidth;
 }
 
-static CGFloat TGDialogListEditingRightButtonWidth(void)
+static const CGFloat TGDialogListEditingVisibleContentWidth = 24.0f;
+
+static CGFloat TGDialogListEditingRightButtonWidth(NSUInteger count, CGFloat boundsWidth)
 {
-    return [TGPresentation brandedIOS6Style] ? 65.0f : rightButtonWidth;
+    if ([TGPresentation brandedIOS6Style])
+        return 65.0f;
+    if (count == 0 || boundsWidth <= TGDialogListEditingVisibleContentWidth)
+        return rightButtonWidth;
+    return MIN(rightButtonWidth, CGFloor((boundsWidth - TGDialogListEditingVisibleContentWidth) / count));
 }
 
 
@@ -37,7 +44,7 @@ static const CGFloat TGDialogListEditingCurrentOverscroll = 160.0f;
 
 static bool TGDialogListEditingCurrentStyle(void)
 {
-    return [TGPresentation currentStyle];
+    return [TGPresentation floatingStyle];
 }
 
 static CGFloat TGDialogListEditingCurrentRevealProgress(CGFloat distanceBeyondShape)
@@ -49,7 +56,7 @@ static CGFloat TGDialogListEditingCurrentRevealProgress(CGFloat distanceBeyondSh
 
 static CGFloat TGDialogListEditingRightRevealWidth(NSUInteger count, CGFloat boundsWidth)
 {
-    CGFloat contentWidth = count * TGDialogListEditingRightButtonWidth();
+    CGFloat contentWidth = count * TGDialogListEditingRightButtonWidth(count, boundsWidth);
     if (![TGPresentation brandedIOS6Style])
         return contentWidth;
     return MIN(contentWidth, MAX(0.0f, boundsWidth - 74.0f));
@@ -120,9 +127,9 @@ static NSString *buttonTitleForType(TGDialogListCellEditingControlButton button)
         case TGDialogListCellEditingControlsUnread:
             return TGLocalized(@"DialogList.Unread");
         case TGDialogListCellEditingControlsMoveToArchive:
-            return @"Archive";
+            return TGLocalized(@"DialogList.ArchiveButton");
         case TGDialogListCellEditingControlsRestoreFromArchive:
-            return @"Chats";
+            return TGLocalized(@"DialogList.Title");
         case TGDialogListCellEditingControlsCommunity:
             return TGLocalized(@"DialogList.Community");
     }
@@ -478,8 +485,8 @@ static CGRect validatedRect(CGRect value) {
                 TGLocalized(@"DialogList.Unpin"),
                 TGLocalized(@"Conversation.Mute"),
                 TGLocalized(@"Conversation.Unmute"),
-                @"Archive",
-                @"Chats"
+                TGLocalized(@"DialogList.ArchiveButton"),
+                TGLocalized(@"DialogList.Title")
             ];
             buttonFont = TGSystemFontOfSize(14.0f);
             CGFloat buttonInset = 10.0f;
@@ -754,7 +761,7 @@ static CGRect validatedRect(CGRect value) {
                 [button setTitle:buttonTitleForType(buttonType) image:buttonImageForType(buttonType, self.presentation)];
             if (branded)
             {
-                CGFloat buttonWidth = right ? TGDialogListEditingRightButtonWidth() : TGDialogListEditingLeftButtonWidth();
+                CGFloat buttonWidth = right ? TGDialogListEditingRightButtonWidth(buttonTypes.count, bounds.width) : TGDialogListEditingLeftButtonWidth();
                 CGFloat sliceX = right ? bounds.width - (CGFloat)(buttonTypes.count - index) * buttonWidth : (CGFloat)index * buttonWidth;
                 CGRect slice = CGRectMake(MAX(0.0f, sliceX), 0.0f, buttonWidth, bounds.height);
                 [button setBackgroundColor:[TGPresentation brandedIOS6DialogActionColorForSize:bounds slice:slice] force:true];
@@ -1019,7 +1026,7 @@ static CGRect validatedRect(CGRect value) {
             }
         }
         
-        if (playFeedback && _scroller.isDragging)
+        if (playFeedback && _scroller.isDragging && TGOnegramHapticsEnabled())
             [_feedbackGenerator impactOccurred];
         
         if (leftOffsetFactor >= 0.4f && leftOffsetFactor < 1.0f - FLT_EPSILON)
@@ -1029,7 +1036,7 @@ static CGRect validatedRect(CGRect value) {
     }
     
     if (_rightButtonTypes.count > 0) {
-        CGFloat buttonWidth = TGDialogListEditingRightButtonWidth();
+        CGFloat buttonWidth = TGDialogListEditingRightButtonWidth(_rightButtonTypes.count, bounds.size.width);
         CGFloat rightButtonsWidth = _rightButtonTypes.count * buttonWidth;
         CGFloat rightContentWidth = TGDialogListEditingRightRevealWidth(_rightButtonTypes.count, bounds.size.width);
         CGFloat rightOffsetFactor = MIN(1.0f, MAX(0.0f, offset / rightContentWidth));
@@ -1119,7 +1126,7 @@ static CGRect validatedRect(CGRect value) {
                 [button resetAnimation];
         }
 
-        if (playFeedback && _scroller.isDragging)
+        if (playFeedback && _scroller.isDragging && TGOnegramHapticsEnabled())
             [_feedbackGenerator impactOccurred];
 
         if (primaryProgress > 0.1f && revealed < leftContentWidth - FLT_EPSILON)

@@ -115,6 +115,7 @@ static NSArray *OGEmbeddedLines(NSString *transport)
 
 static NSString *OGTransportName(NSString *type)
 {
+    if (![type isKindOfClass:[NSString class]]) return nil;
     if ([type isEqualToString:@"meek"] || [type isEqualToString:@"meek_lite"]) return @"meek_lite";
     if ([type isEqualToString:@"obfs4"] || [type isEqualToString:@"webtunnel"] || [type isEqualToString:@"snowflake"] ||
         [type isEqualToString:@"dnstt"]) return type;
@@ -268,7 +269,7 @@ static NSData *OGMoatBody(NSData *raw)
         if (!line || after == cursor) return nil;
         cursor = line + 1;
         if (!size) return decoded;
-        if ((unsigned long)(limit - cursor) < size + 2) return nil;
+        if (limit - cursor < 2 || size > (unsigned long)(limit - cursor) - 2) return nil;
         [decoded appendBytes:cursor length:size];
         cursor += size + 2;
     }
@@ -347,7 +348,7 @@ static BOOL OGMoatCollect(id response, NSMutableDictionary *builtin, NSMutableAr
         NSArray *lines = OGStringArray([bridges objectForKey:@"bridge_strings"]);
         if (!transport || !lines.count) continue;
         found = YES;
-        if ([[bridges objectForKey:@"source"] isEqualToString:@"builtin"]) [builtin setObject:lines forKey:transport];
+        if ([@"builtin" isEqual:[bridges objectForKey:@"source"]]) [builtin setObject:lines forKey:transport];
         else
             for (NSString *line in lines)
                 if (![distributed containsObject:line]) [distributed addObject:line];

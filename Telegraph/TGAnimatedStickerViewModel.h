@@ -7,6 +7,7 @@
 @property (nonatomic, copy) void (^readyBlock)(void);
 @property (nonatomic) bool loops;
 @property (nonatomic) bool autoplay;
+@property (nonatomic) CGFloat cornerRadius;
 @property (nonatomic, readonly) bool playing;
 
 - (instancetype)initWithDocument:(TGDocumentMediaAttachment *)document placeholderUri:(NSString *)placeholderUri;

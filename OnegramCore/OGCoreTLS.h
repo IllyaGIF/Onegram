@@ -42,6 +42,10 @@ typedef struct {
     size_t peerPublicKeyLength;
     int (*cancelled)(void *);
     void *cancelContext;
+    const char *certificateName;
+    int (*signHello)(void *context, uint8_t *hello, size_t length, size_t sessionOffset);
+    size_t (*openRecord)(void *context, uint8_t *record, size_t length);
+    void *recordContext;
 } OGCoreTLSOptions;
 
 typedef struct {
@@ -67,6 +71,7 @@ int OGCoreTLSWrite(OGCoreTLS *tls, const uint8_t *bytes, size_t length);
 int OGCoreTLSPending(const OGCoreTLS *tls);
 int OGCoreTLSPeerAlert(const OGCoreTLS *tls);
 void OGCoreTLSClose(OGCoreTLS *tls);
+ssize_t OGCoreTLSAbandon(OGCoreTLS *tls, uint8_t *bytes, size_t capacity);
 const char *OGCoreTLSVersionName(uint16_t version);
 const char *OGCoreTLSCipherName(uint16_t cipher);
 

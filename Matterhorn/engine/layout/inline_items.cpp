@@ -1,6 +1,8 @@
 #include "layout/inline_items.h"
 
 #include "base/memory.h"
+#include "base/utf8.h"
+#include "dom/element.h"
 #include "layout/box_model.h"
 #include "text/bidi.h"
 #include "text/line_break.h"
@@ -8,6 +10,7 @@
 #include "text/unicode.h"
 #include "text/utf16.h"
 
+#include <math.h>
 #include <string.h>
 
 namespace mh::layout {
@@ -23,6 +26,8 @@ enum class Transform : u8 {
     Lowercase,
     Capitalize,
 };
+
+constexpr u16 kHyphen = 0x2010;
 
 struct Collector {
     InlineContent& content;
@@ -109,9 +114,8 @@ bool isLetterLike(u32 code)
     return category == text::GeneralCategory::Lu || category == text::GeneralCategory::Ll || category == text::GeneralCategory::Lt || category == text::GeneralCategory::Lm || category == text::GeneralCategory::Lo || category == text::GeneralCategory::Nd || category == text::GeneralCategory::Mn || category == text::GeneralCategory::Mc;
 }
 
-void emitTransformed(Collector& collector, u32 code, Transform transform, bool fullWidth)
+void emitTransformed(Vector<u16, Pool::Layout>& text, bool& previousLetter, u32 code, Transform transform, bool fullWidth)
 {
-    Vector<u16, Pool::Layout>& text = collector.content.text;
     bool letter = isLetterLike(code);
     u32 buffer[3];
     u32 count = 0;
@@ -127,7 +131,7 @@ void emitTransformed(Collector& collector, u32 code, Transform transform, bool f
             buffer[count++] = text::toLower(code);
         break;
     case Transform::Capitalize:
-        if (letter && !collector.previousLetter) {
+        if (letter && !previousLetter) {
             count = text::specialTitle(code, buffer);
             if (!count)
                 buffer[count++] = text::toTitle(code);
@@ -139,7 +143,7 @@ void emitTransformed(Collector& collector, u32 code, Transform transform, bool f
         buffer[count++] = code;
         break;
     }
-    collector.previousLetter = letter;
+    previousLetter = letter;
     for (u32 index = 0; index < count; ++index) {
         u32 value = buffer[index];
         if (fullWidth) {
@@ -222,6 +226,19 @@ void trimTextOffsets(Vector<TextOffsetRun, Pool::Layout>& runs, u32 first, u32 l
     recordTextOffsets(runs, first, { collapseStart, sourceEnd, limit, limit });
 }
 
+MH_ALWAYS_INLINE bool isAsciiAlphanumeric(u8 byte)
+{
+    return static_cast<u8>((byte | 0x20) - 'a') < 26 || static_cast<u8>(byte - '0') < 10;
+}
+
+u32 visibleAsciiLength(const u8* data, u32 length)
+{
+    u32 end = 0;
+    while (end < length && data[end] > ' ' && data[end] < 0x7f)
+        ++end;
+    return end;
+}
+
 void collectText(Collector& collector, TextBox* box)
 {
     const ComputedStyle& style = box->computed();
@@ -243,12 +260,31 @@ void collectText(Collector& collector, TextBox* box)
     beginTextItem(collector, box, flags);
     Vector<u16, Pool::Layout>& text = collector.content.text;
     auto& offsetRuns = collector.content.offsetRuns;
-    const bool mapOffsets = !box->has(kBoxGenerated);
+    const bool mapOffsets = !box->has(kBoxGenerated) || (box->parent && box->parent->parent && holdsFieldText(*box->parent->parent));
     box->firstOffsetRun = static_cast<u32>(offsetRuns.size());
     u32 sourceOffset = 0;
     u32 offset = 0;
+    const bool copiesUnchanged = transform == Transform::None && !fullWidth && !security;
     while (offset < length) {
+        const bool tabs = preserveSpaces && data[offset] == '\t';
+        if (tabs != static_cast<bool>(collector.content.items.last().flags & kItemTabs)) {
+            finishTextItem(collector);
+            beginTextItem(collector, box, tabs ? flags | kItemTabs : flags);
+        }
         const u32 sourceStart = sourceOffset;
+        if (const u32 run = copiesUnchanged ? visibleAsciiLength(data + offset, length - offset) : 0) {
+            const u32 renderedStart = static_cast<u32>(text.size());
+            u16* destination = text.appendUninitialized(run);
+            for (u32 index = 0; index < run; ++index)
+                destination[index] = data[offset + index];
+            offset += run;
+            sourceOffset += run;
+            collector.collapsibleSpace = false;
+            collector.previousLetter = isAsciiAlphanumeric(data[offset - 1]);
+            if (mapOffsets)
+                recordTextOffsets(offsetRuns, box->firstOffsetRun, { sourceStart, sourceOffset, renderedStart, renderedStart + run });
+            continue;
+        }
         u32 code = decodeUtf8(data, length, offset);
         sourceOffset += code > 0xffff ? 2 : 1;
         if (code == '\r') {
@@ -286,7 +322,7 @@ void collectText(Collector& collector, TextBox* box)
             if (security && !space)
                 pushCode(text, 0x2022);
             else
-                emitTransformed(collector, code, transform, fullWidth);
+                emitTransformed(text, collector.previousLetter, code, transform, fullWidth);
         }
         if (mapOffsets)
             recordTextOffsets(offsetRuns, box->firstOffsetRun, { sourceStart, sourceOffset, renderedStart, static_cast<u32>(text.size()) });
@@ -342,6 +378,13 @@ void addControl(Collector& collector, Box* box, u32 code)
     collector.usesBidiControls = true;
 }
 
+void addBreakOpportunity(Collector& collector, Box* box)
+{
+    InlineItem& item = addItem(collector, InlineItemType::Control, box);
+    collector.content.text.push(kZeroWidthSpace);
+    item.end = item.start + 1;
+}
+
 void collectChildren(Collector& collector, Box* parent);
 
 void collectBox(Collector& collector, Box* box)
@@ -367,6 +410,8 @@ void collectBox(Collector& collector, Box* box)
         addItem(collector, InlineItemType::OpenTag, box);
         addControl(collector, box, open1);
         addControl(collector, box, open2);
+        if (box->node && dom::isElement(box->node) && dom::isHtml(dom::asElement(box->node)) && dom::tagId(dom::asElement(box->node)) == LXB_TAG_WBR)
+            addBreakOpportunity(collector, box);
         collectChildren(collector, box);
         addControl(collector, box, close1);
         addControl(collector, box, close2);
@@ -445,7 +490,8 @@ void shapeItem(InlineContent& content, InlineItem& item, LayoutContext& context,
     if (uprightWritingMode && orientation != Keyword::Sideways) {
         shaping = orientation == Keyword::Upright ? text::TextOrientation::Upright : text::TextOrientation::Mixed;
     }
-    context.shaper().shape(content.text.data(), content.text.size(), item.start, item.end, fonts, item.bidiLevel & 1, *shape, shaping);
+    if (!(item.flags & kItemTabs))
+        context.shaper().shape(content.text.data(), content.text.size(), item.start, item.end, fonts, item.bidiLevel & 1, *shape, shaping);
     item.shape = shape;
     u32 length = item.end - item.start;
     i32* advances = static_cast<i32*>(memory::allocate(Pool::Layout, (length + 1) * sizeof(i32)));
@@ -519,6 +565,48 @@ void destroyInlineContent(InlineContent* content)
     memory::deallocate(Pool::Layout, content, sizeof(InlineContent));
 }
 
+void appendTransformedText(Vector<u16, Pool::Layout>& text, u32 code, const ComputedStyle& style, bool& previousLetter)
+{
+    emitTransformed(text, previousLetter, code, transformOf(style), hasFullWidth(style));
+}
+
+void placeTabs(InlineItem& item, u32 start, LayoutUnit position)
+{
+    const Length& size = item.box->computed().text().tabSize;
+    const text::Font* font = item.fonts->primaryFont();
+    const float space = font ? font->metrics().spaceAdvance : 0;
+    const float interval = size.isNumber() ? size.value() * space : size.resolve(0);
+    i32* advances = item.advances - item.start;
+    for (u32 offset = start; offset < item.end; ++offset) {
+        float distance = 0;
+        if (interval > 0) {
+            distance = interval - fmodf(position.toFloat(), interval);
+            if (distance < space / 2)
+                distance += interval;
+        }
+        const LayoutUnit advance = LayoutUnit::fromFloat(distance);
+        advances[offset + 1] = advances[offset] + advance.raw();
+        position += advance;
+    }
+}
+
+text::ShapeResult* shapeHyphen(const InlineItem& item, LayoutContext& context)
+{
+    Vector<u16, Pool::Layout> hyphen;
+    const Value* custom = item.box->computed().text().hyphenateCharacter.get();
+    if (custom && custom->kind == ValueKind::String) {
+        const StringView characters = custom->text();
+        decodeUtf8ToUtf16(reinterpret_cast<const u8*>(characters.data()), characters.length(), hyphen);
+    } else {
+        text::Font* font = item.fonts->primaryFont();
+        hyphen.push(font && font->glyphFor(kHyphen) ? kHyphen : static_cast<u16>('-'));
+    }
+    auto* shape = constructAt<text::ShapeResult>(memory::allocate(Pool::Layout, sizeof(text::ShapeResult)));
+    if (!hyphen.isEmpty())
+        context.shaper().shape(hyphen.data(), hyphen.size(), 0, static_cast<u32>(hyphen.size()), *item.fonts, item.bidiLevel & 1, *shape);
+    return shape;
+}
+
 LayoutUnit itemWidth(const InlineItem& item, u32 start, u32 end)
 {
     if (!item.advances)
@@ -529,6 +617,47 @@ LayoutUnit itemWidth(const InlineItem& item, u32 start, u32 end)
 bool isCollapsibleSpaceAt(const InlineContent& content, const InlineItem& item, u32 offset)
 {
     return item.type == InlineItemType::Text && !(item.flags & kItemPreserveSpaces) && content.text[offset] == ' ';
+}
+
+bool boundaryWraps(const Box& before, const Box& after)
+{
+    const Box* ancestor = before.parent;
+    if (ancestor != after.parent) {
+        for (; ancestor && ancestor->kind == BoxKind::Inline; ancestor = ancestor->parent) {
+            const Box* other = after.parent;
+            while (other && other != ancestor && other->kind == BoxKind::Inline)
+                other = other->parent;
+            if (other == ancestor)
+                break;
+        }
+    }
+    return !ancestor || ancestor->computed().text().textWrapMode != Keyword::Nowrap;
+}
+
+void resolveAtomicBreaks(InlineContent& content)
+{
+    const InlineItem* previous = nullptr;
+    for (const InlineItem& item : content.items) {
+        if (item.end == item.start)
+            continue;
+        const bool atomic = item.type == InlineItemType::Atomic;
+        const bool follows = previous && previous->type == InlineItemType::Atomic;
+        const InlineItem* before = previous;
+        previous = &item;
+        if (!before || !(atomic || follows) || (!atomic && item.type != InlineItemType::Text) || (!follows && before->type != InlineItemType::Text))
+            continue;
+        u8& opportunity = content.breaks[item.start];
+        if (!boundaryWraps(*before->box, *item.box)) {
+            opportunity = text::kLineBreakNone;
+            continue;
+        }
+        const u16 left = content.text[item.start - 1];
+        const u16 right = content.text[item.start];
+        if (!follows && left == ' ' && (before->flags & kItemNoWrap))
+            opportunity = text::kLineBreakNone;
+        else if ((!follows && left == 0xa0) || (!atomic && right == ' ' && (item.flags & kItemNoWrap)))
+            opportunity = text::kLineBreakAllowed;
+    }
 }
 
 void collectInlineItems(BlockBox& block, LayoutContext& context)
@@ -600,6 +729,17 @@ void collectInlineItems(BlockBox& block, LayoutContext& context)
         options.wordBreak = text::WordBreakMode::KeepAll;
     content.breaks.resize(content.text.size() + 1);
     text::findLineBreaks(content.text.data(), content.text.size(), options, context.scratch(), content.breaks.data());
+    resolveAtomicBreaks(content);
+    content.relative = false;
+    for (const InlineItem& item : content.items) {
+        content.relative |= item.box && item.box->has(kBoxRelative);
+        if (item.type != InlineItemType::Text || item.box->computed().text().hyphens != Keyword::None)
+            continue;
+        for (u32 offset = item.start; offset < item.end; ++offset) {
+            if (content.text[offset] == kSoftHyphen)
+                content.breaks[offset + 1] = text::kLineBreakNone;
+        }
+    }
     content.itemsValid = true;
 }
 

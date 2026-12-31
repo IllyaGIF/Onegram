@@ -12,3 +12,4 @@
 "NSLocationAlwaysUsageDescription" = "When you choose to share your live location with friends in a chat, Telegram needs background access to your location to keep them updated for the duration of the live sharing. You also need this to send locations from an Apple Watch.";
 "NSLocationWhenInUseUsageDescription" = "When you send your location to your friends, Telegram needs access to show them a map.";
 "NSSpeechRecognitionUsageDescription" = "Onegram uses speech recognition to turn voice and video messages into text when you ask it to.";
+"NSCalendarsUsageDescription" = "We need this so that you can add dates from messages to your calendar.";

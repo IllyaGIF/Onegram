@@ -104,6 +104,7 @@ IMAGE chatSearchCalendarIcon;
 IMAGE chatSearchNameIcon;
 
 IMAGE chatMentionsImage;
+IMAGE chatReactionsImage;
 IMAGE chatDownImage;
 IMAGE chatBadgeImage;
 
@@ -306,6 +307,8 @@ IMAGE placeholderImage;
 - (UIImage *)avatarPlaceholderWithDiameter:(CGFloat)diameter color:(UIColor *)color borderColor:(UIColor *)borderColor;
 
 - (void)resetBubbleBackgrounds;
+- (UIImage *)dialogCardImageWithColor:(UIColor *)color sideInset:(CGFloat)sideInset gap:(CGFloat)gap first:(bool)first last:(bool)last;
+- (UIImage *)materialBubbleImageOutgoing:(bool)outgoing mergedTop:(bool)mergedTop tall:(bool)tall highlighted:(bool)highlighted;
 - (UIImage *)chatBubbleImageOutgoing:(bool)outgoing tail:(bool)tail mergedTop:(bool)mergedTop highlighted:(bool)highlighted;
 - (UIImage *)messagesBubbleImageOutgoing:(bool)outgoing tail:(bool)tail narrow:(bool)narrow;
 - (UIImage *)messagesBubbleHighlightImageOutgoing:(bool)outgoing tail:(bool)tail narrow:(bool)narrow;

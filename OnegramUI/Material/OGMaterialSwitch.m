@@ -2,14 +2,24 @@
 
 #import <QuartzCore/QuartzCore.h>
 
-static const CGFloat OGMaterialSwitchWidth = 52.0f;
-static const CGFloat OGMaterialSwitchHeight = 32.0f;
-static const CGFloat OGMaterialSwitchBorderWidth = 2.0f;
-static const CGFloat OGMaterialSwitchOffThumbSide = 16.0f;
-static const CGFloat OGMaterialSwitchOnThumbSide = 24.0f;
-static const CGFloat OGMaterialSwitchPressedThumbSide = 28.0f;
+#import "../../OnegramPlatform/OGPlatformMaterial.h"
+
+static const CGFloat OGMaterialSwitchWidth = 42.25f;
+static const CGFloat OGMaterialSwitchHeight = 26.0f;
+static const CGFloat OGMaterialSwitchBorderWidth = 1.625f;
+static const CGFloat OGMaterialSwitchOffThumbSide = 13.0f;
+static const CGFloat OGMaterialSwitchOnThumbSide = 19.5f;
+static const CGFloat OGMaterialSwitchPressedThumbSide = 22.75f;
+static const CGFloat OGMaterialSwitchMorphingThumbSide = 17.875f;
+static const CGFloat OGMaterialSwitchMorphingStretch = 8.125f;
 static const CGFloat OGMaterialSwitchDragThreshold = 4.0f;
-static const NSTimeInterval OGMaterialSwitchAnimationDuration = 0.22;
+static const CGFloat OGMaterialSwitchTouchInset = 10.0f;
+static const CGFloat OGMaterialSwitchSpringDamping = 0.65f;
+static const CGFloat OGMaterialSwitchSpringStiffness = 510.0f;
+static const NSInteger OGMaterialSwitchMorphFrameCount = 24;
+static const NSTimeInterval OGMaterialSwitchColorDuration = 0.2;
+static const NSTimeInterval OGMaterialSwitchPressDuration = 0.1;
+static NSString *const OGMaterialSwitchMorphKey = @"morph";
 
 @interface OGMaterialSwitch ()
 {
@@ -47,8 +57,8 @@ static const NSTimeInterval OGMaterialSwitchAnimationDuration = 0.22;
 
         _onTrackColor = [UIColor colorWithRed:0.2f green:0.565f blue:0.925f alpha:1.0f];
         _onThumbColor = [UIColor whiteColor];
-        _offTrackColor = [UIColor colorWithRed:0.902f green:0.878f blue:0.914f alpha:1.0f];
-        _outlineColor = [UIColor colorWithRed:0.475f green:0.455f blue:0.494f alpha:1.0f];
+        _offTrackColor = [UIColor colorWithRed:0.871f green:0.890f blue:0.910f alpha:1.0f];
+        _outlineColor = [UIColor colorWithRed:0.639f green:0.659f blue:0.678f alpha:1.0f];
 
         _trackView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, OGMaterialSwitchWidth, OGMaterialSwitchHeight)];
         _trackView.userInteractionEnabled = NO;
@@ -119,42 +129,105 @@ static const NSTimeInterval OGMaterialSwitchAnimationDuration = 0.22;
     return _dragging ? _dragOn : _on;
 }
 
-- (CGRect)thumbFrame
+- (CGFloat)thumbCenterXForState:(bool)on
 {
-    bool on = [self visualOn];
-    CGFloat side = _pressed ? OGMaterialSwitchPressedThumbSide : (on ? OGMaterialSwitchOnThumbSide : OGMaterialSwitchOffThumbSide);
-    CGFloat centerX = on ? OGMaterialSwitchWidth - OGMaterialSwitchHeight * 0.5f : OGMaterialSwitchHeight * 0.5f;
-    return CGRectMake(centerX - side * 0.5f, (OGMaterialSwitchHeight - side) * 0.5f, side, side);
+    return on ? OGMaterialSwitchWidth - OGMaterialSwitchHeight * 0.5f : OGMaterialSwitchHeight * 0.5f;
+}
+
+- (CGFloat)thumbSideForState:(bool)on
+{
+    return _pressed ? OGMaterialSwitchPressedThumbSide : (on ? OGMaterialSwitchOnThumbSide : OGMaterialSwitchOffThumbSide);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)__unused event
+{
+    return CGRectContainsPoint(CGRectInset(self.bounds, -OGMaterialSwitchTouchInset, -OGMaterialSwitchTouchInset), point);
+}
+
+- (void)applyThumbSize:(CGSize)size
+{
+    _thumbView.bounds = CGRectMake(0.0f, 0.0f, size.width, size.height);
+    _thumbView.layer.cornerRadius = size.height * 0.5f;
+}
+
+- (void)morphThumbFromSide:(CGFloat)fromSide toSide:(CGFloat)toSide turningOn:(bool)turningOn
+{
+    NSMutableArray *bounds = [[NSMutableArray alloc] init];
+    NSMutableArray *radii = [[NSMutableArray alloc] init];
+    CGFloat split = turningOn ? 0.6f : 0.4f;
+    for (NSInteger frame = 0; frame <= OGMaterialSwitchMorphFrameCount; frame++)
+    {
+        CGFloat time = (CGFloat)frame / OGMaterialSwitchMorphFrameCount;
+        bool stretching = time < split;
+        CGFloat phase = stretching ? time / split : (time - split) / (1.0f - split);
+        CGFloat eased = (1.0f - (CGFloat)cos(phase * M_PI)) * 0.5f;
+        CGFloat height = stretching ? fromSide + (OGMaterialSwitchMorphingThumbSide - fromSide) * eased : OGMaterialSwitchMorphingThumbSide + (toSide - OGMaterialSwitchMorphingThumbSide) * eased;
+        CGFloat stretch = OGMaterialSwitchMorphingStretch * (stretching ? eased : 1.0f - eased);
+        [bounds addObject:[NSValue valueWithCGRect:CGRectMake(0.0f, 0.0f, height + stretch, height)]];
+        [radii addObject:[NSNumber numberWithFloat:(float)(height * 0.5f)]];
+    }
+    CAKeyframeAnimation *boundsAnimation = [CAKeyframeAnimation animationWithKeyPath:@"bounds"];
+    boundsAnimation.values = bounds;
+    CAKeyframeAnimation *radiusAnimation = [CAKeyframeAnimation animationWithKeyPath:@"cornerRadius"];
+    radiusAnimation.values = radii;
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[boundsAnimation, radiusAnimation];
+    group.duration = OGPlatformSpringDuration(OGMaterialSwitchSpringDamping, OGMaterialSwitchSpringStiffness) * 0.6;
+    [_thumbView.layer addAnimation:group forKey:OGMaterialSwitchMorphKey];
+}
+
+- (void)updateColorsForState:(bool)on
+{
+    _trackView.backgroundColor = on ? _onTrackColor : _offTrackColor;
+    _thumbView.backgroundColor = on ? _onThumbColor : _outlineColor;
 }
 
 - (void)updateAppearanceAnimated:(BOOL)animated
 {
     bool on = [self visualOn];
-    CGRect thumbFrame = [self thumbFrame];
-    void (^changes)(void) = ^
-    {
-        _trackView.backgroundColor = on ? _onTrackColor : _offTrackColor;
-        _thumbView.frame = thumbFrame;
-        _thumbView.backgroundColor = on ? _onThumbColor : _outlineColor;
-    };
+    CGFloat centerX = [self thumbCenterXForState:on];
+    CGFloat side = [self thumbSideForState:on];
+    CGFloat previousSide = _thumbView.bounds.size.height;
+    CGPoint center = CGPointMake(centerX, OGMaterialSwitchHeight * 0.5f);
+    bool moves = fabs(_thumbView.center.x - centerX) > 0.5f;
 
-    _thumbView.layer.cornerRadius = thumbFrame.size.width * 0.5f;
     _trackView.layer.borderWidth = on ? 0.0f : OGMaterialSwitchBorderWidth;
     _trackView.layer.borderColor = _outlineColor.CGColor;
-
-    if (animated)
-    {
-        [UIView beginAnimations:nil context:NULL];
-        [UIView setAnimationDuration:OGMaterialSwitchAnimationDuration];
-        [UIView setAnimationBeginsFromCurrentState:YES];
-        [UIView setAnimationCurve:UIViewAnimationCurveEaseOut];
-        changes();
-        [UIView commitAnimations];
-    }
-    else
-        changes();
-
     self.accessibilityValue = _on ? @"1" : @"0";
+
+    if (!animated || self.window == nil)
+    {
+        [_thumbView.layer removeAllAnimations];
+        _thumbView.center = center;
+        [self applyThumbSize:CGSizeMake(side, side)];
+        [self updateColorsForState:on];
+        return;
+    }
+
+    if (moves)
+    {
+        CALayer *presentation = (CALayer *)_thumbView.layer.presentationLayer;
+        CGFloat fromX = presentation != nil ? presentation.position.x : _thumbView.center.x;
+        [self applyThumbSize:CGSizeMake(side, side)];
+        OGPlatformAnimateLayerWithSpring(_thumbView.layer, @"position.x", fromX, centerX, OGMaterialSwitchSpringDamping, OGMaterialSwitchSpringStiffness);
+        if (!_pressed)
+            [self morphThumbFromSide:previousSide toSide:side turningOn:on];
+    }
+
+    [UIView beginAnimations:nil context:NULL];
+    [UIView setAnimationDuration:moves ? OGMaterialSwitchColorDuration : OGMaterialSwitchPressDuration];
+    [UIView setAnimationBeginsFromCurrentState:YES];
+    [UIView setAnimationCurve:UIViewAnimationCurveEaseInOut];
+    if (!moves)
+    {
+        CABasicAnimation *radiusAnimation = [CABasicAnimation animationWithKeyPath:@"cornerRadius"];
+        radiusAnimation.fromValue = [NSNumber numberWithFloat:(float)(previousSide * 0.5f)];
+        radiusAnimation.duration = OGMaterialSwitchPressDuration;
+        [self applyThumbSize:CGSizeMake(side, side)];
+        [_thumbView.layer addAnimation:radiusAnimation forKey:@"cornerRadius"];
+    }
+    [self updateColorsForState:on];
+    [UIView commitAnimations];
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event

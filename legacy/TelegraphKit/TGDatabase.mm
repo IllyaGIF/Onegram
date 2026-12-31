@@ -1,4 +1,6 @@
 #import "TGOnegramSettings.h"
+#import "TGIconBadge.h"
+#import "TGStoryMediaAttachment.h"
 #import "TGOnegramGhostReceipts.h"
 #import "TGOnegramMessageHistory.h"
 #import "../../OnegramRuntime/OGStartupDiagnostics.h"
@@ -113,6 +115,7 @@
 #import "../../OnegramRuntime/OGRemoteClock.h"
 #import "TGOnegramGhostPolicy.h"
 #import "TGOnegramMessageFilters.h"
+#import "TGCopyProtection.h"
 
 static const int32_t TGOnegramDatabaseStartupSchemaRevision = 2904;
 
@@ -5597,6 +5600,37 @@ static inline TGConversation *loadConversationFromDatabase(FMResultSet *result)
     return true;
 }
 
+- (void)loadUnreadBroadcastChannels:(void (^)(NSArray *channels))completion
+{
+    [self dispatchOnDatabaseThread:^
+    {
+        NSMutableArray *channels = [[NSMutableArray alloc] init];
+        FMResultSet *result = [_database executeQuery:[NSString stringWithFormat:@"SELECT data FROM %@ WHERE variant_sort_key > ? AND variant_sort_key < ? ORDER BY variant_sort_key DESC", _channelListTableName], TGConversationSortKeyData(TGConversationSortKeyLowerBound(TGConversationKindPersistentChannel)), TGConversationSortKeyData(TGConversationSortKeyUpperBound(TGConversationKindPersistentChannel))];
+        PSKeyValueDecoder *decoder = [[PSKeyValueDecoder alloc] init];
+        while ([result next])
+        {
+            NSData *data = [result dataForColumnIndex:0];
+            [decoder resetData:data];
+            if ([decoder decodeInt32ForCKey:"ucount"] <= 0)
+                continue;
+            [decoder resetData:data];
+            TGConversation *channel = [[TGConversation alloc] initWithKeyValueCoder:decoder];
+            if (channel.conversationId == 0 || channel.isChannelGroup || channel.leftChat || channel.kickedFromChat || channel.isDeactivated || !channel.isChannelMember)
+                continue;
+            channel.pinnedDate = [self _peerPinnedDate:channel.conversationId];
+            [channels addObject:channel];
+        }
+        [channels sortUsingComparator:^NSComparisonResult(TGConversation *lhs, TGConversation *rhs)
+        {
+            int64_t leftDate = MAX(lhs.pinnedDate, lhs.date);
+            int64_t rightDate = MAX(rhs.pinnedDate, rhs.date);
+            return leftDate == rightDate ? NSOrderedSame : (leftDate > rightDate ? NSOrderedAscending : NSOrderedDescending);
+        }];
+        if (completion)
+            completion(channels);
+    } synchronous:false];
+}
+
 - (void)calculateUnreadChats:(int *)outChatsCount channels:(int *)outChannelsCount
 {
     TGDatabaseUnreadChatsScan *scan = [[TGDatabaseUnreadChatsScan alloc] init];
@@ -5607,6 +5641,46 @@ static inline TGConversation *loadConversationFromDatabase(FMResultSet *result)
     
     if (outChannelsCount != NULL)
         *outChannelsCount = scan->_channelsCount;
+}
+
+- (int)unreadCountIncludingMutedChats:(bool)includingMutedChats includingChannels:(bool)includingChannels countingMessages:(bool)countingMessages
+{
+    __block int count = 0;
+    [self dispatchOnDatabaseThread:^
+    {
+        FMResultSet *result = [_database executeQuery:[NSString stringWithFormat:@"SELECT * FROM %@ WHERE (flags & 256) != 0 OR unread_count>0 OR service_unread>0", _conversationListTableName]];
+        while ([result next])
+        {
+            TGConversation *conversation = loadConversationFromDatabase(result);
+            if (conversation == nil || conversation.isDeactivated || conversation.leftChat || conversation.kickedFromChat)
+                continue;
+            if (!includingMutedChats && [self isPeerMuted:TGUnreadMutePeerId(conversation)])
+                continue;
+            count += countingMessages ? MAX(1, conversation.unreadCount + conversation.serviceUnreadCount) : 1;
+        }
+        
+        result = [_database executeQuery:[NSString stringWithFormat:@"SELECT data FROM %@ WHERE variant_sort_key > ? AND variant_sort_key < ?", _channelListTableName], TGConversationSortKeyData(TGConversationSortKeyLowerBound(TGConversationKindPersistentChannel)), TGConversationSortKeyData(TGConversationSortKeyUpperBound(TGConversationKindPersistentChannel))];
+        PSKeyValueDecoder *decoder = [[PSKeyValueDecoder alloc] init];
+        while ([result next])
+        {
+            [decoder resetData:[result dataNoCopyForColumnIndex:0]];
+            int64_t peerId = [decoder decodeInt64ForCKey:"i"];
+            uint8_t kind = (uint8_t)[decoder decodeInt32ForCKey:"kind"];
+            int32_t unreadCount = [decoder decodeInt32ForCKey:"ucount"] + [decoder decodeInt32ForCKey:"sucount"];
+            int64_t flags = [decoder decodeInt64ForCKey:"flags"];
+            bool isParticipant = [decoder decodeInt32ForCKey:"lef"] == 0 && [decoder decodeInt32ForCKey:"kk"] == 0;
+            bool unreadMark = [decoder decodeInt32ForCKey:"unrm"] != 0;
+            [decoder resetData:nil];
+            if (peerId == 0 || kind != TGConversationKindPersistentChannel || !isParticipant || (flags & (TGConversationFlagIsDeactivated | TGConversationFlagIsMin)) != 0 || (!unreadMark && unreadCount <= 0))
+                continue;
+            if (!includingChannels && (flags & TGConversationFlagIsChannelGroup) == 0)
+                continue;
+            if (!includingMutedChats && [self isPeerMuted:peerId])
+                continue;
+            count += countingMessages ? MAX(1, unreadCount) : 1;
+        }
+    } synchronous:true];
+    return count;
 }
 
 - (void)_performUnreadChatsScan:(TGDatabaseUnreadChatsScan *)scan
@@ -9627,7 +9701,7 @@ static bool TGDatabaseMediaDataContainsLocation(NSData *data)
                         TGMessage *message = [[TGMessage alloc] initWithKeyValueCoder:decoder];
                         int32_t updatedCount = [messageIdToViews[nId] intValue];
                         if (message.viewCount.viewCount < updatedCount) {
-                            message.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:updatedCount];
+                            message.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:updatedCount forwardCount:message.viewCount.forwardCount];
                         
                             [encoder reset];
                             [message encodeWithKeyValueCoder:encoder];
@@ -9643,7 +9717,7 @@ static bool TGDatabaseMediaDataContainsLocation(NSData *data)
                             TGMessage *message = [[TGMessage alloc] initWithKeyValueCoder:decoder];
                             int32_t updatedCount = [messageIdToViews[nId] intValue];
                             if (message.viewCount.viewCount < updatedCount) {
-                                message.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:updatedCount];
+                                message.viewCount = [[TGMessageViewCountContentProperty alloc] initWithViewCount:updatedCount forwardCount:message.viewCount.forwardCount];
                             
                                 [encoder reset];
                                 [message encodeWithKeyValueCoder:encoder];
@@ -9660,7 +9734,7 @@ static bool TGDatabaseMediaDataContainsLocation(NSData *data)
                         NSMutableDictionary *contentProperties = [[NSMutableDictionary alloc] initWithDictionary:[TGMessage parseContentProperties:[result dataForColumnIndex:0]]];
                         int32_t updatedCount = [messageIdToViews[nId] intValue];
                         if (((TGMessageViewCountContentProperty *)contentProperties[@"viewCount"]).viewCount != updatedCount) {
-                            contentProperties[@"viewCount"] = [[TGMessageViewCountContentProperty alloc] initWithViewCount:updatedCount];
+                            contentProperties[@"viewCount"] = [[TGMessageViewCountContentProperty alloc] initWithViewCount:updatedCount forwardCount:((TGMessageViewCountContentProperty *)contentProperties[@"viewCount"]).forwardCount];
                             [_database executeUpdate:[[NSString alloc] initWithFormat:@"UPDATE %@ SET content_properties=? WHERE mid=?", _messagesTableName], [TGMessage serializeContentProperties:contentProperties], nId];
                         }
                     }
@@ -9771,6 +9845,7 @@ static bool TGDatabaseMediaDataContainsLocation(NSData *data)
     
     NSData *forwardMessageDescsData = [decoder decodeDataCorCKey:"forwardMessageDescs"];
     if (forwardMessageDescsData != nil) {
+        int32_t forwardOptions = [decoder decodeInt32ForCKey:"forwardOptions"];
         NSMutableArray *messageDescs = [[NSMutableArray alloc] init];
         for (int i = 0; i < (int32_t)forwardMessageDescsData.length; i += 8 + 4)
         {
@@ -9779,7 +9854,7 @@ static bool TGDatabaseMediaDataContainsLocation(NSData *data)
             [forwardMessageDescsData getBytes:&peerId range:NSMakeRange(i, 8)];
             [forwardMessageDescsData getBytes:&messageId range:NSMakeRange(i + 8, 4)];
             
-            [messageDescs addObject:@{@"peerId": @(peerId), @"messageId": @(messageId)}];
+            [messageDescs addObject:@{@"peerId": @(peerId), @"messageId": @(messageId), @"options": @(forwardOptions)}];
         }
         mutableState[@"forwardMessageDescs"] = messageDescs;
     } else {
@@ -9947,6 +10022,7 @@ static bool TGDatabaseMediaDataContainsLocation(NSData *data)
                 [forwardMessageIdsData appendBytes:&messageId length:4];
             }
             [encoder encodeData:forwardMessageIdsData forCKey:"forwardMessageDescs"];
+            [encoder encodeInt32:[[forwardMessageDescs lastObject][@"options"] intValue] forCKey:"forwardOptions"];
             
             if (messageEditingContext != nil) {
                 NSData *data = [NSKeyedArchiver archivedDataWithRootObject:messageEditingContext];
@@ -10384,6 +10460,8 @@ inline TGMessage *loadMessageMediaFromQueryResult(FMResultSet *result, int const
             {
                 for (TGMediaAttachment *attachment in message.mediaAttachments)
                 {
+                    if (attachment.type == TGStoryMediaAttachmentType)
+                        break;
                     if (attachment.type == TGImageMediaAttachmentType)
                     {
                         mediaData = [TGMessage serializeAttachment:attachment];
@@ -16473,7 +16551,8 @@ static TGBotReplyMarkup *TGDatabaseDecodeBotReplyMarkup(NSData *data)
     } synchronous:false];
 }
 
-- (void)updateChannelRead:(int64_t)peerId maxReadId:(int32_t)maxReadId maxReadOutgoingId:(int32_t)maxReadOutgoingId {
+- (void)updateChannelRead:(int64_t)peerId incomingReadState:(TGIncomingReadState *)incomingReadState {
+    int32_t maxReadId = incomingReadState.maxReadMessageId;
     [self dispatchOnDatabaseThread:^{
         TGConversation *conversation = [[self _loadChannelConversation:peerId] copy];
         if (conversation != nil) {
@@ -16482,7 +16561,8 @@ static TGBotReplyMarkup *TGDatabaseDecodeBotReplyMarkup(NSData *data)
             bool previousUnread = [self _conversationHasUnreadNotifications:conversation];
             bool maybeUpdateUnreadChannelsCount = false;
             
-            if (maxReadId > conversation.maxReadMessageId) {
+            bool countOutdated = maxReadId == conversation.maxReadMessageId && [incomingReadState unreadCountLimitedToServerCount:conversation.unreadCount] != conversation.unreadCount;
+            if (maxReadId > conversation.maxReadMessageId || countOutdated) {
                 conversation.maxReadMessageId = maxReadId;
                 updated = true;
                 conversation.serviceUnreadCount = 0;
@@ -16510,6 +16590,12 @@ static TGBotReplyMarkup *TGDatabaseDecodeBotReplyMarkup(NSData *data)
                         }
                     }
                     
+                    int32_t limitedUnreadCount = [incomingReadState unreadCountLimitedToServerCount:conversation.unreadCount];
+                    if (limitedUnreadCount != conversation.unreadCount) {
+                        conversation.unreadCount = limitedUnreadCount;
+                        maybeUpdateUnreadChannelsCount = true;
+                    }
+                    
                     if (validateReadState) {
                         NSArray *enqueued = [self _enqueueValidatePeersReadStates:[NSSet setWithObject:@(peerId)]];
                         if (enqueued.count != 0) {                            
@@ -16517,11 +16603,6 @@ static TGBotReplyMarkup *TGDatabaseDecodeBotReplyMarkup(NSData *data)
                         }
                     }
                 }
-            }
-            
-            if (maxReadOutgoingId > conversation.maxOutgoingReadMessageId) {
-                conversation.maxOutgoingReadMessageId = maxReadOutgoingId;
-                updated = true;
             }
             
             bool updatedUnread = [self _conversationHasUnreadNotifications:conversation];
@@ -17095,8 +17176,11 @@ static char TGOnegramPreparedChannelMessageDataKey;
             if (!wasInTransaction) {
                 [_database commit];
             }
-            if (invalidateReadState) {
-                [self _enqueueValidatePeersReadStates:[NSSet setWithObject:@(peerId)]];
+            if (invalidateReadState && [self _enqueueValidatePeersReadStates:[NSSet setWithObject:@(peerId)]].count != 0) {
+                TGConversation *invalidatedConversation = [self _loadChannelConversation:peerId];
+                if (invalidatedConversation != nil) {
+                    _invalidatedPeerReadStatesPipe.sink(@[invalidatedConversation]);
+                }
             }
             
             if (_storedChannelList != nil)
@@ -20786,7 +20870,7 @@ static char TGOnegramPreparedChannelMessageDataKey;
                        updatePeerDrafts:(NSDictionary *)updatePeerDrafts
               removeMessagesInteractive:(NSDictionary *)removeMessagesInteractive
                 updateConversationDatas:(NSDictionary *)updateConversationDatas
-                applyMaxIncomingReadIds:(NSDictionary *)applyMaxIncomingReadIds
+                applyIncomingReadStates:(NSDictionary *)applyIncomingReadStates
                 applyMaxOutgoingReadIds:(NSDictionary *)applyMaxOutgoingReadIds
               applyMaxOutgoingReadDates:(NSDictionary *)applyMaxOutgoingReadDates
                        applyUnreadMarks:(NSDictionary *)applyUnreadMarks
@@ -20934,7 +21018,7 @@ static char TGOnegramPreparedChannelMessageDataKey;
     }
     
     [peerIds addObjectsFromArray:[updateConversationDatas allKeys]];
-    [peerIds addObjectsFromArray:[applyMaxIncomingReadIds allKeys]];
+    [peerIds addObjectsFromArray:[applyIncomingReadStates allKeys]];
     [peerIds addObjectsFromArray:[applyMaxOutgoingReadIds allKeys]];
     [peerIds addObjectsFromArray:[applyMaxOutgoingReadDates allKeys]];
     [peerIds addObjectsFromArray:[applyUnreadMarks allKeys]];
@@ -21076,6 +21160,10 @@ static char TGOnegramPreparedChannelMessageDataKey;
                 }
             }
             
+            if (message.actionInfo.actionType == TGMessageActionCopyProtectionToggle && message.mid > conversation.maxKnownMessageId) {
+                [TGCopyProtection applyServiceMessage:message];
+            }
+            
             if (message.actionInfo.actionType == TGMessageActionChatDeleteMember) {
                 int64_t deletedUserId = [message.actionInfo.actionData[@"uid"] longLongValue];
                 
@@ -21139,6 +21227,8 @@ static char TGOnegramPreparedChannelMessageDataKey;
             
             if (message.mediaAttachments != nil && message.mediaAttachments.count != 0) {
                 for (TGMediaAttachment *attachment in message.mediaAttachments) {
+                    if (attachment.type == TGStoryMediaAttachmentType)
+                        break;
                     if (attachment.type == TGImageMediaAttachmentType) {
                         mediaData = [TGMessage serializeAttachment:attachment];
                         mediaType = 0;
@@ -21484,11 +21574,15 @@ static char TGOnegramPreparedChannelMessageDataKey;
      }];
 }
 
-- (void)_applyMaxIncomingReadIds:(NSDictionary *)maxIncomingReadIds peers:(NSMutableDictionary *)peers modifiedPeerIds:(NSMutableSet *)modifiedPeerIds invalidatedPeerReadStates:(NSMutableSet *)invalidatedPeerReadStates {
-    [maxIncomingReadIds enumerateKeysAndObjectsUsingBlock:^(NSNumber *nPeerId, NSNumber *nMaxId, __unused BOOL *stop) {
+- (void)_applyIncomingReadStates:(NSDictionary *)incomingReadStates peers:(NSMutableDictionary *)peers modifiedPeerIds:(NSMutableSet *)modifiedPeerIds invalidatedPeerReadStates:(NSMutableSet *)invalidatedPeerReadStates {
+    NSMutableDictionary *maxIncomingReadIds = [[NSMutableDictionary alloc] init];
+    [incomingReadStates enumerateKeysAndObjectsUsingBlock:^(NSNumber *nPeerId, TGIncomingReadState *readState, __unused BOOL *stop) {
+        int32_t maxReadMessageId = readState.maxReadMessageId;
+        maxIncomingReadIds[nPeerId] = @(maxReadMessageId);
         TGConversation *conversation = peers[nPeerId];
         if (conversation.maxReadMessageId != 0) {
-            if (conversation.maxReadMessageId < [nMaxId intValue]) {
+            bool countOutdated = conversation.maxReadMessageId == maxReadMessageId && [readState unreadCountLimitedToServerCount:conversation.unreadCount] != conversation.unreadCount;
+            if (conversation.maxReadMessageId < maxReadMessageId || countOutdated) {
                 FMResultSet *result = [_database executeQuery:[[NSString alloc] initWithFormat:@"SELECT mid FROM %@ WHERE cid=? AND mid<=? ORDER BY mid DESC LIMIT 1", _messagesTableName], nPeerId, @(conversation.maxReadMessageId)];
                 
                 if (![result next]) {
@@ -21502,19 +21596,16 @@ static char TGOnegramPreparedChannelMessageDataKey;
                 }
                 
                 int32_t count = 0;
-                if (topMessageId != 0 && [nMaxId intValue] == topMessageId) {
+                if (topMessageId != 0 && maxReadMessageId == topMessageId) {
                     count = conversation.unreadCount;
                 } else {
-                    count = [self _incomingMessageCountForPeerId:[nPeerId longLongValue] minId:conversation.maxReadMessageId maxId:[nMaxId intValue] + 1];
+                    count = [self _incomingMessageCountForPeerId:[nPeerId longLongValue] minId:conversation.maxReadMessageId maxId:maxReadMessageId + 1];
                 }
                 
                 conversation = [conversation copy];
                 conversation.unreadMark = false;
-                conversation.unreadCount -= count;
-                conversation.maxReadMessageId = [nMaxId intValue];
-                if (conversation.unreadCount < 0) {
-                    conversation.unreadCount = 0;
-                }
+                conversation.unreadCount = [readState unreadCountLimitedToServerCount:MAX(0, conversation.unreadCount - count)];
+                conversation.maxReadMessageId = maxReadMessageId;
                 peers[nPeerId] = conversation;
                 [modifiedPeerIds addObject:nPeerId];
             }
@@ -21554,6 +21645,15 @@ static char TGOnegramPreparedChannelMessageDataKey;
         }
     }
     return messages;
+}
+
+- (NSArray *)remoteMessageIdsForPeerId:(int64_t)peerId sinceDate:(int32_t)minDate beforeDate:(int32_t)maxDate {
+    NSMutableArray *messageIds = [[NSMutableArray alloc] init];
+    FMResultSet *result = [_database executeQuery:[[NSString alloc] initWithFormat:@"SELECT mid FROM %@ WHERE cid=? AND date>=? AND date<? AND mid>0 AND mid<?", _messagesTableName], @(peerId), @(minDate), @(maxDate), @(TGMessageLocalMidBaseline)];
+    while ([result next]) {
+        [messageIds addObject:@([result intForColumnIndex:0])];
+    }
+    return messageIds;
 }
 
 - (void)_messagesRead:(NSArray *)messages referenceDate:(int32_t)referenceDate {
@@ -21857,6 +21957,8 @@ static char TGOnegramPreparedChannelMessageDataKey;
         bool updatedHasMedia = false;
         
         for (TGMediaAttachment *attachment in previousMessage.mediaAttachments) {
+            if (attachment.type == TGStoryMediaAttachmentType)
+                break;
             if (attachment.type == TGImageMediaAttachmentType || attachment.type == TGVideoMediaAttachmentType) {
                 previousHasMedia = true;
                 break;
@@ -21865,6 +21967,8 @@ static char TGOnegramPreparedChannelMessageDataKey;
         
         int mediaType = 0;
         for (TGMediaAttachment *attachment in updatedMessage.mediaAttachments) {
+            if (attachment.type == TGStoryMediaAttachmentType)
+                break;
             if (attachment.type == TGImageMediaAttachmentType || attachment.type == TGVideoMediaAttachmentType) {
                 updatedHasMedia = true;
                 mediaType = attachment.type == TGVideoMediaAttachmentType ? 1 : 0;
@@ -22211,11 +22315,11 @@ static char TGOnegramPreparedChannelMessageDataKey;
 }
 
 - (void)transactionAddMessages:(NSArray *)addMessages updateConversationDatas:(NSDictionary *)updateConversationDatas notifyAdded:(bool)notifyAdded {
-    [self transactionAddMessages:addMessages notifyAddedMessages:notifyAdded removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:updateConversationDatas applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:addMessages notifyAddedMessages:notifyAdded removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:updateConversationDatas applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionRemoveMessages:(NSDictionary *)removeMessages updateConversationDatas:(NSDictionary *)updateConversationDatas {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:removeMessages updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:updateConversationDatas applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:removeMessages updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:updateConversationDatas applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)removeLegacyContactRegisteredMessages {
@@ -22253,47 +22357,47 @@ static char TGOnegramPreparedChannelMessageDataKey;
 }
 
 - (void)transactionUpdateMessages:(NSArray *)updateMessages updateConversationDatas:(NSDictionary *)updateConversationDatas {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:updateMessages updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:updateConversationDatas applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:updateMessages updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:updateConversationDatas applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionRemoveMessagesInteractive:(NSDictionary *)removeMessagesInteractive keepDates:(bool)keepDates removeMessagesInteractiveForEveryone:(bool)removeMessagesInteractiveForEveryone updateConversationDatas:(NSDictionary *)updateConversationDatas {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:removeMessagesInteractive keepDates:keepDates removeMessagesInteractiveForEveryone:removeMessagesInteractiveForEveryone updateConversationDatas:updateConversationDatas applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:removeMessagesInteractive keepDates:keepDates removeMessagesInteractiveForEveryone:removeMessagesInteractiveForEveryone updateConversationDatas:updateConversationDatas applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionResetPeerReadStates:(NSDictionary *)resetPeerReadStates {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:resetPeerReadStates resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:resetPeerReadStates resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionResetPeerUnseenMentionsStates:(NSDictionary *)resetPeerUnseenMentionsStates {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:resetPeerUnseenMentionsStates clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:resetPeerUnseenMentionsStates clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionReadHistoryForPeerIds:(NSArray *)peerIds {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:peerIds resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:peerIds resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionApplyMaxOutgoingReadIds:(NSDictionary *)applyMaxOutgoingReadIds {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:applyMaxOutgoingReadIds applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:applyMaxOutgoingReadIds applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionClearConversationsWithPeerIds:(NSArray *)peerIds interactive:(bool)interactive {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:peerIds clearConversationsInteractive:interactive removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:peerIds clearConversationsInteractive:interactive removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionRemoveConversationsWithPeerIds:(NSArray *)peerIds {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:peerIds updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:peerIds updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionUpdatePinnedConversations:(NSArray *)pinnedConversations synchronizePinnedConversations:(bool)synchronizePinnedConversations forceReplacePinnedConversations:(bool)forceReplacePinnedConversations {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:pinnedConversations synchronizePinnedConversations:synchronizePinnedConversations forceReplacePinnedConversations:forceReplacePinnedConversations readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:pinnedConversations synchronizePinnedConversations:synchronizePinnedConversations forceReplacePinnedConversations:forceReplacePinnedConversations readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionReadMessageContentsInteractive:(NSDictionary *)readMessageContentsInteractive {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:readMessageContentsInteractive deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:readMessageContentsInteractive deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
 }
 
 - (void)transactionUpdateFeededChannels:(NSDictionary *)feededChannels newlyJoinedFeedId:(int32_t)newlyJoinedFeedId synchronizeFeededChannels:(bool)synchronizeFeededChannels {
-    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:feededChannels newlyJoinedFeedId:@(newlyJoinedFeedId) synchronizeFeededChannels:synchronizeFeededChannels calculateUnreadChats:false];
+    [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:feededChannels newlyJoinedFeedId:@(newlyJoinedFeedId) synchronizeFeededChannels:synchronizeFeededChannels calculateUnreadChats:false];
 }
 
 - (void)transactionCalculateUnreadChats {
@@ -22555,7 +22659,7 @@ static char TGOnegramPreparedChannelMessageDataKey;
                      keepDates:(bool)keepDates
 removeMessagesInteractiveForEveryone:(bool)removeMessagesInteractiveForEveryone
        updateConversationDatas:(NSDictionary *)updateConversationDatas
-       applyMaxIncomingReadIds:(NSDictionary *)applyMaxIncomingReadIds
+       applyIncomingReadStates:(NSDictionary *)applyIncomingReadStates
        applyMaxOutgoingReadIds:(NSDictionary *)applyMaxOutgoingReadIds
      applyMaxOutgoingReadDates:(NSDictionary *)applyMaxOutgoingReadDates
               applyUnreadMarks:(NSDictionary *)applyUnreadMarks
@@ -22678,7 +22782,7 @@ readMessageContentsInteractive:(NSDictionary *)initialReadMessageContentsInterac
                              updatePeerDrafts:updatePeerDrafts
                     removeMessagesInteractive:removeMessagesInteractive
                       updateConversationDatas:updateConversationDatas
-                      applyMaxIncomingReadIds:applyMaxIncomingReadIds
+                      applyIncomingReadStates:applyIncomingReadStates
                       applyMaxOutgoingReadIds:applyMaxOutgoingReadIds
                     applyMaxOutgoingReadDates:applyMaxOutgoingReadDates
                              applyUnreadMarks:applyUnreadMarks
@@ -22762,7 +22866,7 @@ readMessageContentsInteractive:(NSDictionary *)initialReadMessageContentsInterac
             [self _updateMessages:updateMessages peers:peers modifiedPeerIds:modifiedPeerIds dispatchMessagesEditedByPeerId:dispatchMessagesEditedByPeerId changedMessageIds:changedMessageIndexIds markMessageIdsAsReadMentions:markMessageIdsAsReadMentions markMessageIdsAsUnreadMentions:markMessageIdsAsUnreadMentions];
         }
         
-        [self _applyMaxIncomingReadIds:applyMaxIncomingReadIds peers:peers modifiedPeerIds:modifiedPeerIds invalidatedPeerReadStates:invalidatedPeerReadStates];
+        [self _applyIncomingReadStates:applyIncomingReadStates peers:peers modifiedPeerIds:modifiedPeerIds invalidatedPeerReadStates:invalidatedPeerReadStates];
         [self _applyMaxOutgoingReadIds:applyMaxOutgoingReadIds peers:peers modifiedPeerIds:modifiedPeerIds];
         [self _applyMaxOutgoingReadDates:applyMaxOutgoingReadDates peers:peers modifiedPeerIds:modifiedPeerIds];
         [self _applyUnreadMarks:applyUnreadMarks peers:peers modifiedPeerIds:modifiedPeerIds];
@@ -23094,6 +23198,9 @@ readMessageContentsInteractive:(NSDictionary *)initialReadMessageContentsInterac
 
         if (holdUiUpdates && (chatsUnreadCountChanged || channelsUnreadCountChanged))
             OGCompatHeldUnreadFlag = true;
+        
+        if (dispatchConversations.count != 0)
+            [TGIconBadge conversationsChanged];
         
         if (!wasInTransaction) {
             [_database commit];
@@ -23669,7 +23776,7 @@ readMessageContentsInteractive:(NSDictionary *)initialReadMessageContentsInterac
         TGDatabaseMessageDraft *previousDraft = [self _peerDraft:peerId];
         
         if (!TGObjectCompare([previousDraft updateDate:0], [draft updateDate:0])) {
-            [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:@{@(peerId): draft == nil ? (id)[NSNull null] : draft} removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+            [self transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:@{@(peerId): draft == nil ? (id)[NSNull null] : draft} removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
             
             if ([self _enqueueSynchronizePeerMessageDraft:peerId]) {
                 _synchronizePeerMessageDraftsPeerIds.sink(@[@(peerId)]);

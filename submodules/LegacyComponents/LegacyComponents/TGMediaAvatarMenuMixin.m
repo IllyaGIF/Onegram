@@ -436,7 +436,8 @@ static UIPopoverController *OGCompatPresentCameraPopover(UIViewController *conte
         if (strongSelf == nil)
             return;
         
-        TGMediaAssetsController *controller = [TGMediaAssetsController controllerWithContext:strongSelf->_context assetGroup:group intent:TGMediaAssetsControllerSetProfilePhotoIntent recipientName:nil saveEditedPhotos:strongSelf->_saveEditedPhotos allowGrouping:false];
+        bool allowsVideo = strongSelf.didFinishWithVideo != nil && [TGVideoAvatarEditorController isAvailable];
+        TGMediaAssetsController *controller = [TGMediaAssetsController controllerWithContext:strongSelf->_context assetGroup:group intent:allowsVideo ? TGMediaAssetsControllerSetProfileMediaIntent : TGMediaAssetsControllerSetProfilePhotoIntent recipientName:nil saveEditedPhotos:strongSelf->_saveEditedPhotos allowGrouping:false];
         __weak TGMediaAssetsController *weakController = controller;
         controller.avatarCompletionBlock = ^(UIImage *resultImage)
         {
@@ -446,6 +447,20 @@ static UIPopoverController *OGCompatPresentCameraPopover(UIViewController *conte
             
             if (strongSelf.didFinishWithImage != nil)
                 strongSelf.didFinishWithImage(resultImage);
+            
+            __strong TGMediaAssetsController *strongController = weakController;
+            if (strongController != nil && strongController.dismissalBlock != nil)
+                strongController.dismissalBlock();
+        };
+        controller.videoAvatarCoverPrompt = strongSelf.videoCoverPrompt;
+        controller.videoAvatarCompletionBlock = ^(UIImage *coverImage, AVAsset *videoAsset, TGVideoEditAdjustments *adjustments, NSTimeInterval coverPosition)
+        {
+            __strong TGMediaAvatarMenuMixin *strongSelf = weakSelf;
+            if (strongSelf == nil)
+                return;
+            
+            if (strongSelf.didFinishWithVideo != nil)
+                strongSelf.didFinishWithVideo(coverImage, videoAsset, adjustments, coverPosition);
             
             __strong TGMediaAssetsController *strongController = weakController;
             if (strongController != nil && strongController.dismissalBlock != nil)

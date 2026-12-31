@@ -87,7 +87,7 @@
     UIColor *color = glyph == OGMusicPlayerGlyphChevron ? [UIColor colorWithRed:119.0f / 255.0f green:116.0f / 255.0f blue:116.0f / 255.0f alpha:1.0f] : (glyph == OGMusicPlayerGlyphMusic ? _timeColor : _controlColor);
     CGContextSetFillColorWithColor(context, color.CGColor);
     CGContextSetStrokeColorWithColor(context, color.CGColor);
-    if (glyph == OGMusicPlayerGlyphPlay || glyph == OGMusicPlayerGlyphPause)
+    if (glyph == OGMusicPlayerGlyphPlay || glyph == OGMusicPlayerGlyphPause || glyph == OGMusicPlayerGlyphNext)
     {
         CGContextFillEllipseInRect(context, CGRectMake(0.0f, 0.0f, 16.0f, 16.0f));
         CGContextSetBlendMode(context, kCGBlendModeClear);
@@ -98,6 +98,20 @@
             CGContextAddLineToPoint(context, 6.0f, 11.5f);
             CGContextClosePath(context);
             CGContextFillPath(context);
+        }
+        else if (glyph == OGMusicPlayerGlyphNext)
+        {
+            CGContextMoveToPoint(context, 4.0f, 5.0f);
+            CGContextAddLineToPoint(context, 7.5f, 8.0f);
+            CGContextAddLineToPoint(context, 4.0f, 11.0f);
+            CGContextClosePath(context);
+            CGContextFillPath(context);
+            CGContextMoveToPoint(context, 7.5f, 5.0f);
+            CGContextAddLineToPoint(context, 11.0f, 8.0f);
+            CGContextAddLineToPoint(context, 7.5f, 11.0f);
+            CGContextClosePath(context);
+            CGContextFillPath(context);
+            CGContextFillRect(context, CGRectMake(11.0f, 5.0f, 1.0f, 6.0f));
         }
         else
         {

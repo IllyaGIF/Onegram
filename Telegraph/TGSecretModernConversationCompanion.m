@@ -545,6 +545,16 @@
     return true;
 }
 
+- (bool)allowRichMessageSending
+{
+    return false;
+}
+
+- (bool)allowMediaSpoilers
+{
+    return false;
+}
+
 - (bool)allowSelfDescructingMedia {
     return false;
 }

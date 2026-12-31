@@ -43,6 +43,7 @@
 #import "TGLiveLocationTitlePanel.h"
 
 #import "TGPinnedMessageTitlePanel.h"
+#import "TGPinnedMessagesManager.h"
 #import "TLRPCmessages_search.h"
 #import "TGMessage+Telegraph.h"
 #import "TGUserDataRequestBuilder.h"
@@ -194,7 +195,6 @@ typedef enum {
     NSArray *_pinnedMessageList;
     TGPinnedMessageTitlePanel *_pinnedBanner;
     id<SDisposable> _pinnedFetchDisposable;
-    bool _pinnedBannerDismissed;
     
     TGModernConversationTitlePanel *_primaryPanel;
 }
@@ -286,14 +286,29 @@ typedef enum {
     return @[];
 }
 
+- (NSArray *)pinnedMessages
+{
+    return _pinnedMessageList;
+}
+
+- (void)setPinnedMessages:(NSArray *)pinnedMessages
+{
+    [self og_applyPinnedMessages:pinnedMessages];
+}
+
+- (void)updatePinnedMessagesPanel
+{
+    [self _updateLiveLocationsPanel];
+}
+
+- (bool)canManagePinnedMessages
+{
+    return _conversation.isCreator || _conversation.isAdmin || ![_conversation.defaultBannedRights hasFlag:TGChannelBannedRightsPinMessages];
+}
+
 - (void)og_applyPinnedMessages:(NSArray *)updated
 {
-    TGMessage *formerLead = _pinnedMessageList.firstObject;
-    TGMessage *currentLead = updated.firstObject;
     _pinnedMessageList = updated;
-    bool leadChanged = formerLead.mid != currentLead.mid;
-    if (leadChanged)
-        _pinnedBannerDismissed = false;
     [self _updateLiveLocationsPanel];
 }
 
@@ -396,6 +411,8 @@ typedef enum {
         [rows addObject:OGGroupPinnedSheetButton(OGGroupPinnedPageTitle(pastLast, forwardEnd, false), ^{ openPage(pastLast); })];
     }
     
+    [rows addObject:[self pinnedMessagesActionItemForSheet:sheet]];
+    
     if (animated)
         [sheet setItemViews:rows animated:true];
     else
@@ -485,8 +502,7 @@ typedef enum {
             TGGroupModernConversationCompanion *owner = weakOwner;
             if (owner == nil)
                 return;
-            owner->_pinnedBannerDismissed = true;
-            [owner _updateLiveLocationsPanel];
+            [owner closePinnedMessagesPanel];
         };
         _pinnedBanner = banner;
     }
@@ -503,7 +519,7 @@ typedef enum {
         if (_liveLocations.count == 0)
         {
             TGMessage *leadMessage = _pinnedMessageList.firstObject;
-            TGModernConversationTitlePanel *panel = (leadMessage != nil && !_pinnedBannerDismissed) ? [self og_bannerForPinnedMessage:leadMessage] : nil;
+            TGModernConversationTitlePanel *panel = (leadMessage != nil && ![[self pinnedMessagesManager] hidesPanelWithMessage:leadMessage]) ? [self og_bannerForPinnedMessage:leadMessage] : nil;
             _primaryPanel = panel;
             [_panelVariable set:[SSignal single:panel]];
             return;

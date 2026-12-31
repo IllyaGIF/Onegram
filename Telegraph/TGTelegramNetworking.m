@@ -307,6 +307,7 @@ static bool TGIOS6FetchNetworkUnixTime(NSTimeInterval *unixTime)
 #import "TLRPCmessages_sendMedia_manual.h"
 #import "TLRPCmessages_sendInlineBotResult.h"
 #import "TLRPCmessages_forwardMessages.h"
+#import "TGMessageRangeLoader.h"
 
 #import "TLRPCauth_sendCode.h"
 #import "TLRPChelp_test.h"
@@ -323,6 +324,7 @@ static bool TGIOS6FetchNetworkUnixTime(NSTimeInterval *unixTime)
 #import "../config.h"
 
 #import "TGAccountSignals.h"
+#import "TGCrashReportCenter.h"
 
 #import "TGInterfaceManager.h"
 
@@ -2236,6 +2238,7 @@ static NSDictionary *TGHelperAuthQuery(void)
         [_settingsKeychain setObject:@"testing" forKey:@"environmentId" group:@"environment"];
     
     [TGTelegraphInstance willSwitchBackends];
+    [TGCrashReportCenter prepareForExpectedTermination];
     _exit(0);
 #else
     [[TGSession instance] switchBackends];
@@ -2350,10 +2353,26 @@ static NSDictionary *TGHelperAuthQuery(void)
             dispatch_async([ActionStageInstance() globalStageDispatchQueue], ^
             {
                 collectingForwardMessages = false;
-                [collectedForwardMessagesByPeerIdsString enumerateKeysAndObjectsUsingBlock:^(id key, NSArray *records, __unused BOOL *stop) {
-                    if (records.count == 0) {
-                        return;
+                NSMutableArray *forwardBatches = [[NSMutableArray alloc] init];
+                for (NSArray *records in collectedForwardMessagesByPeerIdsString.allValues)
+                {
+                    NSMutableArray *batch = nil;
+                    NSUInteger batchMessageCount = 0;
+                    for (NSDictionary *record in records)
+                    {
+                        NSUInteger messageCount = ((TLRPCmessages_forwardMessages *)record[@"rpc"]).n_id.count;
+                        if (batch == nil || batchMessageCount + messageCount > TGServerMessageBatchSize)
+                        {
+                            batch = [[NSMutableArray alloc] init];
+                            batchMessageCount = 0;
+                            [forwardBatches addObject:batch];
+                        }
+                        [batch addObject:record];
+                        batchMessageCount += messageCount;
                     }
+                }
+                [forwardBatches enumerateObjectsUsingBlock:^(NSArray *records, NSUInteger batchIndex, __unused BOOL *stop) {
+                    NSNumber *key = @(batchIndex);
                     
                     id fromPeer = nil;
                     id toPeer = nil;
@@ -2417,6 +2436,10 @@ static NSDictionary *TGHelperAuthQuery(void)
                         
                         MTRequest *request = [[MTRequest alloc] init];
                         request.body = forwardMessages;
+                        [request setShouldDependOnRequest:^bool (MTRequest *anotherRequest)
+                        {
+                            return [anotherRequest.body isKindOfClass:[TLRPCmessages_forwardMessages class]];
+                        }];
                         [request setCompleted:^(TLUpdates *updates, NSTimeInterval timestamp, id error)
                          {
                              if (error == nil)

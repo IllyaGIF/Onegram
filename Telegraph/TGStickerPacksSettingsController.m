@@ -1,4 +1,5 @@
 #import "TGStickerPacksSettingsController.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGProgressSpinnerView.h"
 
 #import "TGTelegraph.h"
 
@@ -45,7 +46,7 @@
     SMetaDisposable *_stickerPacksDisposable;
     id<SDisposable> _updatedFeaturedStickerPacksDisposable;
     
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     
     NSArray *_originalStickerPacks;
     bool _showArchived;
@@ -285,7 +286,7 @@
     
     if (_originalStickerPacks == nil)
     {
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
         _activityIndicator.frame = CGRectMake(CGFloor((self.view.frame.size.width - _activityIndicator.frame.size.width) / 2.0f), CGFloor((self.view.frame.size.height - _activityIndicator.frame.size.height) / 2.0f), _activityIndicator.frame.size.width, _activityIndicator.frame.size.height);
         [self.view addSubview:_activityIndicator];

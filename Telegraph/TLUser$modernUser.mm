@@ -1,5 +1,6 @@
 #import "TLUser$modernUser.h"
 
+#import "TGEmojiStatusParsing.h"
 #import "TLMetaClassStore.h"
 
 static const int32_t TGModernUserEmojiStatusEmpty = (int32_t)0x2de11aae;
@@ -26,38 +27,40 @@ static inline void OGModernUserConstructQuiet(NSInputStream *is, int32_t signatu
     TLMetaClassStore::constructObject(is, signature, environment, nil, error);
 }
 
-static int64_t TGModernUserParseEmojiStatus(NSInputStream *is, int32_t signature, id<TLSerializationEnvironment> environment, __autoreleasing NSError **error)
+TGParsedEmojiStatus TGParseEmojiStatus(NSInputStream *is, int32_t signature, id<TLSerializationEnvironment> environment, __autoreleasing NSError **error)
 {
+    TGParsedEmojiStatus status = {0, 0, 0};
     switch (signature)
     {
         case TGModernUserEmojiStatusEmpty:
-            return 0;
+            break;
         case TGModernUserEmojiStatus:
         {
             bool hasUntil = ([is readInt32] & 1) != 0;
-            int64_t documentId = [is readInt64];
+            status.documentId = [is readInt64];
             if (hasUntil)
-                OGModernUserDiscardInt32(is);
-            return documentId;
+                status.until = [is readInt32];
+            break;
         }
         case TGModernUserEmojiStatusCollectible:
         {
             bool hasUntil = ([is readInt32] & 1) != 0;
-            OGModernUserDiscardInt64(is);
-            int64_t documentId = [is readInt64];
+            status.collectibleId = [is readInt64];
+            status.documentId = [is readInt64];
             OGModernUserDiscardString(is);
             OGModernUserDiscardString(is);
             OGModernUserDiscardInt64(is);
             for (int colorIndex = 0; colorIndex < 4; colorIndex++)
                 OGModernUserDiscardInt32(is);
             if (hasUntil)
-                OGModernUserDiscardInt32(is);
-            return documentId;
+                status.until = [is readInt32];
+            break;
         }
         default:
             OGModernUserConstructQuiet(is, signature, environment, error);
-            return 0;
+            break;
     }
+    return status;
 }
 
 static const int32_t OGModernUserPeerColorSignature = (int32_t)0xb54b5acf;
@@ -210,7 +213,10 @@ static bool OGModernUserReadColor(NSInputStream *is, id<TLSerializationEnvironme
     if (modernLayout && (object.flags & (1 << 30)))
     {
         int32_t emojiSignature = [is readInt32];
-        object.emojiStatusId = TGModernUserParseEmojiStatus(is, emojiSignature, environment, error);
+        TGParsedEmojiStatus status = TGParseEmojiStatus(is, emojiSignature, environment, error);
+        object.emojiStatusId = status.documentId;
+        object.emojiStatusCollectibleId = status.collectibleId;
+        object.emojiStatusUntil = status.until;
         if (OGModernUserFailed(error))
         {
             TGLog(@"AUTH modernUser id=%lld emoji_status failed sig=0x%x error=%@", (long long)object.n_id, emojiSignature, *error);

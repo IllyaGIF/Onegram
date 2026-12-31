@@ -38,7 +38,25 @@ ListView {
             anchors.verticalCenter: parent.verticalCenter
             text: (cell.modelData.unread ?? 0) > 0 ? cell.modelData.title + "  " + cell.modelData.unread : cell.modelData.title
             selected: root.selectedFolder === cell.index
-            onSelectionRequested: root.host.shell.trigger("selectFolder", { "index": cell.index })
+            property bool held: false
+
+            onSelectionRequested: {
+                if (!held)
+                    root.host.shell.trigger("selectFolder", { "index": cell.index });
+            }
+
+            TapHandler {
+                onPressedChanged: {
+                    if (pressed)
+                        chip.held = false;
+                }
+                onLongPressed: {
+                    chip.held = true;
+                    const rect = root.host.sourceRect(chip);
+                    rect.index = cell.index;
+                    root.host.shell.trigger("folderActions", rect);
+                }
+            }
         }
     }
 }

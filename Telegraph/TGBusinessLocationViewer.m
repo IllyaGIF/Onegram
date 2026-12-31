@@ -24,8 +24,15 @@
     locationAttachment.longitude = location.longitude;
     if (location.address.length != 0)
         locationAttachment.venue = [[TGVenueAttachment alloc] initWithTitle:user.displayName address:location.address provider:nil venueId:nil type:nil];
+    [self presentLocationAttachment:locationAttachment peer:user fromController:parentController presentation:presentation];
+}
 
-    TGLocationViewController *controller = [[TGLocationViewController alloc] initWithContext:[TGLegacyComponentsContext shared] locationAttachment:locationAttachment peer:user];
++ (void)presentLocationAttachment:(TGLocationMediaAttachment *)locationAttachment peer:(id)peer fromController:(TGViewController *)parentController presentation:(TGPresentation *)presentation
+{
+    if (locationAttachment == nil || parentController == nil)
+        return;
+
+    TGLocationViewController *controller = [[TGLocationViewController alloc] initWithContext:[TGLegacyComponentsContext shared] locationAttachment:locationAttachment peer:peer];
     controller.pallete = presentation.locationPallete;
     controller.allowLiveLocationSharing = false;
     [controller setLiveLocationsSignal:[SSignal single:@[]]];

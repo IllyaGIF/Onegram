@@ -120,6 +120,8 @@
         return [[TGMessageEntityMentionName alloc] initWithRange:range userId:((TGMessageEntityMentionName *)entity).userId];
     if ([entity isKindOfClass:[TGMessageEntityCustomEmoji class]])
         return [[TGMessageEntityCustomEmoji alloc] initWithRange:range documentId:((TGMessageEntityCustomEmoji *)entity).documentId];
+    if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]])
+        return [[TGMessageEntityFormattedDate alloc] initWithRange:range date:((TGMessageEntityFormattedDate *)entity).date formatFlags:((TGMessageEntityFormattedDate *)entity).formatFlags];
     return [[[entity class] alloc] initWithRange:range];
 }
 

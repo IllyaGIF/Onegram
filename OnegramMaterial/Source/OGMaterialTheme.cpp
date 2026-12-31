@@ -66,7 +66,8 @@ OGMaterialTheme::OGMaterialTheme(QObject *parent)
 QVariantMap OGMaterialTheme::roles(const QVariantMap &theme)
 {
     const QColor accentColor = theme.value(QStringLiteral("accent")).value<QColor>();
-    const QColor background = theme.value(QStringLiteral("background")).value<QColor>().toRgb();
+    const QColor baseBackground = theme.value(QStringLiteral("background")).value<QColor>().toRgb();
+    const QColor background = OGMaterialThemeColor(theme, "page", baseBackground);
     if (!accentColor.isValid() || !background.isValid())
         return QVariantMap();
 
@@ -85,18 +86,19 @@ QVariantMap OGMaterialTheme::roles(const QVariantMap &theme)
         if (OGMaterialContrast(container, background) < OGMaterialSurfaceContrast)
             container = OGMaterialMix(background, text, 0.09);
     }
+    container = OGMaterialThemeColor(theme, "card", container);
     const QColor lift = dark ? text : accent;
     const QColor containerLowest = dark ? OGMaterialMix(background, Qt::black, 0.3) : background;
     const QColor containerLow = OGMaterialMix(background, container, 0.6);
-    const QColor containerHigh = OGMaterialMix(container, lift, 0.05);
+    const QColor containerHigh = OGMaterialThemeColor(theme, "raised", OGMaterialMix(container, lift, 0.05));
     const QColor containerHighest = OGMaterialMix(container, lift, 0.1);
     const QColor onSurfaceVariant = OGMaterialReadable(secondaryText, containerHighest, OGMaterialGraphicContrast);
 
-    const QColor primaryContainer = OGMaterialMix(container, accent, dark ? 0.32 : 0.2);
-    const QColor secondaryContainer = OGMaterialMix(container, accent, dark ? 0.2 : 0.14);
+    const QColor primaryContainer = OGMaterialThemeColor(theme, "container", OGMaterialMix(container, accent, dark ? 0.32 : 0.2));
+    const QColor secondaryContainer = OGMaterialThemeColor(theme, "secondaryContainer", OGMaterialMix(container, accent, dark ? 0.2 : 0.14));
     const QColor tertiaryContainer = OGMaterialMix(container, tertiary, dark ? 0.24 : 0.16);
     const QColor errorContainer = OGMaterialMix(container, error, dark ? 0.24 : 0.16);
-    const QColor onPrimaryContainer = OGMaterialReadable(OGMaterialMix(text, accent, 0.2), primaryContainer, OGMaterialTextContrast);
+    const QColor onPrimaryContainer = OGMaterialReadable(OGMaterialThemeColor(theme, "onContainer", OGMaterialMix(text, accent, 0.2)), primaryContainer, OGMaterialTextContrast);
     const QColor onSecondaryContainer = OGMaterialReadable(OGMaterialMix(accent, text, 0.25), secondaryContainer, OGMaterialTextContrast);
     const QColor onTertiaryContainer = OGMaterialReadable(OGMaterialMix(tertiary, text, 0.25), tertiaryContainer, OGMaterialTextContrast);
     const QColor onErrorContainer = OGMaterialReadable(OGMaterialMix(error, text, 0.25), errorContainer, OGMaterialTextContrast);

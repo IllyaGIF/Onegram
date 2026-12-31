@@ -544,10 +544,13 @@ static NSString *OGUpdateArchiveSafeRelativePath(NSString *path)
     {
         if (status != OGUpdateArchiveStatusOK)
             break;
-        if (entry->_info.directory)
-            status = OGUpdateArchiveCreateDirectories(directory, entry.relativePath);
-        else
-            status = [self extractEntry:entry fromDescriptor:fd centralDirectoryOffset:centralDirectoryOffset intoDirectory:directory isCancelled:isCancelled progress:written];
+        @autoreleasepool
+        {
+            if (entry->_info.directory)
+                status = OGUpdateArchiveCreateDirectories(directory, entry.relativePath);
+            else
+                status = [self extractEntry:entry fromDescriptor:fd centralDirectoryOffset:centralDirectoryOffset intoDirectory:directory isCancelled:isCancelled progress:written];
+        }
     }
 
     close(fd);
@@ -603,17 +606,20 @@ static NSString *OGUpdateArchiveSafeRelativePath(NSString *path)
     uint64_t completed = 0;
     for (NSString *relativePath in stagedFiles)
     {
-        NSString *destination = [bundlePath stringByAppendingPathComponent:relativePath];
-        OGUpdateArchiveStatus status = OGUpdateArchiveCreateDirectories(bundlePath, [relativePath stringByDeletingLastPathComponent]);
-        if (status != OGUpdateArchiveStatusOK)
-            return status;
+        @autoreleasepool
+        {
+            NSString *destination = [bundlePath stringByAppendingPathComponent:relativePath];
+            OGUpdateArchiveStatus status = OGUpdateArchiveCreateDirectories(bundlePath, [relativePath stringByDeletingLastPathComponent]);
+            if (status != OGUpdateArchiveStatusOK)
+                return status;
 
-        struct stat info;
-        if (lstat([destination fileSystemRepresentation], &info) == 0 && S_ISDIR(info.st_mode))
-            [self removeItemAtPath:destination];
+            struct stat info;
+            if (lstat([destination fileSystemRepresentation], &info) == 0 && S_ISDIR(info.st_mode))
+                [self removeItemAtPath:destination];
 
-        if (rename([[stagedPath stringByAppendingPathComponent:relativePath] fileSystemRepresentation], [destination fileSystemRepresentation]) != 0)
-            return OGUpdateArchiveStatusForErrno(errno);
+            if (rename([[stagedPath stringByAppendingPathComponent:relativePath] fileSystemRepresentation], [destination fileSystemRepresentation]) != 0)
+                return OGUpdateArchiveStatusForErrno(errno);
+        }
 
         completed++;
         if (progress != nil)

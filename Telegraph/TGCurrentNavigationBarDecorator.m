@@ -11,6 +11,7 @@
 
 #import "TGCurrentStyle.h"
 #import "TGPresentation.h"
+#import "TGPresentationPallete.h"
 
 static const NSInteger TGCurrentNavigationGlassTag = 0x4F474E47;
 static const NSInteger TGCurrentNavigationBackTag = 0x4F474E42;
@@ -19,6 +20,7 @@ static const CGFloat TGCurrentNavigationTextInset = 12.0f;
 static const CGFloat TGCurrentNavigationEdgeExtension = 24.0f;
 static const CGFloat TGCurrentNavigationEdgeSize = 64.0f;
 static const CGFloat TGCurrentNavigationButtonSpacing = 8.0f;
+static const CGFloat TGCurrentNavigationEdgeOpacity = 0.75f;
 
 @interface TGCurrentNavigationEdgeItem : NSObject
 {
@@ -59,6 +61,11 @@ static bool TGCurrentNavigationContainsClassFragment(UIView *view, NSString *fra
     return false;
 }
 
+static bool TGCurrentNavigationIsTitleControl(UIView *view)
+{
+    return TGCurrentNavigationClassNameContains(view, @"TitleControl");
+}
+
 static bool TGCurrentNavigationIsOwnView(UIView *view)
 {
     return view.tag == TGCurrentNavigationGlassTag || view.tag == TGCurrentNavigationBackTag;
@@ -97,9 +104,9 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
 @interface TGCurrentNavigationBarDecorator ()
 {
     OGCurrentEdgeEffectView *_edgeView;
+    TGPresentationPallete *_pallete;
+    TGNavigationBarPallete *_navigationPallete;
     UIColor *_buttonColor;
-    UIColor *_titleColor;
-    bool _dark;
     UIImage *_backArrowImage;
 }
 
@@ -111,19 +118,92 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
 {
     self = [super init];
     if (self != nil)
-        [self updateColorsWithTitleColor:nil];
+        [self applyPallete:[TGPresentation current].pallete];
     return self;
 }
 
-- (void)updateColorsWithTitleColor:(UIColor *)titleColor
+- (CGFloat)sideInset
 {
-    TGPresentationPallete *pallete = [TGPresentation current].pallete;
-    _dark = pallete.isDark;
-    _buttonColor = _dark ? [UIColor whiteColor] : [UIColor blackColor];
-    _titleColor = titleColor != nil ? titleColor : _buttonColor;
-    _backArrowImage = OGCurrentBackArrowImage(_buttonColor);
-    UIColor *edgeColor = pallete.backgroundColor;
-    _edgeView.color = edgeColor != nil ? edgeColor : (_dark ? [UIColor blackColor] : [UIColor whiteColor]);
+    return TGCurrentNavigationSideInset;
+}
+
+- (UIFont *)titleFont
+{
+    return TGSemiboldSystemFontOfSize(17.0f);
+}
+
+- (CGFloat)edgeOpacityForNavigationBar:(TGNavigationBar *)__unused navigationBar
+{
+    return TGCurrentNavigationEdgeOpacity;
+}
+
+- (CGFloat)edgeExtensionForNavigationBar:(TGNavigationBar *)__unused navigationBar
+{
+    return TGCurrentNavigationEdgeExtension;
+}
+
+- (CGFloat)edgeFadeLengthForNavigationBar:(TGNavigationBar *)__unused navigationBar
+{
+    return TGCurrentNavigationEdgeSize;
+}
+
+- (TGPresentationPallete *)palleteForNavigationBar:(TGNavigationBar *)__unused navigationBar
+{
+    return [TGPresentation current].pallete;
+}
+
+- (UIColor *)edgeColorForPallete:(TGPresentationPallete *)pallete
+{
+    if (pallete.backgroundColor != nil)
+        return pallete.backgroundColor;
+    return pallete.isDark ? [UIColor blackColor] : [UIColor whiteColor];
+}
+
+- (UIColor *)buttonColorForPallete:(TGPresentationPallete *)pallete
+{
+    return pallete.isDark ? [UIColor whiteColor] : [UIColor blackColor];
+}
+
+- (UIColor *)titleColorForPallete:(TGPresentationPallete *)pallete navigationPallete:(TGNavigationBarPallete *)navigationPallete
+{
+    return navigationPallete.titleColor != nil ? navigationPallete.titleColor : [self buttonColorForPallete:pallete];
+}
+
+- (UIImage *)backArrowImageWithColor:(UIColor *)color
+{
+    return OGCurrentBackArrowImage(color);
+}
+
+- (void)adjustGlassView:(OGCurrentGlassView *)__unused glassView forControl:(UIControl *)__unused control
+{
+}
+
+- (bool)isOwnView:(UIView *)view
+{
+    return TGCurrentNavigationIsOwnView(view);
+}
+
+- (UIView *)backgroundContainer
+{
+    return _edgeView.superview;
+}
+
+- (void)updateEdgeColor:(UIColor *)edgeColor
+{
+    UIColor *color = edgeColor != nil ? edgeColor : [self edgeColorForPallete:_pallete];
+    if (![_edgeView.color isEqual:color])
+        _edgeView.color = color;
+}
+
+- (void)applyPallete:(TGPresentationPallete *)pallete
+{
+    _pallete = pallete;
+    UIColor *buttonColor = [self buttonColorForPallete:pallete];
+    if (_backArrowImage == nil || ![buttonColor isEqual:_buttonColor])
+        _backArrowImage = [self backArrowImageWithColor:buttonColor];
+    _buttonColor = buttonColor;
+    _titleColor = [self titleColorForPallete:pallete navigationPallete:_navigationPallete];
+    _edgeView.color = [self edgeColorForPallete:pallete];
 }
 
 - (void)navigationBar:(TGNavigationBar *)__unused navigationBar attachToBackgroundContainer:(UIView *)backgroundContainer
@@ -132,21 +212,22 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
     {
         _edgeView = [[OGCurrentEdgeEffectView alloc] initWithFrame:backgroundContainer.bounds];
         _edgeView.edge = OGCurrentEdgeTop;
-        [self updateColorsWithTitleColor:_titleColor];
+        [self applyPallete:_pallete];
     }
     [backgroundContainer insertSubview:_edgeView atIndex:0];
 }
 
 - (void)navigationBar:(TGNavigationBar *)navigationBar applyPallete:(TGNavigationBarPallete *)pallete
 {
-    [self updateColorsWithTitleColor:pallete.titleColor];
+    _navigationPallete = pallete;
+    [self applyPallete:[self palleteForNavigationBar:navigationBar]];
     [self applyTitleStyleToNavigationBar:navigationBar];
     [navigationBar setNeedsLayout];
 }
 
 - (void)applyTitleStyleToNavigationBar:(TGNavigationBar *)navigationBar
 {
-    OGPlatformApplyNavigationBarTitleStyle(navigationBar, _titleColor, [UIColor clearColor], CGSizeZero, TGSemiboldSystemFontOfSize(17.0f));
+    OGPlatformApplyNavigationBarTitleStyle(navigationBar, _titleColor, [UIColor clearColor], CGSizeZero, [self titleFont]);
 }
 
 - (void)navigationBarWillLayout:(TGNavigationBar *)navigationBar
@@ -171,15 +252,36 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
     }
 }
 
+- (void)layoutSystemContainersInView:(UIView *)view
+{
+    for (UIView *child in view.subviews)
+    {
+        if (child == _edgeView.superview || TGCurrentNavigationIsOwnView(child) || !TGCurrentNavigationIsSystemContainer(child))
+            continue;
+        [child layoutIfNeeded];
+        [self layoutSystemContainersInView:child];
+    }
+}
+
 - (void)navigationBarDidLayout:(TGNavigationBar *)navigationBar
 {
+    TGPresentationPallete *pallete = [self palleteForNavigationBar:navigationBar];
+    if (pallete != _pallete)
+        [self applyPallete:pallete];
+    UIEdgeInsets insets = [self sideInsetsForNavigationBar:navigationBar];
+    _leadingLimit = insets.left;
+    _trailingLimit = navigationBar.bounds.size.width - insets.right;
+    [self layoutSystemContainersInView:navigationBar];
     UIView *container = _edgeView.superview;
     if (container != nil)
     {
         CGRect containerBounds = container.bounds;
-        CGFloat height = containerBounds.size.height + TGCurrentNavigationEdgeExtension;
+        CGFloat height = containerBounds.size.height + [self edgeExtensionForNavigationBar:navigationBar];
         _edgeView.frame = CGRectMake(0.0f, 0.0f, containerBounds.size.width, height);
-        _edgeView.edgeSize = MIN(TGCurrentNavigationEdgeSize, height);
+        _edgeView.edgeSize = MIN([self edgeFadeLengthForNavigationBar:navigationBar], height);
+        CGFloat opacity = [self edgeOpacityForNavigationBar:navigationBar];
+        if (fabs(_edgeView.contentAlpha - opacity) > FLT_EPSILON)
+            _edgeView.contentAlpha = opacity;
     }
     [self applyTitleStyleToNavigationBar:navigationBar];
     NSMutableArray *edgeItems = [[NSMutableArray alloc] init];
@@ -198,6 +300,8 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
             child.hidden = true;
             continue;
         }
+        if (TGCurrentNavigationIsTitleControl(child))
+            continue;
         bool controlOrItemView = [child isKindOfClass:[UIControl class]] || TGCurrentNavigationClassNameContains(child, @"NavigationItemButtonView");
         if (controlOrItemView && (TGCurrentNavigationClassNameContains(child, @"NavigationItemButtonView") || TGCurrentNavigationContainsClassFragment(child, @"BackButton", 3)))
         {
@@ -271,8 +375,9 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
         [self measureControl:control navigationBar:navigationBar width:&width contentCenterX:&contentCenterX];
 
     OGCurrentGlassView *glassView = [self glassViewInView:control];
-    [TGCurrentStyle configureGlassView:glassView dark:_dark];
+    [TGCurrentStyle configureGlassView:glassView pallete:_pallete];
     glassView.cornerRadius = side * 0.5f;
+    [self adjustGlassView:glassView forControl:control];
     CGFloat centerY = [self rowCenterYInView:control navigationBar:navigationBar];
     glassView.frame = CGRectMake(OGPlatformPixelRound(contentCenterX - width * 0.5f), CGFloor(centerY - side * 0.5f), width, side);
     TGCurrentNavigationEdgeItem *item = [[TGCurrentNavigationEdgeItem alloc] init];
@@ -401,6 +506,10 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
         [self applyOffset:rightEdge - (item->_layoutPillCenterX + item->_pillWidth * 0.5f) toControl:item->_control];
         rightEdge -= item->_pillWidth + TGCurrentNavigationButtonSpacing;
     }
+    if (leftItems.count != 0)
+        _leadingLimit = MAX(_leadingLimit, leftEdge);
+    if (rightItems.count != 0)
+        _trailingLimit = MIN(_trailingLimit, rightEdge);
 }
 
 - (void)applyOffset:(CGFloat)offset toControl:(UIControl *)control
@@ -413,7 +522,7 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
 - (UIEdgeInsets)sideInsetsForNavigationBar:(TGNavigationBar *)navigationBar
 {
     UIEdgeInsets safeArea = OGPlatformSafeAreaInsets(navigationBar);
-    return UIEdgeInsetsMake(0.0f, TGCurrentNavigationSideInset + safeArea.left, 0.0f, TGCurrentNavigationSideInset + safeArea.right);
+    return UIEdgeInsetsMake(0.0f, [self sideInset] + safeArea.left, 0.0f, [self sideInset] + safeArea.right);
 }
 
 - (void)decorateBackButton:(UIView *)backButton navigationBar:(TGNavigationBar *)navigationBar
@@ -440,6 +549,7 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
         glassView.userInteractionEnabled = false;
         [backContainer addSubview:glassView];
         arrowView = [[UIImageView alloc] init];
+        arrowView.contentMode = UIViewContentModeCenter;
         [backContainer addSubview:arrowView];
         [backButton addSubview:backContainer];
     }
@@ -454,13 +564,15 @@ static UIImageView *TGCurrentNavigationFirstImageView(UIView *view)
         }
     }
 
-    [TGCurrentStyle configureGlassView:glassView dark:_dark];
+    [TGCurrentStyle configureGlassView:glassView pallete:_pallete];
     glassView.cornerRadius = side * 0.5f;
     arrowView.image = _backArrowImage;
 
     CGRect barFrame = CGRectMake([self sideInsetsForNavigationBar:navigationBar].left, CGFloor((navigationBar.bounds.size.height - side) * 0.5f), side, side);
     backContainer.frame = [navigationBar convertRect:barFrame toView:backButton];
     glassView.frame = backContainer.bounds;
+    if (!backButton.hidden && backButton.alpha > 0.01f)
+        _leadingLimit = MAX(_leadingLimit, CGRectGetMaxX(barFrame) + TGCurrentNavigationButtonSpacing);
     arrowView.frame = backContainer.bounds;
     [backButton bringSubviewToFront:backContainer];
     backButton.accessibilityLabel = TGLocalized(@"Common.Back");

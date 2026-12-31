@@ -1617,6 +1617,7 @@ static SSignal *TGCloudThemeRequest(NSString *slug, NSString *format)
 - (void)apply
 {
     TGPresentationPallete *pallete = [self basePallete];
+    [TGPresentationCustomColors setTonalColorsForDayAppearance:nil nightAppearance:nil];
     [TGPresentationCustomColors setThemeColors:_colors identifier:_identifier forPalleteClass:[pallete class]];
     if (_identifier != nil)
     {

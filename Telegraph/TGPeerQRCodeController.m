@@ -46,7 +46,7 @@ static const uint32_t TGPeerQRCodeThemes[TGPeerQRCodeThemeCount][2] = {
     UIView *_cardView;
     UIView *_codeBackgroundView;
     UIImageView *_codeView;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     UILabel *_nameLabel;
     UIView *_avatarBackgroundView;
     TGLetteredAvatarView *_avatarView;
@@ -176,7 +176,7 @@ static const uint32_t TGPeerQRCodeThemes[TGPeerQRCodeThemeCount][2] = {
     _codeView.contentMode = UIViewContentModeScaleAspectFit;
     [_cardView addSubview:_codeView];
     
-    _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     _activityIndicator.hidesWhenStopped = true;
     [_cardView addSubview:_activityIndicator];
     

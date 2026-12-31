@@ -16,6 +16,12 @@ inline constexpr u8 kTouchVertical = kTouchUp | kTouchDown;
 inline constexpr u8 kTouchPan = kTouchHorizontal | kTouchVertical;
 inline constexpr u8 kTouchAll = kTouchPan | kTouchPinch;
 inline constexpr float kTouchSlop = 8;
+inline constexpr float kHorizontalPanSlope = 1.5f;
+
+inline bool pansHorizontally(float deltaX, float deltaY)
+{
+    return fabsf(deltaX) > fabsf(deltaY) * kHorizontalPanSlope;
+}
 
 inline constexpr i32 kViewportFrame = -1;
 inline constexpr i32 kFixedFrame = -2;
@@ -63,6 +69,8 @@ struct TouchQuery {
     float deltaY;
     float viewportX;
     float viewportY;
+    float viewportMinimumX;
+    float viewportMinimumY;
     float viewportMaximumX;
     float viewportMaximumY;
 };
@@ -104,6 +112,8 @@ public:
     AtomicRefCount refCount { 1 };
     float scrollX { 0 };
     float scrollY { 0 };
+    bool holdsX { false };
+    bool holdsY { false };
     bool blocked { false };
     bool contested { false };
     char label[32] {};

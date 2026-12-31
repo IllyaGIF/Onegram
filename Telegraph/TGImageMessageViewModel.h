@@ -83,6 +83,7 @@
 - (int)defaultOverlayActionType;
 - (TGMessageGroupPositionFlags)visiblePositionFlags;
 - (bool)usesMessagesMediaShape;
+- (bool)isMediaCoveredBySpoiler;
 
 - (void)enableInstantPreview;
 - (NSString *)defaultAdditionalDataString;

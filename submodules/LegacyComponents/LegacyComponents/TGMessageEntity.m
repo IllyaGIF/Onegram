@@ -62,6 +62,67 @@
 
 @end
 
+@implementation TGMessageEntityFormattedDate
+
+- (instancetype)initWithRange:(NSRange)range date:(int32_t)date formatFlags:(int32_t)formatFlags
+{
+    self = [super initWithRange:range];
+    if (self != nil)
+    {
+        _date = date;
+        _formatFlags = formatFlags;
+    }
+    return self;
+}
+
+- (instancetype)initWithKeyValueCoder:(PSKeyValueCoder *)coder
+{
+    self = [super initWithKeyValueCoder:coder];
+    if (self != nil)
+    {
+        _date = [coder decodeInt32ForCKey:"date"];
+        _formatFlags = [coder decodeInt32ForCKey:"formatFlags"];
+    }
+    return self;
+}
+
+- (void)encodeWithKeyValueCoder:(PSKeyValueCoder *)coder
+{
+    [super encodeWithKeyValueCoder:coder];
+    [coder encodeInt32:_date forCKey:"date"];
+    [coder encodeInt32:_formatFlags forCKey:"formatFlags"];
+}
+
+- (instancetype)initWithCoder:(NSCoder *)aDecoder
+{
+    self = [super initWithCoder:aDecoder];
+    if (self != nil)
+    {
+        _date = [aDecoder decodeInt32ForKey:@"date"];
+        _formatFlags = [aDecoder decodeInt32ForKey:@"formatFlags"];
+    }
+    return self;
+}
+
+- (void)encodeWithCoder:(NSCoder *)aCoder
+{
+    [super encodeWithCoder:aCoder];
+    [aCoder encodeInt32:_date forKey:@"date"];
+    [aCoder encodeInt32:_formatFlags forKey:@"formatFlags"];
+}
+
+- (BOOL)isEqual:(id)object
+{
+    return [super isEqual:object] && ((TGMessageEntityFormattedDate *)object)->_date == _date && ((TGMessageEntityFormattedDate *)object)->_formatFlags == _formatFlags;
+}
+
+- (NSUInteger)hash
+{
+    return [super hash] ^ (NSUInteger)_date;
+}
+
+@end
+
 @implementation TGMessageEntityCustomEmoji
 
 - (instancetype)initWithRange:(NSRange)range documentId:(int64_t)documentId

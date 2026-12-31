@@ -103,7 +103,8 @@ enum NSVGfillRule {
 };
 
 enum NSVGflags {
-	NSVG_FLAGS_VISIBLE = 0x01
+	NSVG_FLAGS_VISIBLE = 0x01,
+	NSVG_FLAGS_CLIPPED = 0x02
 };
 
 enum NSVGpaintOrder {
@@ -159,6 +160,7 @@ typedef struct NSVGshape
     unsigned char paintOrder;	// Encoded paint order (3×2-bit fields) see NSVGpaintOrder
 	unsigned char flags;		// Logical or of NSVG_FLAGS_* flags
 	float bounds[4];			// Tight bounding box of the shape [minx,miny,maxx,maxy].
+	float clip[4];
 	char fillGradient[64];		// Optional 'id' of fill gradient
 	char strokeGradient[64];	// Optional 'id' of stroke gradient
 	float xform[6];				// Root transformation for fill/stroke gradient
@@ -446,6 +448,8 @@ typedef struct NSVGattrib
 	char hasStroke;
 	char visible;
     unsigned char paintOrder;
+	char clipped;
+	float clip[4];
 } NSVGattrib;
 
 typedef struct NSVGstyleDeclaration
@@ -454,6 +458,13 @@ typedef struct NSVGstyleDeclaration
 	char* propertiesText;
 	struct NSVGstyleDeclaration* next;
 } NSVGstyleDeclaration;
+
+typedef struct NSVGviewport
+{
+	float viewMinx, viewMiny, viewWidth, viewHeight;
+	int alignX, alignY, alignType;
+	struct NSVGviewport* parent;
+} NSVGviewport;
 
 typedef struct NSVGparser
 {
@@ -469,6 +480,8 @@ typedef struct NSVGparser
 	NSVGshape* shapesTail;
 	float viewMinx, viewMiny, viewWidth, viewHeight;
 	int alignX, alignY, alignType;
+	NSVGviewport* viewports;
+	char insideRoot;
 	float dpi;
 	char pathFlag;
 	char defsFlag;
@@ -718,6 +731,11 @@ static void nsvg__deleteGradientData(NSVGgradientData* grad)
 static void nsvg__deleteParser(NSVGparser* p)
 {
 	if (p != NULL) {
+		while (p->viewports != NULL) {
+			NSVGviewport* outer = p->viewports;
+			p->viewports = outer->parent;
+			free(outer);
+		}
 		nsvg__deleteStyles(p->styles);
 		nsvg__deletePaths(p->plist);
 		nsvg__deleteGradientData(p->gradients);
@@ -1049,6 +1067,10 @@ static void nsvg__addShape(NSVGparser* p)
 
 	// Set flags
 	shape->flags = (attr->visible ? NSVG_FLAGS_VISIBLE : 0x00);
+	if (attr->clipped) {
+		shape->flags |= NSVG_FLAGS_CLIPPED;
+		memcpy(shape->clip, attr->clip, sizeof shape->clip);
+	}
 
 	// Add to tail
 	if (p->image->shapes == NULL)
@@ -1947,12 +1969,12 @@ static int nsvg__parseNameValue(NSVGparser* p, const char* start, const char* en
 
 	str = start;
 	while (str < end && *str != ':') ++str;
+	if (str == end) return 0;
 
 	val = str;
 
 	// Right Trim
-	while (str > start &&  (*str == ':' || nsvg__isspace(*str))) --str;
-	++str;
+	while (str > start && nsvg__isspace(str[-1])) --str;
 
 	n = (int)(str - start);
 	if (n > 511) n = 511;
@@ -1982,8 +2004,7 @@ static void nsvg__parseStyle(NSVGparser* p, const char* str)
 		end = str;
 
 		// Right Trim
-		while (end > start &&  (*end == ';' || nsvg__isspace(*end))) --end;
-		++end;
+		while (end > start && nsvg__isspace(end[-1])) --end;
 
 		nsvg__parseNameValue(p, start, end);
 		if (*str) ++str;
@@ -2303,6 +2324,13 @@ static void nsvg__pathArcTo(NSVGparser* p, float* cpx, float* cpy, float* args, 
 		da -= 2 * NSVG_PI;
 	else if (fs == 1 && da < 0)
 		da += 2 * NSVG_PI;
+
+	if (!isfinite(cx) || !isfinite(cy) || !isfinite(a1) || !isfinite(da)) {
+		nsvg__lineTo(p, x2, y2);
+		*cpx = x2;
+		*cpy = y2;
+		return;
+	}
 
 	// Approximate the arc using cubic spline segments.
 	t[0] = cosrx; t[1] = sinrx;
@@ -2669,59 +2697,176 @@ static void nsvg__parsePoly(NSVGparser* p, const char** attr, int closeFlag)
 	nsvg__addShape(p);
 }
 
+static void nsvg__parseViewAttr(NSVGparser* p, const char* name, const char* value)
+{
+	if (strcmp(name, "viewBox") == 0) {
+		const char *s = value;
+		char buf[64];
+		s = nsvg__parseNumber(s, buf, 64);
+		p->viewMinx = nsvg__atof(buf);
+		while (*s && (nsvg__isspace(*s) || *s == '%' || *s == ',')) s++;
+		if (!*s) return;
+		s = nsvg__parseNumber(s, buf, 64);
+		p->viewMiny = nsvg__atof(buf);
+		while (*s && (nsvg__isspace(*s) || *s == '%' || *s == ',')) s++;
+		if (!*s) return;
+		s = nsvg__parseNumber(s, buf, 64);
+		p->viewWidth = nsvg__atof(buf);
+		while (*s && (nsvg__isspace(*s) || *s == '%' || *s == ',')) s++;
+		if (!*s) return;
+		s = nsvg__parseNumber(s, buf, 64);
+		p->viewHeight = nsvg__atof(buf);
+	} else if (strcmp(name, "preserveAspectRatio") == 0) {
+		if (strstr(value, "none") != 0) {
+			// No uniform scaling
+			p->alignType = NSVG_ALIGN_NONE;
+		} else {
+			// Parse X align
+			if (strstr(value, "xMin") != 0)
+				p->alignX = NSVG_ALIGN_MIN;
+			else if (strstr(value, "xMid") != 0)
+				p->alignX = NSVG_ALIGN_MID;
+			else if (strstr(value, "xMax") != 0)
+				p->alignX = NSVG_ALIGN_MAX;
+			// Parse X align
+			if (strstr(value, "YMin") != 0)
+				p->alignY = NSVG_ALIGN_MIN;
+			else if (strstr(value, "YMid") != 0)
+				p->alignY = NSVG_ALIGN_MID;
+			else if (strstr(value, "YMax") != 0)
+				p->alignY = NSVG_ALIGN_MAX;
+			// Parse meet/slice
+			p->alignType = NSVG_ALIGN_MEET;
+			if (strstr(value, "slice") != 0)
+				p->alignType = NSVG_ALIGN_SLICE;
+		}
+	}
+}
+
 static void nsvg__parseSVG(NSVGparser* p, const char** attr)
 {
 	int i;
 	for (i = 0; attr[i]; i += 2) {
 		if (!nsvg__parseAttr(p, attr[i], attr[i + 1])) {
-			if (strcmp(attr[i], "width") == 0) {
+			if (strcmp(attr[i], "width") == 0)
 				p->image->width = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, 0.0f);
-			} else if (strcmp(attr[i], "height") == 0) {
+			else if (strcmp(attr[i], "height") == 0)
 				p->image->height = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, 0.0f);
-			} else if (strcmp(attr[i], "viewBox") == 0) {
-				const char *s = attr[i + 1];
-				char buf[64];
-				s = nsvg__parseNumber(s, buf, 64);
-				p->viewMinx = nsvg__atof(buf);
-				while (*s && (nsvg__isspace(*s) || *s == '%' || *s == ',')) s++;
-				if (!*s) return;
-				s = nsvg__parseNumber(s, buf, 64);
-				p->viewMiny = nsvg__atof(buf);
-				while (*s && (nsvg__isspace(*s) || *s == '%' || *s == ',')) s++;
-				if (!*s) return;
-				s = nsvg__parseNumber(s, buf, 64);
-				p->viewWidth = nsvg__atof(buf);
-				while (*s && (nsvg__isspace(*s) || *s == '%' || *s == ',')) s++;
-				if (!*s) return;
-				s = nsvg__parseNumber(s, buf, 64);
-				p->viewHeight = nsvg__atof(buf);
-			} else if (strcmp(attr[i], "preserveAspectRatio") == 0) {
-				if (strstr(attr[i + 1], "none") != 0) {
-					// No uniform scaling
-					p->alignType = NSVG_ALIGN_NONE;
-				} else {
-					// Parse X align
-					if (strstr(attr[i + 1], "xMin") != 0)
-						p->alignX = NSVG_ALIGN_MIN;
-					else if (strstr(attr[i + 1], "xMid") != 0)
-						p->alignX = NSVG_ALIGN_MID;
-					else if (strstr(attr[i + 1], "xMax") != 0)
-						p->alignX = NSVG_ALIGN_MAX;
-					// Parse X align
-					if (strstr(attr[i + 1], "YMin") != 0)
-						p->alignY = NSVG_ALIGN_MIN;
-					else if (strstr(attr[i + 1], "YMid") != 0)
-						p->alignY = NSVG_ALIGN_MID;
-					else if (strstr(attr[i + 1], "YMax") != 0)
-						p->alignY = NSVG_ALIGN_MAX;
-					// Parse meet/slice
-					p->alignType = NSVG_ALIGN_MEET;
-					if (strstr(attr[i + 1], "slice") != 0)
-						p->alignType = NSVG_ALIGN_SLICE;
-				}
-			}
+			else
+				nsvg__parseViewAttr(p, attr[i], attr[i + 1]);
 		}
 	}
+}
+
+static void nsvg__clipToViewport(NSVGattrib* attr, float x, float y, float width, float height)
+{
+	float bounds[4], px, py;
+	int i;
+	for (i = 0; i < 4; i++) {
+		nsvg__xformPoint(&px, &py, x + (i & 1 ? width : 0.0f), y + (i & 2 ? height : 0.0f), attr->xform);
+		bounds[0] = i ? nsvg__minf(bounds[0], px) : px;
+		bounds[1] = i ? nsvg__minf(bounds[1], py) : py;
+		bounds[2] = i ? nsvg__maxf(bounds[2], px) : px;
+		bounds[3] = i ? nsvg__maxf(bounds[3], py) : py;
+	}
+	if (attr->clipped) {
+		bounds[0] = nsvg__maxf(bounds[0], attr->clip[0]);
+		bounds[1] = nsvg__maxf(bounds[1], attr->clip[1]);
+		bounds[2] = nsvg__minf(bounds[2], attr->clip[2]);
+		bounds[3] = nsvg__minf(bounds[3], attr->clip[3]);
+	}
+	memcpy(attr->clip, bounds, sizeof bounds);
+	attr->clipped = 1;
+}
+
+static float nsvg__viewAlign(float content, float container, int type);
+
+static void nsvg__enterViewport(NSVGparser* p, const char** attr)
+{
+	NSVGviewport* outer = (NSVGviewport*)malloc(sizeof(NSVGviewport));
+	NSVGattrib* state;
+	float x = 0.0f, y = 0.0f, width, height, sx, sy, t[6];
+	int i, visibleOverflow = 0;
+
+	if (outer == NULL)
+		return;
+	nsvg__pushAttr(p);
+	state = nsvg__getAttr(p);
+	outer->viewMinx = p->viewMinx;
+	outer->viewMiny = p->viewMiny;
+	outer->viewWidth = p->viewWidth;
+	outer->viewHeight = p->viewHeight;
+	outer->alignX = p->alignX;
+	outer->alignY = p->alignY;
+	outer->alignType = p->alignType;
+	outer->parent = p->viewports;
+	p->viewports = outer;
+
+	width = nsvg__actualWidth(p);
+	height = nsvg__actualHeight(p);
+	for (i = 0; attr[i]; i += 2) {
+		if (nsvg__parseAttr(p, attr[i], attr[i + 1]))
+			continue;
+		if (strcmp(attr[i], "x") == 0)
+			x = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, nsvg__actualWidth(p));
+		else if (strcmp(attr[i], "y") == 0)
+			y = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, nsvg__actualHeight(p));
+		else if (strcmp(attr[i], "width") == 0 && strcmp(attr[i + 1], "auto") != 0)
+			width = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, nsvg__actualWidth(p));
+		else if (strcmp(attr[i], "height") == 0 && strcmp(attr[i + 1], "auto") != 0)
+			height = nsvg__parseCoordinate(p, attr[i + 1], 0.0f, nsvg__actualHeight(p));
+		else if (strcmp(attr[i], "overflow") == 0)
+			visibleOverflow = strcmp(attr[i + 1], "visible") == 0 || strcmp(attr[i + 1], "auto") == 0;
+	}
+	if (!(width > 0.0f) || !(height > 0.0f)) {
+		state->visible = 0;
+		return;
+	}
+	if (!visibleOverflow)
+		nsvg__clipToViewport(state, x, y, width, height);
+
+	p->viewMinx = p->viewMiny = p->viewWidth = p->viewHeight = 0.0f;
+	p->alignX = NSVG_ALIGN_MID;
+	p->alignY = NSVG_ALIGN_MID;
+	p->alignType = NSVG_ALIGN_MEET;
+	for (i = 0; attr[i]; i += 2)
+		nsvg__parseViewAttr(p, attr[i], attr[i + 1]);
+	if (!(p->viewWidth > 0.0f) || !(p->viewHeight > 0.0f)) {
+		p->viewMinx = p->viewMiny = 0.0f;
+		p->viewWidth = width;
+		p->viewHeight = height;
+	}
+	sx = width / p->viewWidth;
+	sy = height / p->viewHeight;
+	if (p->alignType == NSVG_ALIGN_MEET)
+		sx = sy = nsvg__minf(sx, sy);
+	else if (p->alignType == NSVG_ALIGN_SLICE)
+		sx = sy = nsvg__maxf(sx, sy);
+	if (p->alignType != NSVG_ALIGN_NONE) {
+		x += nsvg__viewAlign(p->viewWidth * sx, width, p->alignX);
+		y += nsvg__viewAlign(p->viewHeight * sy, height, p->alignY);
+	}
+	nsvg__xformSetScale(t, sx, sy);
+	t[4] = x - p->viewMinx * sx;
+	t[5] = y - p->viewMiny * sy;
+	nsvg__xformPremultiply(state->xform, t);
+}
+
+static void nsvg__leaveViewport(NSVGparser* p)
+{
+	NSVGviewport* outer = p->viewports;
+	if (outer == NULL)
+		return;
+	p->viewMinx = outer->viewMinx;
+	p->viewMiny = outer->viewMiny;
+	p->viewWidth = outer->viewWidth;
+	p->viewHeight = outer->viewHeight;
+	p->alignX = outer->alignX;
+	p->alignY = outer->alignY;
+	p->alignType = outer->alignType;
+	p->viewports = outer->parent;
+	free(outer);
+	nsvg__popAttr(p);
 }
 
 static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char type)
@@ -2896,7 +3041,12 @@ static void nsvg__startElement(void* ud, const char* el, const char** attr)
 	} else if (strcmp(el, "defs") == 0) {
 		p->defsFlag = 1;
 	} else if (strcmp(el, "svg") == 0) {
-		nsvg__parseSVG(p, attr);
+		if (p->insideRoot) {
+			nsvg__enterViewport(p, attr);
+		} else {
+			p->insideRoot = 1;
+			nsvg__parseSVG(p, attr);
+		}
 	} else if (strcmp(el, "style") == 0) {
 		p->styleFlag = 1;
 	}
@@ -2906,8 +3056,13 @@ static void nsvg__endElement(void* ud, const char* el)
 {
 	NSVGparser* p = (NSVGparser*)ud;
 
+	if (p->defsFlag && strcmp(el, "defs") != 0 && strcmp(el, "style") != 0)
+		return;
+
 	if (strcmp(el, "g") == 0) {
 		nsvg__popAttr(p);
+	} else if (strcmp(el, "svg") == 0) {
+		nsvg__leaveViewport(p);
 	} else if (strcmp(el, "path") == 0) {
 		p->pathFlag = 0;
 	} else if (strcmp(el, "defs") == 0) {
@@ -3113,6 +3268,10 @@ static void nsvg__scaleToViewbox(NSVGparser* p, const char* units)
 		shape->bounds[1] = (shape->bounds[1] + ty) * sy;
 		shape->bounds[2] = (shape->bounds[2] + tx) * sx;
 		shape->bounds[3] = (shape->bounds[3] + ty) * sy;
+		shape->clip[0] = (shape->clip[0] + tx) * sx;
+		shape->clip[1] = (shape->clip[1] + ty) * sy;
+		shape->clip[2] = (shape->clip[2] + tx) * sx;
+		shape->clip[3] = (shape->clip[3] + ty) * sy;
 		for (path = shape->paths; path != NULL; path = path->next) {
 			path->bounds[0] = (path->bounds[0] + tx) * sx;
 			path->bounds[1] = (path->bounds[1] + ty) * sy;

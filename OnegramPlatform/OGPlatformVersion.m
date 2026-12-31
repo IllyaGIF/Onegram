@@ -26,6 +26,21 @@ typedef struct
     uint32_t ntools;
 } OGPlatformBuildVersionCommand;
 
+const struct mach_header *OGPlatformExecutableImage(intptr_t *slide)
+{
+    uint32_t count = _dyld_image_count();
+    for (uint32_t index = 0; index < count; index++)
+    {
+        const struct mach_header *header = _dyld_get_image_header(index);
+        if (header == NULL || header->filetype != MH_EXECUTE)
+            continue;
+        if (slide != NULL)
+            *slide = _dyld_get_image_vmaddr_slide(index);
+        return header;
+    }
+    return NULL;
+}
+
 NSInteger OGPlatformMajorVersion(void)
 {
     static NSInteger value = -1;
@@ -77,7 +92,7 @@ static NSInteger OGPlatformLinkedSDKMajorVersion(void)
     dispatch_once(&onceToken, ^
     {
         value = 0;
-        const struct mach_header *header = _dyld_get_image_header(0);
+        const struct mach_header *header = OGPlatformExecutableImage(NULL);
         if (header == NULL)
             return;
 
@@ -116,7 +131,8 @@ static uint32_t OGPlatformReadBigEndian32(const uint8_t *bytes)
 
 static NSDictionary *OGPlatformCopyMainExecutableEntitlements(void)
 {
-    const struct mach_header *header = _dyld_get_image_header(0);
+    intptr_t slide = 0;
+    const struct mach_header *header = OGPlatformExecutableImage(&slide);
     if (header == NULL)
         return nil;
 
@@ -170,7 +186,7 @@ static NSDictionary *OGPlatformCopyMainExecutableEntitlements(void)
     if (!hasLinkedit || signatureSize < 12 || signatureOffset < linkeditFileOffset || (uint64_t)signatureOffset + signatureSize > linkeditFileOffset + linkeditSize)
         return nil;
 
-    const uint8_t *blob = (const uint8_t *)(uintptr_t)(linkeditAddress + (uint64_t)_dyld_get_image_vmaddr_slide(0) + (signatureOffset - linkeditFileOffset));
+    const uint8_t *blob = (const uint8_t *)(uintptr_t)(linkeditAddress + (uint64_t)slide + (signatureOffset - linkeditFileOffset));
     if (OGPlatformReadBigEndian32(blob) != 0xfade0cc0)
         return nil;
     uint32_t count = OGPlatformReadBigEndian32(blob + 8);
@@ -245,6 +261,35 @@ CGFloat OGPlatformScreenScale(void)
         }
     }
     return 1.0f;
+}
+
+NSString *OGPlatformBuildIdentifier(void)
+{
+    static NSString *identifier = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        NSBundle *bundle = [NSBundle mainBundle];
+        identifier = [bundle objectForInfoDictionaryKey:@"OGOnegramBuildIdentifier"] ?: [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"0";
+    });
+    return identifier;
+}
+
+NSString *OGPlatformBuildCachePath(NSString *name)
+{
+    NSString *directory = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) objectAtIndex:0];
+    NSString *system = [[[UIDevice currentDevice] systemVersion] stringByReplacingOccurrencesOfString:@"." withString:@"_"];
+    NSString *current = [NSString stringWithFormat:@"%@-%@-%@.plist", name, system, OGPlatformBuildIdentifier()];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^
+    {
+        NSString *prefix = [name stringByAppendingString:@"-"];
+        for (NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL])
+        {
+            if ([file hasPrefix:prefix] && ![file hasPrefix:current])
+                [[NSFileManager defaultManager] removeItemAtPath:[directory stringByAppendingPathComponent:file] error:NULL];
+        }
+    });
+    return [directory stringByAppendingPathComponent:current];
 }
 
 NSString *OGPlatformScreenBrightnessDidChangeNotification(void)

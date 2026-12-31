@@ -24,7 +24,7 @@ static const CGFloat TGModernConversationTitlePanelCurrentMaxRadius = 24.0f;
 
 + (UIEdgeInsets)currentStyleMargins
 {
-    if (![TGPresentation currentStyle])
+    if (![TGPresentation floatingStyle])
         return UIEdgeInsetsZero;
     return UIEdgeInsetsMake(6.0f, 8.0f, 6.0f, 8.0f);
 }
@@ -50,7 +50,7 @@ static const CGFloat TGModernConversationTitlePanelCurrentMaxRadius = 24.0f;
 
 - (bool)usesCurrentGlass
 {
-    return [TGPresentation currentStyle];
+    return [TGPresentation floatingStyle];
 }
 
 - (CGRect)currentGlassFrame
@@ -79,7 +79,7 @@ static const CGFloat TGModernConversationTitlePanelCurrentMaxRadius = 24.0f;
     if (_currentGlassView.superview != self)
         [self insertSubview:_currentGlassView atIndex:0];
     _currentGlassView.hidden = false;
-    [TGCurrentStyle configureGlassView:_currentGlassView dark:(_presentation ?: TGPresentation.current).pallete.isDark];
+    [TGCurrentStyle configureGlassView:_currentGlassView pallete:(_presentation ?: TGPresentation.current).pallete];
     [self setNeedsLayout];
 }
 

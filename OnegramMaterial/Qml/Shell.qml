@@ -11,6 +11,8 @@ Item {
     readonly property int currentTab: shellState.currentTab
     readonly property real insetTop: shellState.insetTop
     readonly property real insetBottom: shellState.insetBottom
+    readonly property real insetLeft: shellState.insetLeft
+    readonly property real insetRight: shellState.insetRight
     readonly property int navigationHeight: height < 600 ? 56 : 64
 
     function tr(key, fallback) {
@@ -19,8 +21,22 @@ Item {
         return value !== undefined && value !== null && value !== "" ? value : fallback;
     }
 
+    function sourceRect(item) {
+        const origin = item.mapToItem(null, 0, 0);
+        return {
+            "x": origin.x,
+            "y": origin.y,
+            "width": item.width,
+            "height": item.height
+        };
+    }
+
+    signal tabReselected(int tab)
+
     function selectTab(index) {
-        if (index !== root.currentTab)
+        if (index === root.currentTab)
+            root.tabReselected(index);
+        else
             root.shell.trigger("selectTab", { "index": index });
     }
 
@@ -65,7 +81,7 @@ Item {
 
     onTabsChanged: {
         if (root.tabs.length > 0 && root.tabs.indexOf(root.currentTab) < 0)
-            root.selectTab(0);
+            root.selectTab(root.tabs[0]);
     }
 
     function tabTitle(tab) {
@@ -118,7 +134,9 @@ Item {
         anchors.top: parent.top
         anchors.topMargin: root.insetTop
         anchors.left: parent.left
+        anchors.leftMargin: root.insetLeft
         anchors.right: parent.right
+        anchors.rightMargin: root.insetRight
         anchors.bottom: navigation.top
 
         TabPage {
@@ -158,7 +176,9 @@ Item {
             id: navigationItems
             anchors.top: parent.top
             anchors.left: parent.left
+            anchors.leftMargin: root.insetLeft
             anchors.right: parent.right
+            anchors.rightMargin: root.insetRight
             height: root.navigationHeight
 
             Repeater {
@@ -182,7 +202,24 @@ Item {
                         icon.name: root.tabIcon(tabCell.modelData)
                         text: root.tabTitle(tabCell.modelData)
                         selected: root.currentTab === tabCell.modelData
-                        onSelectionRequested: root.selectTab(tabCell.modelData)
+                        onSelectionRequested: {
+                            if (!held || root.currentTab !== tabCell.modelData)
+                                root.selectTab(tabCell.modelData);
+                        }
+
+                        property bool held: false
+
+                        TapHandler {
+                            enabled: tabCell.modelData === 0 && root.currentTab === 0
+                            onPressedChanged: {
+                                if (pressed)
+                                    barItem.held = false;
+                            }
+                            onLongPressed: {
+                                barItem.held = true;
+                                root.shell.trigger("allChatsActions", root.sourceRect(barItem));
+                            }
+                        }
                     }
 
                     Loader {

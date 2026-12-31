@@ -9,6 +9,9 @@
 #import "TGWallpaperListLayout.h"
 
 #import "TGWallpaperItemsBackgroundDecorationView.h"
+#import "TGPresentation.h"
+
+static const CGFloat TGWallpaperListBackgroundPadding = 15.0f;
 
 @interface TGWallpaperListLayout ()
 {
@@ -63,8 +66,12 @@
 {
     NSMutableArray *array = [[NSMutableArray alloc] initWithArray:[super layoutAttributesForElementsInRect:rect]];
     
+    if ([TGPresentation materialStyle] || [self.collectionView numberOfSections] < 2 || [self.collectionView numberOfItemsInSection:1] == 0)
+        return array;
+    
+    CGFloat backgroundTop = [self layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:1]].frame.origin.y - TGWallpaperListBackgroundPadding;
     TGWallpaperItemsBackgroundDecorationAttributes *attributes = [TGWallpaperItemsBackgroundDecorationAttributes layoutAttributesForDecorationViewOfKind:[TGWallpaperItemsBackgroundDecorationView kind] withIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
-    attributes.frame = CGRectMake(0.0f, 106.0f, self.collectionView.frame.size.width, self.collectionViewContentSize.height - 106.0f - 32.0f);
+    attributes.frame = CGRectMake(0.0f, backgroundTop, self.collectionView.frame.size.width, self.collectionViewContentSize.height - backgroundTop - 32.0f);
     attributes.zIndex = -1;
     attributes.presentation = self.presentation;
     [array addObject:attributes];

@@ -1,12 +1,13 @@
 #import "TGCallSettingsController.h"
 
+#import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 #import "../submodules/LegacyComponents/LegacyComponents/ActionStage.h"
-#import "../submodules/LegacyComponents/LegacyComponents/SGraphObjectNode.h"
 
 #import "TGAppDelegate.h"
 
-#import "TGAccountSettings.h"
-#import "TGAccountSettingsActor.h"
+#import "TGPrivacyInterface.h"
+#import "TGPrivacyRuleController.h"
+#import "TGPrivacySignals.h"
 
 #import "TGDisclosureActionCollectionItem.h"
 #import "TGSwitchCollectionItem.h"
@@ -14,11 +15,9 @@
 #import "TGCommentCollectionItem.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGProgressWindow.h"
-#import "TGCustomAlertView.h"
 
 #import "TGRecentCallsController.h"
 #import "TGCallDataSettingsController.h"
-#import "TGPrivacyLastSeenController.h"
 
 @interface TGCallSettingsController ()
 {
@@ -27,10 +26,8 @@
     
     TGVariantCollectionItem *_useLessDataItem;
     
-    bool _receivedAccountSettings;
-    TGAccountSettings *_accountSettings;
-    
     TGProgressWindow *_progressWindow;
+    SMetaDisposable *_privacyRuleDisposable;
 }
 @end
 
@@ -85,14 +82,7 @@
         [self.menuSections addSection:dataSection];
 
         self.navigationItem.backBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Back") style:UIBarButtonItemStylePlain target:self action:@selector(backPressed)];
-        
-        TGAccountSettings *accountSettings = [TGAccountSettingsActor accountSettingsFotCurrentStateId];
-        if (accountSettings != nil)
-            _receivedAccountSettings = true;
-        else
-            accountSettings = [[TGAccountSettings alloc] initWithDefaultValues];
-        [self setAccountSettings:accountSettings];
-
+        _privacyRuleDisposable = [[SMetaDisposable alloc] init];
     }
     return self;
 }
@@ -100,27 +90,14 @@
 - (void)dealloc
 {
     [_actionHandle reset];
-    [ActionStageInstance() removeWatcher:self];
+    [_privacyRuleDisposable dispose];
+    [_progressWindow dismiss:false];
 }
 
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
     [_tabIconItem setIsOn:TGAppDelegateInstance.showCallsTab animated:false];
-    
-    if (!_receivedAccountSettings)
-    {
-        _receivedAccountSettings = true;
-        
-        [ActionStageInstance() requestActor:@"/accountSettings" options:@{} flags:0 watcher:self];
-    }
-}
-
-#pragma mark -
-
-- (void)setAccountSettings:(TGAccountSettings *)accountSettings
-{
-    _accountSettings = accountSettings;
 }
 
 #pragma mark -
@@ -132,23 +109,38 @@
 
 - (void)privacySettingsPressed
 {
-    if (_accountSettings == nil)
+    TGPrivacyRule *cachedRule = [TGPrivacySignals cachedRuleForKey:TGPrivacyRuleKeyCalls];
+    if (cachedRule != nil)
+    {
+        [self openPrivacyRule:cachedRule];
         return;
-    
+    }
+    if (_progressWindow != nil)
+        return;
+    _progressWindow = [[TGProgressWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    [_progressWindow show:true];
     __weak TGCallSettingsController *weakSelf = self;
-    [self.navigationController pushViewController:[[TGPrivacyLastSeenController alloc] initWithMode:TGPrivacySettingsModeCalls privacySettings:_accountSettings.callSettings privacySettingsChanged:^(TGNotificationPrivacyAccountSetting *privacySettings)
+    [_privacyRuleDisposable setDisposable:[[[TGPrivacySignals ruleForKey:TGPrivacyRuleKeyCalls] deliverOn:[SQueue mainQueue]] startWithNext:^(TGPrivacyRule *rule)
     {
         __strong TGCallSettingsController *strongSelf = weakSelf;
-        if (strongSelf != nil)
-        {
-            strongSelf->_progressWindow = [[TGProgressWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-            [strongSelf->_progressWindow show:true];
-            
-            TGAccountSettings *accountSettings = [[TGAccountSettings alloc] initWithNotificationSettings:strongSelf->_accountSettings.notificationSettings groupsAndChannelsSettings:strongSelf->_accountSettings.groupsAndChannelsSettings callSettings:privacySettings accountTTLSetting:strongSelf->_accountSettings.accountTTLSetting];
-            [strongSelf setAccountSettings:accountSettings];
-            [ActionStageInstance() requestActor:@"/updateAccountSettings" options:@{@"settingList": @[@{@"calls": privacySettings}]} flags:0 watcher:strongSelf];
-        }
-    }] animated:true];
+        [strongSelf hideProgress];
+        [strongSelf openPrivacyRule:rule];
+    } error:^(__unused id error)
+    {
+        [weakSelf hideProgress];
+        [TGPrivacyInterface presentSaveError];
+    } completed:nil]];
+}
+
+- (void)hideProgress
+{
+    [_progressWindow dismiss:true];
+    _progressWindow = nil;
+}
+
+- (void)openPrivacyRule:(TGPrivacyRule *)rule
+{
+    [self.navigationController pushViewController:[[TGPrivacyRuleController alloc] initWithKey:TGPrivacyRuleKeyCalls rule:rule] animated:true];
 }
 
 - (void)recentCallsPressed
@@ -180,42 +172,6 @@
             TGAppDelegateInstance.showCallsTab = switchItem.isOn;
             [TGAppDelegateInstance saveSettings];
         }
-    }
-}
-
-- (void)actorCompleted:(int)status path:(NSString *)path result:(id)result
-{
-    if ([path isEqualToString:@"/accountSettings"])
-    {
-        TGDispatchOnMainThread(^
-        {
-            if (status == ASStatusSuccess)
-            {
-                [self setAccountSettings:result];
-            }
-        });
-    }
-    else if ([path isEqualToString:@"/updateAccountSettings"])
-    {
-        TGDispatchOnMainThread(^
-        {
-            [_progressWindow dismiss:true];
-            _progressWindow = nil;
-            
-            if (status == ASStatusSuccess)
-            {
-                
-            }
-            else
-            {
-                TGAccountSettings *accountSettings = [TGAccountSettingsActor accountSettingsFotCurrentStateId];
-                if (accountSettings == nil)
-                    accountSettings = [[TGAccountSettings alloc] initWithDefaultValues];
-                [self setAccountSettings:accountSettings];
-                
-                [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"Login.UnknownError") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
-            }
-        });
     }
 }
 

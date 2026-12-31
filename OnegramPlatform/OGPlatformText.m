@@ -1705,7 +1705,7 @@ static NSString *OGTextCoverageIdentity(void)
     char build[64] = {0};
     size_t length = sizeof(build) - 1;
     sysctlbyname("kern.osversion", build, &length, NULL, 0);
-    return [NSString stringWithFormat:@"%s-%@", build, [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"]];
+    return [NSString stringWithFormat:@"%s-%@", build, OGPlatformBuildIdentifier()];
 }
 
 static void OGTextCoverageSave(void)
@@ -2717,13 +2717,27 @@ static CGSize OGPlatformCoreTextSingleLineSize(NSString *text, UIFont *font)
 }
 #endif
 
+static OGPlatformTextSizeReplacement OGPlatformTextInstalledSizeReplacement = NULL;
+static OGPlatformTextDrawReplacement OGPlatformTextInstalledDrawReplacement = NULL;
+
+void OGPlatformTextSetReplacement(OGPlatformTextSizeReplacement sizeReplacement, OGPlatformTextDrawReplacement drawReplacement)
+{
+    OGPlatformTextInstalledSizeReplacement = sizeReplacement;
+    OGPlatformTextInstalledDrawReplacement = drawReplacement;
+}
+
 CGSize OGPlatformTextSize(NSString *text, UIFont *font, CGSize constrainedSize, UILineBreakMode lineBreakMode)
 {
     if ([text length] == 0 || font == nil)
         return CGSizeZero;
 #if OG_PLATFORM_HAS_CORETEXT
     if (OGPlatformTextRequiresCoreText())
+    {
+        CGSize replacementSize = CGSizeZero;
+        if (OGPlatformTextInstalledSizeReplacement != NULL && OGPlatformTextInstalledSizeReplacement(text, font, constrainedSize, (NSInteger)lineBreakMode, false, &replacementSize))
+            return replacementSize;
         return OGPlatformCoreTextSize(text, font, constrainedSize);
+    }
 #endif
     return [text sizeWithFont:font constrainedToSize:constrainedSize lineBreakMode:lineBreakMode];
 }
@@ -2734,7 +2748,12 @@ CGSize OGPlatformSingleLineTextSize(NSString *text, UIFont *font)
         return CGSizeZero;
 #if OG_PLATFORM_HAS_CORETEXT
     if (OGPlatformTextRequiresCoreText())
+    {
+        CGSize replacementSize = CGSizeZero;
+        if (OGPlatformTextInstalledSizeReplacement != NULL && OGPlatformTextInstalledSizeReplacement(text, font, CGSizeZero, 0, true, &replacementSize))
+            return replacementSize;
         return OGPlatformCoreTextSingleLineSize(text, font);
+    }
 #endif
     return [text sizeWithFont:font];
 }
@@ -2748,6 +2767,8 @@ void OGPlatformDrawSingleLineText(NSString *text, UIFont *font, CGPoint point)
     {
         CGContextRef context = UIGraphicsGetCurrentContext();
         if (context == NULL)
+            return;
+        if (OGPlatformTextInstalledDrawReplacement != NULL && OGPlatformTextInstalledDrawReplacement(text, font, point))
             return;
         CTLineRef line = OGPlatformCoreTextCreateLine(text, font, true);
         if (line == NULL)

@@ -45,10 +45,26 @@ TGMessageReactionsMetrics TGMessageReactionsCurrentMetrics(void);
 
 @end
 
+@interface TGMessageReactionArrival : NSObject
+
+@property (nonatomic, strong, readonly) NSString *reaction;
+@property (nonatomic, copy) void (^targetReady)(void);
+@property (nonatomic) bool iconHidden;
+
++ (instancetype)arrivalOfReaction:(NSString *)reaction messageId:(int32_t)messageId peerId:(int64_t)peerId;
+
+- (UIView *)targetView;
+- (CGRect)iconFrame;
+- (void)finish;
+
+@end
+
 @interface TGMessageReactionButtonModel : TGModernButtonViewModel
 
 @property (nonatomic, readonly) TGMessageReactionItem *item;
 @property (nonatomic, copy) void (^longPressed)(TGMessageReactionItem *item);
+@property (nonatomic, strong) TGMessageReactionArrival *arrival;
+@property (nonatomic) bool iconHidden;
 
 - (instancetype)initWithItem:(TGMessageReactionItem *)item style:(TGMessageReactionsStyle)style presentation:(TGPresentation *)presentation pressed:(void (^)(TGMessageReactionItem *item))pressed;
 

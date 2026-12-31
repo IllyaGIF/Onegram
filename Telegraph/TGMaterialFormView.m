@@ -5,7 +5,13 @@
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 #import "TGMaterialBundle.h"
+#import "TGMaterialDesign.h"
+#import "TGOnegramSettings.h"
 #import "TGMaterialTheme.h"
+#import "TGMaterialColors.h"
+#import "TGMaterialPersonalColors.h"
+#import "TGGroupInfoCollectionItem.h"
+#import "TGUserInfoCollectionItem.h"
 #import "TGMaterialFormRows.h"
 #import "TGMaterialImageSource.h"
 #import "TGCollectionMenuController.h"
@@ -14,10 +20,11 @@
 #import "TGCustomActionSheet.h"
 #import "TGPresentation.h"
 #import "../OnegramUI/Core/OGTheme.h"
+#import "../OnegramPlatform/OGPlatformUIKit.h"
 
 static const CGFloat TGMaterialFormCardInset = 16.0f;
 static const CGFloat TGMaterialFormCardRadius = 24.0f;
-static const CGFloat TGMaterialFormInnerRadius = 4.0f;
+static const CGFloat TGMaterialFormInnerRadius = 8.0f;
 static const CGFloat TGMaterialFormSectionGap = 16.0f;
 static const CGFloat TGMaterialFormSectionSpacingThreshold = 4.0f;
 static const CGFloat TGMaterialFormMaximumItemHeight = 4096.0f;
@@ -114,6 +121,12 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     [self setNeedsLayout];
 }
 
+- (void)setScrolling:(bool)scrolling
+{
+    self.layer.rasterizationScale = [UIScreen mainScreen].scale;
+    self.layer.shouldRasterize = scrolling && self.layer.mask != nil;
+}
+
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -167,11 +180,16 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     CGFloat _insetTop;
     CGFloat _insetBottom;
     CGFloat _contentWidth;
+    UIEdgeInsets _sideInset;
     NSUInteger _revision;
     bool _editing;
     bool _refreshScheduled;
     bool _refreshing;
     bool _invalidated;
+    bool _headerVisible;
+    UIColor *_profileSeedColor;
+    NSString *_profileColorsKey;
+    TGPresentation *_profilePresentation;
 }
 
 @end
@@ -221,6 +239,8 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
         IMP displayImplementation = [controller methodForSelector:@selector(willDisplayItem:)];
         bool reportsDisplay = displayImplementation != [TGCollectionMenuController instanceMethodForSelector:@selector(willDisplayItem:)];
         [_pageView setStateValue:@(reportsDisplay) forKey:OGMaterialStateReportsDisplay];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateAvatarRotation) name:TGOnegramSettingsDidChangeNotification object:nil];
+        [self updateAvatarRotation];
         [self updatePresentation];
         [self setNeedsRefresh];
     }
@@ -229,7 +249,13 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
 
 - (void)dealloc
 {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self invalidate];
+}
+
+- (void)updateAvatarRotation
+{
+    [_pageView setStateValue:@([TGMaterialDesign rotatesAvatars]) forKey:OGMaterialStateAvatarRotation];
 }
 
 - (void)invalidate
@@ -244,9 +270,93 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
         [self removeNativeRowForKey:key];
 }
 
+- (TGPresentation *)contentPresentation
+{
+    return _profilePresentation ?: _controller.presentation;
+}
+
+- (TGPresentationPallete *)contentPallete
+{
+    return ([self contentPresentation] ?: [TGPresentation current]).pallete;
+}
+
+- (bool)displaysProfileHeader
+{
+    return _headerVisible;
+}
+
+- (void)updateProfilePresentation
+{
+    TGPresentation *base = _controller.presentation ?: [TGPresentation current];
+    if (_profileSeedColor == nil || base == nil)
+    {
+        _profilePresentation = nil;
+        return;
+    }
+    TGPresentationPallete *pallete = [TGMaterialColors palleteWithSeedColor:_profileSeedColor basePallete:base.pallete];
+    if (_profilePresentation.pallete != pallete)
+        _profilePresentation = [TGPresentation presentationWithPallete:pallete];
+}
+
+- (void)setProfileSeedColor:(UIColor *)seedColor
+{
+    if (_profileSeedColor == seedColor || [_profileSeedColor isEqual:seedColor])
+        return;
+    _profileSeedColor = seedColor;
+    [self updatePresentation];
+    [self updateNavigationBar];
+}
+
+- (void)updateNavigationBar
+{
+    [_controller.navigationController.navigationBar setNeedsLayout];
+}
+
+- (void)loadProfileColorsForItem:(TGCollectionItem *)item
+{
+    int64_t peerId = 0;
+    NSString *avatarUrl = nil;
+    if ([item isKindOfClass:[TGGroupInfoCollectionItem class]])
+    {
+        TGConversation *conversation = ((TGGroupInfoCollectionItem *)item).conversation;
+        peerId = conversation.conversationId;
+        avatarUrl = conversation.chatPhotoFullSmall;
+    }
+    else if ([item isKindOfClass:[TGUserInfoCollectionItem class]])
+    {
+        TGUser *user = ((TGUserInfoCollectionItem *)item).user;
+        peerId = user.uid;
+        avatarUrl = user.photoFullUrlSmall;
+    }
+    NSString *key = peerId == 0 ? nil : [[NSString alloc] initWithFormat:@"%lld:%@", (long long)peerId, avatarUrl ?: @""];
+    if (_profileColorsKey == key || [_profileColorsKey isEqualToString:key])
+        return;
+    _profileColorsKey = key;
+    if (key == nil)
+    {
+        [self setProfileSeedColor:nil];
+        return;
+    }
+    UIColor *seedColor = [TGMaterialPersonalColors storedSeedColorForPeerId:peerId avatarUrl:avatarUrl];
+    if (seedColor != nil)
+    {
+        [self setProfileSeedColor:seedColor];
+        return;
+    }
+    [self setProfileSeedColor:[TGMaterialPersonalColors defaultSeedColorForPeerId:peerId]];
+    __weak TGMaterialFormView *weakSelf = self;
+    [TGMaterialPersonalColors loadSeedColorForAvatarUrl:avatarUrl completion:^(UIColor *loadedColor)
+    {
+        __strong TGMaterialFormView *strongSelf = weakSelf;
+        if (strongSelf != nil && [strongSelf->_profileColorsKey isEqualToString:key])
+            [strongSelf setProfileSeedColor:loadedColor];
+    }];
+}
+
 - (void)updatePresentation
 {
-    TGPresentationPallete *pallete = (_controller.presentation ?: [TGPresentation current]).pallete;
+    [self updateProfilePresentation];
+    TGPresentationPallete *pallete = [self contentPallete];
     if (pallete != nil)
         [_pageView setStateValue:[TGMaterialTheme themeForPallete:pallete] forKey:OGMaterialStateTheme];
     [self setNeedsRefresh];
@@ -271,9 +381,17 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
         _pageView.frame = bounds;
     _anchorContainer.frame = bounds;
     _nativeContainer.frame = CGRectMake(0.0f, MAX(0.0f, _insetTop), bounds.size.width, MAX(0.0f, bounds.size.height - MAX(0.0f, _insetTop)));
-    if (ABS(_contentWidth - bounds.size.width) > FLT_EPSILON)
+    UIEdgeInsets safeAreaInset = OGPlatformSafeAreaInsets(self);
+    if (ABS(_sideInset.left - safeAreaInset.left) > FLT_EPSILON || ABS(_sideInset.right - safeAreaInset.right) > FLT_EPSILON)
     {
-        _contentWidth = bounds.size.width;
+        _sideInset = UIEdgeInsetsMake(0.0f, safeAreaInset.left, 0.0f, safeAreaInset.right);
+        [_pageView setStateValue:@(_sideInset.left) forKey:OGMaterialStateInsetLeft];
+        [_pageView setStateValue:@(_sideInset.right) forKey:OGMaterialStateInsetRight];
+    }
+    CGFloat contentWidth = MAX(0.0f, bounds.size.width - _sideInset.left - _sideInset.right);
+    if (ABS(_contentWidth - contentWidth) > FLT_EPSILON)
+    {
+        _contentWidth = contentWidth;
         if (_rows != nil)
             [self refresh];
         else
@@ -304,7 +422,8 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     _refreshing = true;
 
     TGCollectionMenuController *controller = _controller;
-    TGPresentation *presentation = controller.presentation;
+    TGPresentation *presentation = [self contentPresentation];
+    TGCollectionItem *profileItem = nil;
     bool allowsEditing = _collectionView.allowEditingCells;
     NSMutableArray *rows = [[NSMutableArray alloc] init];
     NSMutableArray *items = [[NSMutableArray alloc] init];
@@ -343,6 +462,8 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
                 [nativeKeys addObject:key];
                 [self prepareNativeRowForItem:item key:key height:height];
             }
+            if (profileItem == nil && [kind isEqualToString:TGMaterialFormKindProfile])
+                profileItem = item;
             bool header = [kind isEqualToString:TGMaterialFormKindHeader];
             if (rows.count != 0 && ((startsSection && spaced) || header))
                 row[TGMaterialFormRowGap] = @(TGMaterialFormSectionGap);
@@ -382,6 +503,7 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
         [self releaseAnchor];
     [_pageView setRows:rows forList:OGMaterialListRows];
     _refreshing = false;
+    [self loadProfileColorsForItem:profileItem];
 }
 
 - (CGFloat)heightForItem:(TGCollectionItem *)item card:(bool)card
@@ -506,6 +628,21 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     [_nativeRows removeObjectForKey:key];
 }
 
+- (void)setNativeScrollOffset:(CGFloat)offset
+{
+    CGFloat scale = [UIScreen mainScreen].scale;
+    CGRect bounds = _nativeContainer.bounds;
+    bounds.origin.y = CGRound(offset * scale) / scale;
+    if (!CGRectEqualToRect(bounds, _nativeContainer.bounds))
+        _nativeContainer.bounds = bounds;
+}
+
+- (void)setNativeRowsScrolling:(bool)scrolling
+{
+    for (NSString *key in _nativeRows)
+        [(TGMaterialFormNativeRow *)_nativeRows[key] setScrolling:scrolling];
+}
+
 - (void)layoutNativeRows
 {
     CGFloat offset = _nativeContainer.frame.origin.y;
@@ -585,7 +722,7 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     NSValue *frame = _rowFrames[key];
     if (frame != nil)
         return [frame CGRectValue];
-    return CGRectMake(TGMaterialFormCardInset, self.bounds.size.height / 2.0f, MAX(1.0f, _contentWidth - TGMaterialFormCardInset * 2.0f), 56.0f);
+    return CGRectMake(_sideInset.left + TGMaterialFormCardInset, self.bounds.size.height / 2.0f, MAX(1.0f, _contentWidth - TGMaterialFormCardInset * 2.0f), 56.0f);
 }
 
 - (TGCollectionItem *)itemAtIndexPath:(NSIndexPath *)indexPath
@@ -607,7 +744,19 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
         for (NSDictionary *frame in payload[@"frames"])
             frames[frame[TGMaterialFormRowKey]] = frame;
         _nativeFrames = frames;
+        [self setNativeScrollOffset:[payload[@"offset"] floatValue]];
         [self layoutNativeRows];
+        return;
+    }
+    if ([action isEqualToString:@"nativeScroll"])
+    {
+        [self setNativeScrollOffset:[payload[@"offset"] floatValue]];
+        return;
+    }
+    if ([action isEqualToString:@"headerVisible"])
+    {
+        _headerVisible = [payload[@"visible"] boolValue];
+        [self updateNavigationBar];
         return;
     }
     if ([action isEqualToString:@"loadMore"])
@@ -618,6 +767,12 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     if ([action isEqualToString:@"scrollStarted"])
     {
         [_nativeContainer endEditing:true];
+        [self setNativeRowsScrolling:true];
+        return;
+    }
+    if ([action isEqualToString:@"scrollEnded"])
+    {
+        [self setNativeRowsScrolling:false];
         return;
     }
 
@@ -808,15 +963,15 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     {
         if ([self containsFirstResponder:_nativeRows[key]])
         {
-            [self revealKey:key top:false];
+            [self revealKey:key top:false highlighted:false];
             return;
         }
     }
 }
 
-- (void)revealKey:(NSString *)key top:(bool)top
+- (void)revealKey:(NSString *)key top:(bool)top highlighted:(bool)highlighted
 {
-    [_pageView setStateValue:@{TGMaterialFormRowKey: key, @"top": @(top), @"revision": @(++_revision)} forKey:OGMaterialStateReveal];
+    [_pageView setStateValue:@{TGMaterialFormRowKey: key, @"top": @(top), @"highlighted": @(highlighted), @"revision": @(++_revision)} forKey:OGMaterialStateReveal];
 }
 
 - (void)collectionMenuViewEditingChanged:(TGCollectionMenuView *)collectionMenuView
@@ -830,7 +985,16 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     if (_contentWidth > FLT_EPSILON)
         [self refresh];
     TGCollectionItem *item = [self itemAtIndexPath:indexPath];
-    [self revealKey:item == nil ? @"" : TGMaterialFormKeyForItem(item) top:top];
+    [self revealKey:item == nil ? @"" : TGMaterialFormKeyForItem(item) top:top highlighted:false];
+}
+
+- (void)collectionMenuView:(TGCollectionMenuView *)__unused collectionMenuView focusItemAtIndexPath:(NSIndexPath *)indexPath
+{
+    if (_contentWidth > FLT_EPSILON)
+        [self refresh];
+    TGCollectionItem *item = [self itemAtIndexPath:indexPath];
+    if (item != nil)
+        [self revealKey:TGMaterialFormKeyForItem(item) top:false highlighted:true];
 }
 
 - (PSUICollectionViewCell *)collectionMenuView:(TGCollectionMenuView *)__unused collectionMenuView cellForItemAtIndexPath:(NSIndexPath *)indexPath
@@ -856,6 +1020,21 @@ static CGRect TGMaterialFormRect(NSDictionary *frame)
     if (_anchorView != nil)
         [cells addObject:_anchorView];
     return cells;
+}
+
+- (NSArray *)indexPathsForVisibleItemsInCollectionMenuView:(TGCollectionMenuView *)__unused collectionMenuView
+{
+    NSMutableArray *indexPaths = [[NSMutableArray alloc] init];
+    for (NSString *key in _nativeRows)
+    {
+        TGMaterialFormNativeRow *row = _nativeRows[key];
+        if (_nativeFrames[key] == nil || !CGRectIntersectsRect(row.frame, _nativeContainer.bounds))
+            continue;
+        NSIndexPath *indexPath = [_controller indexPathForItem:row.item];
+        if (indexPath != nil)
+            [indexPaths addObject:indexPath];
+    }
+    return indexPaths;
 }
 
 @end

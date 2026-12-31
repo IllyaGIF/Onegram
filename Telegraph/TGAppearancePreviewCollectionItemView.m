@@ -227,7 +227,13 @@ static const CGFloat TGAppearancePreviewClassicCornerRadius = 8.0f;
 
 - (void)updateWallpaper
 {
-    _backgroundView.image = [[LegacyComponentsGlobals provider] currentWallpaperImage];
+    _backgroundView.image = _wallpaperImage ?: [[LegacyComponentsGlobals provider] currentWallpaperImage];
+}
+
+- (void)setWallpaperImage:(UIImage *)wallpaperImage
+{
+    _wallpaperImage = wallpaperImage;
+    [self updateWallpaper];
 }
 
 - (void)setMessages:(NSArray *)messages

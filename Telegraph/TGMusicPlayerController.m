@@ -1,4 +1,5 @@
 #import "TGMusicPlayerController.h"
+#import "TGOnegramSettings.h"
 #import "TGOnegramSleepTimer.h"
 #import <objc/runtime.h>
 
@@ -6,6 +7,7 @@
 #import "TGLegacyComponentsContext.h"
 
 #import "TGMusicPlayerFullView.h"
+#import "TGClassicPlayerStyle.h"
 #if ONEGRAM_MATERIAL
 #import "TGMaterialBundle.h"
 #import "TGMaterialMusicPlayerView.h"
@@ -173,7 +175,7 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
     [self presentFromNavigationController:navigationController presentation:presentation transitionSource:nil];
 }
 
-+ (void)presentFromNavigationController:(UINavigationController *)navigationController presentation:(TGPresentation *)presentation transitionSource:(TGMaterialMusicPlayerMiniView *)transitionSource
++ (void)presentFromNavigationController:(UINavigationController *)navigationController presentation:(TGPresentation *)presentation transitionSource:(__unused TGMaterialMusicPlayerMiniView *)transitionSource
 {
     if (navigationController == nil)
         return;
@@ -233,7 +235,31 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
         {
             __strong TGMusicPlayerController *strongSelf = weakSelf;
             if (strongSelf != nil)
-                [strongSelf sharePressed];
+                [strongSelf presentMaterialActions];
+        };
+        _materialView.sharePressed = ^(CGRect sourceRect)
+        {
+            __strong TGMusicPlayerController *strongSelf = weakSelf;
+            if (strongSelf != nil)
+                [strongSelf presentMaterialShareFromRect:sourceRect];
+        };
+        _materialView.searchPressed = ^
+        {
+            __strong TGMusicPlayerController *strongSelf = weakSelf;
+            if (strongSelf != nil)
+                [strongSelf openMusicSearch:nil];
+        };
+        _materialView.orderPressed = ^
+        {
+            __strong TGMusicPlayerController *strongSelf = weakSelf;
+            if (strongSelf != nil)
+                [TGMusicPlayerController presentPlaybackOrderInController:strongSelf];
+        };
+        _materialView.itemLongPressed = ^(TGMusicPlayerItem *item, bool queued)
+        {
+            __strong TGMusicPlayerController *strongSelf = weakSelf;
+            if (strongSelf != nil)
+                [TGMusicPlayerController presentQueueActionForItem:item queued:queued inController:strongSelf];
         };
         _materialView.dismissed = ^
         {
@@ -257,6 +283,12 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
         __strong TGMusicPlayerController *strongSelf = weakSelf;
         if (strongSelf != nil)
             [strongSelf presentFullViewShare];
+    };
+    _view.actionsPressed = ^
+    {
+        __strong TGMusicPlayerController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf presentFullViewActions];
     };
     _view.searchPressed = ^(NSString *query)
     {
@@ -373,7 +405,21 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
 }
 
 #if ONEGRAM_MATERIAL
-- (void)sharePressed
+- (void)presentMaterialShareFromRect:(CGRect)sourceRect
+{
+    __weak TGMusicPlayerController *weakSelf = self;
+    [TGMusicPlayerController presentShareInController:self statusDisposable:_statusDisposable sourceView:_materialView sourceRect:^CGRect
+    {
+        return sourceRect;
+    } dismiss:^
+    {
+        __strong TGMusicPlayerController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf->_materialView dismissAnimated:true completion:nil];
+    }];
+}
+
+- (void)presentMaterialActions
 {
     __weak TGMusicPlayerController *weakSelf = self;
     [TGMusicPlayerController presentActionsInController:self statusDisposable:_statusDisposable sourceView:_materialView sourceRect:^CGRect
@@ -389,15 +435,19 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
 }
 #endif
 
+- (CGRect)fullViewSourceRectForButton:(UIButton *)button
+{
+    UIButton *source = button.hidden ? _view.actionsButton : button;
+    return source != nil ? [source convertRect:source.bounds toView:_view] : CGRectZero;
+}
+
 - (void)presentFullViewShare
 {
     __weak TGMusicPlayerController *weakSelf = self;
     [TGMusicPlayerController presentShareInController:self statusDisposable:_statusDisposable sourceView:_view sourceRect:^CGRect
     {
         __strong TGMusicPlayerController *strongSelf = weakSelf;
-        if (strongSelf == nil)
-            return CGRectZero;
-        return [strongSelf->_view.shareButton convertRect:strongSelf->_view.shareButton.bounds toView:strongSelf->_view];
+        return strongSelf != nil ? [strongSelf fullViewSourceRectForButton:strongSelf->_view.shareButton] : CGRectZero;
     } dismiss:^
     {
         __strong TGMusicPlayerController *strongSelf = weakSelf;
@@ -406,8 +456,76 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
     }];
 }
 
+- (void)presentFullViewActions
+{
+    __weak TGMusicPlayerController *weakSelf = self;
+    [TGMusicPlayerController showActions:[self fullViewActions] inController:self statusDisposable:_statusDisposable sourceView:_view sourceRect:^CGRect
+    {
+        __strong TGMusicPlayerController *strongSelf = weakSelf;
+        return strongSelf != nil ? [strongSelf fullViewSourceRectForButton:strongSelf->_view.actionsButton] : CGRectZero;
+    } dismiss:^
+    {
+        __strong TGMusicPlayerController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf->_view dismissAnimated:true completion:nil];
+    }];
+}
+
+- (NSArray *)fullViewActions
+{
+    TGClassicPlayerStyle *style = [TGClassicPlayerStyle currentStyle];
+    NSMutableArray *actions = [[NSMutableArray alloc] init];
+    if (!style.showLyrics)
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.Lyrics") action:@"playerLyrics"]];
+    if (!style.showQueue)
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.UpNext") action:@"playerQueue"]];
+    if (!style.showSearch && !_musicTab)
+    {
+        TGActionSheetAction *search = [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramMusic.Menu") action:@"musicSearch"];
+        search.disableAutomaticSheetDismiss = true;
+        [actions addObject:search];
+    }
+    if (!style.showShare)
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramLyrics.Share") action:@"share"]];
+    if ([TGMusicPlayerController canShowItemInChat:_view.currentItem])
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"SharedMedia.ViewInChat") action:@"viewInChat"]];
+    [actions addObject:[[TGActionSheetAction alloc] initWithTitle:[TGMusicPlayerController sleepTimerTitle] action:@"sleepTimer"]];
+    [actions addObject:[TGMusicPlayerController customizeStyleAction]];
+    return actions;
+}
+
++ (TGActionSheetAction *)customizeStyleAction
+{
+    return [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayerStyle.Customize") action:@"customizeStyle"];
+}
+
++ (TGMusicPlayerFullView *)fullViewOfController:(TGViewController *)controller
+{
+    return [controller isKindOfClass:[TGMusicPlayerController class]] ? ((TGMusicPlayerController *)controller)->_view : nil;
+}
+
++ (void)presentStyleEditorInController:(TGViewController *)controller
+{
+    if ([controller isKindOfClass:[TGBrandedMusicPlayerController class]])
+    {
+        [(TGBrandedMusicPlayerController *)controller presentStyleEditor];
+        return;
+    }
+#if ONEGRAM_MATERIAL
+    [[self materialViewOfController:controller] presentStyleEditor];
+#endif
+    [[self fullViewOfController:controller] presentStyleEditor];
+}
+
 + (void)presentActionsInController:(TGViewController *)controller statusDisposable:(SMetaDisposable *)statusDisposable sourceView:(UIView *)sourceView sourceRect:(CGRect (^)(void))sourceRect dismiss:(void (^)(void))dismiss
 {
+#if ONEGRAM_MATERIAL
+    if ([self materialViewOfController:controller] != nil)
+    {
+        [self showActions:[self materialActionsInController:controller] inController:controller statusDisposable:statusDisposable sourceView:sourceView sourceRect:sourceRect dismiss:dismiss];
+        return;
+    }
+#endif
 #if OG_PLUGINS_AVAILABLE
     if (OGPluginUIWants(OGPluginUIInterestPlayerMenu))
     {
@@ -428,16 +546,53 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
 {
     TGActionSheetAction *search = [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramMusic.Menu") action:@"musicSearch"];
     search.disableAutomaticSheetDismiss = true;
-    NSMutableArray *actions = [[NSMutableArray alloc] initWithArray:@[
-        search,
-        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramLyrics.Title") action:@"lyrics"],
-        [[TGActionSheetAction alloc] initWithTitle:[TGMusicPlayerController sleepTimerTitle] action:@"sleepTimer"],
-        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.Queue") action:@"queue"],
-        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramLyrics.Share") action:@"share"]
-    ]];
+    TGActionSheetAction *lyrics = [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramLyrics.Title") action:@"lyrics"];
+    TGActionSheetAction *sleepTimer = [[TGActionSheetAction alloc] initWithTitle:[TGMusicPlayerController sleepTimerTitle] action:@"sleepTimer"];
+    TGActionSheetAction *queue = [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.Queue") action:@"queue"];
+    TGActionSheetAction *share = [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramLyrics.Share") action:@"share"];
+    NSMutableArray *actions = [[NSMutableArray alloc] initWithObjects:search, lyrics, sleepTimer, queue, share, nil];
+    if ([controller isKindOfClass:[TGBrandedMusicPlayerController class]])
+        [actions addObject:[self customizeStyleAction]];
     for (NSDictionary *item in pluginItems)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:item[@"title"] action:[TGMusicPlayerPluginActionPrefix stringByAppendingString:[item[@"id"] stringValue]]]];
-    [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
+    [self showActions:actions inController:controller statusDisposable:statusDisposable sourceView:sourceView sourceRect:sourceRect dismiss:dismiss];
+}
+
+#if ONEGRAM_MATERIAL
++ (TGMaterialMusicPlayerView *)materialViewOfController:(TGViewController *)controller
+{
+    return [controller isKindOfClass:[TGMusicPlayerController class]] ? ((TGMusicPlayerController *)controller)->_materialView : nil;
+}
+
++ (NSArray *)materialActionsInController:(TGViewController *)controller
+{
+    NSMutableArray *actions = [[NSMutableArray alloc] init];
+    if (![TGOnegramSettings boolForKey:TGOnegramSettingPlayerStyleShowActions])
+    {
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.Lyrics") action:@"materialLyrics"]];
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.UpNext") action:@"materialQueue"]];
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramPlayer.NextSpeed") action:@"materialSpeed"]];
+    }
+    if ([self canShowItemInChat:[self materialViewOfController:controller].currentItem])
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"SharedMedia.ViewInChat") action:@"viewInChat"]];
+    [actions addObject:[[TGActionSheetAction alloc] initWithTitle:[self sleepTimerTitle] action:@"sleepTimer"]];
+    [actions addObject:[self customizeStyleAction]];
+    return actions;
+}
+#endif
+
++ (void)showActions:(NSArray *)actions inController:(TGViewController *)controller statusDisposable:(SMetaDisposable *)statusDisposable sourceView:(UIView *)sourceView sourceRect:(CGRect (^)(void))sourceRect dismiss:(void (^)(void))dismiss
+{
+    TGMusicPlayerFullView *fullView = [self fullViewOfController:controller];
+    __weak TGMusicPlayerFullView *weakFullView = fullView;
+    TGMusicPlayerItem *currentItem = fullView.currentItem;
+#if ONEGRAM_MATERIAL
+    TGMaterialMusicPlayerView *materialView = [self materialViewOfController:controller];
+    __weak TGMaterialMusicPlayerView *weakMaterialView = materialView;
+    if (materialView != nil)
+        currentItem = materialView.currentItem;
+#endif
+    actions = [actions arrayByAddingObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
     [[[TGCustomActionSheet alloc] initWithTitle:nil actions:actions menuController:nil advancedActionBlock:^(TGMenuSheetController *sheet, TGViewController *target, NSString *action)
     {
         if ([action isEqualToString:@"musicSearch"])
@@ -464,6 +619,22 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
             [TGMusicPlayerController presentSleepTimerInController:target];
         else if ([action isEqualToString:@"queue"])
             [TGMusicPlayerController presentQueueInController:target];
+#if ONEGRAM_MATERIAL
+        else if ([action isEqualToString:@"materialLyrics"])
+            [weakMaterialView toggleLyrics];
+        else if ([action isEqualToString:@"materialQueue"])
+            [weakMaterialView presentQueue];
+        else if ([action isEqualToString:@"materialSpeed"])
+            [weakMaterialView cycleRate];
+#endif
+        else if ([action isEqualToString:@"playerLyrics"])
+            [weakFullView toggleLyrics];
+        else if ([action isEqualToString:@"playerQueue"])
+            [weakFullView toggleQueue];
+        else if ([action isEqualToString:@"customizeStyle"])
+            [TGMusicPlayerController presentStyleEditorInController:target];
+        else if ([action isEqualToString:@"viewInChat"])
+            [TGMusicPlayerController showItemInChat:currentItem dismiss:dismiss];
         else if ([action isEqualToString:@"share"])
             [TGMusicPlayerController presentShareInController:target statusDisposable:statusDisposable sourceView:sourceView sourceRect:sourceRect dismiss:dismiss];
 #if OG_PLUGINS_AVAILABLE
@@ -471,6 +642,68 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
             OGPluginUIPlayerMenuItemPressed([[action substringFromIndex:TGMusicPlayerPluginActionPrefix.length] intValue]);
 #endif
     } target:controller] showInView:controller.view];
+}
+
++ (bool)canShowItemInChat:(TGMusicPlayerItem *)item
+{
+    return item.conversationId != 0 && [item.key isKindOfClass:[NSNumber class]];
+}
+
++ (void)showItemInChat:(TGMusicPlayerItem *)item dismiss:(void (^)(void))dismiss
+{
+    if (![self canShowItemInChat:item])
+        return;
+    
+    int32_t messageId = [(NSNumber *)item.key intValue];
+    [[TGInterfaceManager instance] navigateToConversationWithId:item.conversationId conversation:nil performActions:nil atMessage:@{ @"mid": @(messageId), @"useExisting": @true } clearStack:true openKeyboard:false canOpenKeyboardWhileInTransition:false animated:true];
+    
+    if (dismiss != nil)
+        dismiss();
+}
+
+#if ONEGRAM_MATERIAL
++ (TGActionSheetAction *)playbackOrderActionWithTitleKey:(NSString *)titleKey action:(NSString *)action checked:(bool)checked
+{
+    NSString *title = TGLocalized(titleKey);
+    return [[TGActionSheetAction alloc] initWithTitle:checked ? [title stringByAppendingString:@" ✓"] : title action:action];
+}
+
++ (void)presentPlaybackOrderInController:(TGViewController *)controller
+{
+    __weak TGViewController *weakController = controller;
+    [[[[TGTelegraphInstance.musicPlayer playingStatus] take:1] deliverOn:[SQueue mainQueue]] startWithNext:^(TGMusicPlayerStatus *status)
+    {
+        __strong TGViewController *strongController = weakController;
+        if (strongController == nil || status == nil)
+            return;
+        NSDictionary *repeatTypes = @{@"once": @(TGMusicPlayerRepeatTypeOnce), @"repeatTrack": @(TGMusicPlayerRepeatTypeOne), @"repeatList": @(TGMusicPlayerRepeatTypeAll)};
+        NSDictionary *orderTypes = @{@"shuffle": @(TGMusicPlayerOrderTypeShuffle), @"reverse": @(TGMusicPlayerOrderTypeNewestFirst)};
+        NSArray *actions = @[
+            [self playbackOrderActionWithTitleKey:@"OnegramPlayer.PlayOnce" action:@"once" checked:status.repeatType == TGMusicPlayerRepeatTypeOnce],
+            [self playbackOrderActionWithTitleKey:@"OnegramPlayer.RepeatTrack" action:@"repeatTrack" checked:status.repeatType == TGMusicPlayerRepeatTypeOne],
+            [self playbackOrderActionWithTitleKey:@"OnegramPlayer.RepeatList" action:@"repeatList" checked:status.repeatType == TGMusicPlayerRepeatTypeAll],
+            [self playbackOrderActionWithTitleKey:@"OnegramPlayer.Shuffle" action:@"shuffle" checked:status.orderType == TGMusicPlayerOrderTypeShuffle],
+            [self playbackOrderActionWithTitleKey:@"OnegramPlayer.ReverseOrder" action:@"reverse" checked:status.orderType == TGMusicPlayerOrderTypeNewestFirst],
+            [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]
+        ];
+        [[[TGCustomActionSheet alloc] initWithTitle:TGLocalized(@"OnegramPlayer.PlaybackOrder") actions:actions actionBlock:^(__unused id target, NSString *action)
+        {
+            NSNumber *repeatType = repeatTypes[action];
+            NSNumber *orderType = orderTypes[action];
+            if (repeatType != nil)
+                [TGTelegraphInstance.musicPlayer controlSetRepeatType:[repeatType intValue] == (int)status.repeatType ? TGMusicPlayerRepeatTypeNone : (TGMusicPlayerRepeatType)[repeatType intValue]];
+            else if (orderType != nil)
+                [TGTelegraphInstance.musicPlayer controlSetOrderType:[orderType intValue] == (int)status.orderType ? TGMusicPlayerOrderTypeOldestFirst : (TGMusicPlayerOrderType)[orderType intValue]];
+        } target:strongController] showInView:strongController.view];
+    }];
+}
+#endif
+
++ (NSArray *)orderedItemsForPlaylist:(TGMusicPlayerPlaylist *)playlist orderType:(TGMusicPlayerOrderType)orderType
+{
+    if (orderType == TGMusicPlayerOrderTypeShuffle && playlist.shuffledItems.count != 0)
+        return playlist.shuffledItems;
+    return orderType == TGMusicPlayerOrderTypeNewestFirst ? [[playlist.items reverseObjectEnumerator] allObjects] : playlist.items;
 }
 
 + (NSString *)queueLabelForPosition:(NSUInteger)position
@@ -512,7 +745,7 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
         __strong TGViewController *strongController = weakController;
         if (strongController == nil)
             return;
-        NSArray *ordered = status.orderType == TGMusicPlayerOrderTypeShuffle && playlist.shuffledItems.count != 0 ? playlist.shuffledItems : (status.orderType == TGMusicPlayerOrderTypeNewestFirst ? [[playlist.items reverseObjectEnumerator] allObjects] : playlist.items);
+        NSArray *ordered = [self orderedItemsForPlaylist:playlist orderType:status.orderType];
         NSUInteger startIndex = 0;
         NSUInteger index = 0;
         for (TGMusicPlayerItem *item in ordered)
@@ -737,14 +970,7 @@ static bool TGMusicPlayerControllerUsesMaterialPlayer(void)
         
         [TGShareMenu presentInParentController:strongController menuController:nil buttonTitle:status.item.conversationId != 0 ? TGLocalized(@"SharedMedia.ViewInChat") : nil buttonAction:^
         {
-            if (![status.item.key isKindOfClass:[NSNumber class]])
-                return;
-            
-            int32_t messageId = [(NSNumber *)status.item.key intValue];
-            [[TGInterfaceManager instance] navigateToConversationWithId:status.item.conversationId conversation:nil performActions:nil atMessage:@{ @"mid": @(messageId), @"useExisting": @true } clearStack:true openKeyboard:false canOpenKeyboardWhileInTransition:false animated:true];
-            
-            if (dismiss != nil)
-                dismiss();
+            [self showItemInChat:status.item dismiss:dismiss];
         } shareAction:shareAction externalShareItemSignal:externalSignal sourceView:strongSourceView sourceRect:sourceRect barButtonItem:nil];
     }]];
 }

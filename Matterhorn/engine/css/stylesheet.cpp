@@ -1,11 +1,13 @@
 #include "css/stylesheet.h"
 
+#include "base/decimal.h"
+
 #include <string.h>
 
 namespace mh::css {
 
-StyleSheet::StyleSheet(CascadeOrigin origin)
-    : m_arena(Pool::Style, 16 * 1024)
+StyleSheet::StyleSheet(CascadeOrigin origin, usize chunkSize)
+    : m_arena(Pool::Style, chunkSize)
     , m_origin(origin)
 {
 }
@@ -19,6 +21,8 @@ void destroyStyleSheet(StyleSheet* sheet)
 }
 
 namespace {
+
+constexpr double kLargestPixelLength = 3.0e38;
 
 class DeclarationCollector {
 public:
@@ -99,6 +103,85 @@ private:
     Arena& m_arena;
     Vector<Declaration, Pool::Style> m_items;
 };
+
+usize numberLength(StringView text)
+{
+    usize offset = 0;
+    const auto digits = [&] {
+        const usize start = offset;
+        while (offset < text.length() && isAsciiDigit(text[offset]))
+            ++offset;
+        return offset != start;
+    };
+    const auto sign = [&] {
+        if (offset < text.length() && (text[offset] == '+' || text[offset] == '-'))
+            ++offset;
+    };
+    sign();
+    const bool whole = digits();
+    if (offset < text.length() && text[offset] == '.') {
+        ++offset;
+        if (!digits())
+            return 0;
+    } else if (!whole) {
+        return 0;
+    }
+    if (offset < text.length() && asciiToLower(text[offset]) == 'e') {
+        ++offset;
+        sign();
+        if (!digits())
+            return 0;
+    }
+    return offset;
+}
+
+bool acceptsPixels(PropertyId property, double pixels)
+{
+    if (property == PropertyId::Invalid || isShorthand(property) || !(pixels > -kLargestPixelLength && pixels < kLargestPixelLength))
+        return false;
+    switch (propertyInfo(property).grammar) {
+    case Grammar::LengthPercentage:
+        return true;
+    case Grammar::Size:
+    case Grammar::MaxSize:
+    case Grammar::Padding:
+    case Grammar::NonNegativeLengthPercentage:
+        return pixels >= 0;
+    default:
+        return false;
+    }
+}
+
+bool parsePixelDeclarations(StringView text, DeclarationCollector& collector)
+{
+    usize offset = 0;
+    while (offset < text.length()) {
+        const usize nameStart = offset;
+        while (offset < text.length() && (isAsciiAlpha(text[offset]) || (text[offset] == '-' && offset != nameStart)))
+            ++offset;
+        if (offset == nameStart || offset == text.length() || text[offset] != ':')
+            return false;
+        const StringView name = text.substring(nameStart, offset - nameStart);
+        const StringView value = text.substring(offset + 1, text.length() - offset - 1);
+        const usize length = numberLength(value);
+        double pixels = 0;
+        if (!length || !value.substring(length, value.length() - length).startsWith("px") || !parseDecimal(value.data(), length, pixels))
+            return false;
+        offset += 1 + length + 2;
+        if (offset < text.length() && text[offset++] != ';')
+            return false;
+        const PropertyId property = lookupProperty(name);
+        if (!acceptsPixels(property, pixels))
+            return false;
+        Declaration declaration;
+        declaration.value = Value::dimension(static_cast<float>(pixels), Unit::Px);
+        declaration.property = property;
+        declaration.flags = 0;
+        declaration.reserved = 0;
+        collector.add(declaration);
+    }
+    return !text.isEmpty();
+}
 
 enum class FontFaceDescriptorResult : u8 {
     Valid,
@@ -235,6 +318,7 @@ private:
         SelectorParseContext context { m_arena, m_options.atoms };
         context.parent = parent;
         context.nested = parent != nullptr;
+        context.scoped = m_scopeHasRoot && parent && parent == m_scopeSelector;
         context.namespacePrefixes = &m_sheet.namespacePrefixes;
         return parseSelectorList(m_tokens, m_parser.trim(prelude), context);
     }
@@ -433,7 +517,7 @@ private:
         PropertyId property = lookupProperty(name.value);
         PropertySink sink;
         PropertyParserContext context { m_arena, false };
-        result = property != PropertyId::Invalid && parseProperty(property, m_tokens, m_source, TokenRange { value.begin, end }, important, context, sink);
+        result = property != PropertyId::Invalid && parseProperty(property, m_tokens, m_source, TokenRange { value.begin, end }, important, context, sink) && !sink.asksForAbsent;
         return true;
     }
 
@@ -480,7 +564,7 @@ private:
                 ValueStream inner(m_tokens, m_source, inside, m_arena);
                 const Token& name = inner.next();
                 StringView tech = name.value;
-                result = name.type == TokenType::Ident && inner.atEnd() && (tech.equalsIgnoringAsciiCase("features-opentype") || tech.equalsIgnoringAsciiCase("variations") || tech.equalsIgnoringAsciiCase("color-colrv0") || tech.equalsIgnoringAsciiCase("color-colrv1") || tech.equalsIgnoringAsciiCase("color-cbdt") || tech.equalsIgnoringAsciiCase("color-sbix") || tech.equalsIgnoringAsciiCase("palettes") || tech.equalsIgnoringAsciiCase("incremental"));
+                result = name.type == TokenType::Ident && inner.atEnd() && (tech.equalsIgnoringAsciiCase("features-opentype") || tech.equalsIgnoringAsciiCase("variations") || tech.equalsIgnoringAsciiCase("color-colrv0") || tech.equalsIgnoringAsciiCase("color-colrv1") || tech.equalsIgnoringAsciiCase("color-cbdt") || tech.equalsIgnoringAsciiCase("color-sbix"));
                 return true;
             }
             result = false;
@@ -1130,7 +1214,6 @@ private:
             return;
         PropertyRule rule;
         rule.name = m_options.atoms.intern(name.value);
-        rule.syntax = StringView();
         rule.initial = StringView();
         rule.inherits = false;
         rule.hasInitial = false;
@@ -1145,8 +1228,7 @@ private:
             if (entry.name.equalsIgnoringAsciiCase("syntax")) {
                 const Token& token = value.next();
                 if (token.type == TokenType::String && value.atEnd()) {
-                    rule.syntax = copy(token.value);
-                    hasSyntax = true;
+                    hasSyntax = parseCustomSyntax(token.value, m_arena, rule.syntax);
                 }
             } else if (entry.name.equalsIgnoringAsciiCase("inherits")) {
                 const Token& token = value.next();
@@ -1161,8 +1243,7 @@ private:
         }
         if (!hasSyntax || !hasInherits)
             return;
-        bool universal = rule.syntax.length() == 1 && rule.syntax[0] == '*';
-        if (!universal && !rule.hasInitial)
+        if (rule.hasInitial && !isIndependentValue(rule.syntax, rule.initial, m_arena))
             return;
         m_sheet.properties.push(rule);
     }
@@ -1232,7 +1313,10 @@ private:
         scope->scopeStart = start;
         scope->scopeEnd = end;
         const SelectorList* implicit = scopeParent();
+        const bool outerRoot = m_scopeHasRoot;
+        m_scopeHasRoot = start != nullptr;
         groupBodyAsRules(item, parent ? parent : implicit, scope, layer, parent == nullptr);
+        m_scopeHasRoot = outerRoot;
     }
 
     const SelectorList* scopeParent()
@@ -1386,6 +1470,7 @@ private:
     StringView m_layerPrefix;
     const StringView* m_baseUrl { nullptr };
     const SelectorList* m_scopeSelector { nullptr };
+    bool m_scopeHasRoot { false };
     u32 m_anonymousLayers { 0 };
     u32 m_depth { 0 };
     bool m_seenRule { false };
@@ -1395,7 +1480,9 @@ private:
 
 StyleSheet* parseStyleSheet(StringView text, const StyleSheetParseOptions& options)
 {
-    StyleSheet* sheet = constructAt<StyleSheet>(memory::allocate(Pool::Style, sizeof(StyleSheet)), options.origin);
+    constexpr usize kMinimumChunk = 1024, kMaximumChunk = 16 * 1024;
+    const usize chunkSize = min(max(text.length() * 4, kMinimumChunk), kMaximumChunk);
+    StyleSheet* sheet = constructAt<StyleSheet>(memory::allocate(Pool::Style, sizeof(StyleSheet)), options.origin, chunkSize);
     Arena scratch(Pool::Style, 32 * 1024);
     TokenList tokens;
     tokenize(text, scratch, tokens);
@@ -1406,12 +1493,18 @@ StyleSheet* parseStyleSheet(StringView text, const StyleSheetParseOptions& optio
 
 bool parseDeclarationList(StringView text, const StyleSheetParseOptions& options, Arena& arena, DeclarationBlock& block)
 {
+    DeclarationCollector collector(arena);
+    if (parsePixelDeclarations(text, collector)) {
+        block = collector.finish();
+        block.onlyPixelLengths = true;
+        return true;
+    }
+    collector.clear();
     StyleSheet sheet(options.origin);
     Arena scratch(Pool::Style, 8 * 1024);
     TokenList tokens;
     tokenize(text, scratch, tokens);
     SheetBuilder builder(sheet, arena, options, tokens, text);
-    DeclarationCollector collector(arena);
     builder.declarations(TokenRange { 0, static_cast<u32>(tokens.size()) }, collector);
     block = collector.finish();
     return true;

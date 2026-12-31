@@ -166,6 +166,8 @@ typedef NSArray *(^TGViewControllerPreviewActionItemsBlock)(void);
 
 - (bool)willCaptureInputShortly;
 
+- (bool)allowsFullWidthPopGestureAtPoint:(CGPoint)point;
+
 - (UIPopoverController *)popoverController;
 
 - (void)acquireRotationLock;

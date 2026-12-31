@@ -22,6 +22,11 @@
 
 NSString *TGOnegramDisplayPeerId(int64_t peerId)
 {
+    bool botAPIFormat = [TGOnegramSettings integerForKey:TGOnegramSettingGeneralBotAPIIds] == 1;
+    if (TGPeerIdIsChannel(peerId))
+        return [[NSString alloc] initWithFormat:botAPIFormat ? @"-100%lld" : @"%lld", TGChannelIdFromPeerId(peerId)];
+    if (TGPeerIdIsGroup(peerId))
+        return [[NSString alloc] initWithFormat:botAPIFormat ? @"-%lld" : @"%lld", TGGroupIdFromPeerId(peerId)];
     return [[NSString alloc] initWithFormat:@"%lld", peerId];
 }
 

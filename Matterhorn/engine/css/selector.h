@@ -14,6 +14,7 @@ enum class SimpleKind : u8 {
     Attribute,
     PseudoClass,
     Nesting,
+    Part,
 };
 
 enum class AttributeMatch : u8 {
@@ -75,9 +76,12 @@ enum class PseudoClass : u8 {
     Playing,
     Paused,
     Fullscreen,
+    FullscreenAncestor,
     Modal,
     PopoverOpen,
-    Never,
+    State,
+    Past,
+    Future,
 };
 
 enum class PseudoElement : u8 {
@@ -91,7 +95,7 @@ enum class PseudoElement : u8 {
     Selection,
     Backdrop,
     FileSelectorButton,
-    ShadowPart,
+    Cue,
 };
 
 enum class Combinator : u8 {
@@ -100,6 +104,12 @@ enum class Combinator : u8 {
     Child,
     NextSibling,
     SubsequentSibling,
+};
+
+enum class InnerSubject : u8 {
+    None,
+    Slotted,
+    Part,
 };
 
 struct SelectorList;
@@ -114,6 +124,7 @@ struct SimpleSelector {
     SimpleKind kind;
     u8 detail;
     bool caseInsensitive;
+    bool htmlCaseInsensitive;
     bool anyNamespace;
 };
 
@@ -132,6 +143,9 @@ struct Selector {
     PseudoElement pseudoElement;
     bool relative;
     Combinator leadingCombinator;
+    InnerSubject innerSubject;
+    const SelectorList* cueList;
+    const SelectorList* innerList;
 };
 
 struct SelectorList {
@@ -145,6 +159,7 @@ struct SelectorParseContext {
     const SelectorList* parent { nullptr };
     const Vector<Atom, Pool::Style>* namespacePrefixes { nullptr };
     bool nested { false };
+    bool scoped { false };
 };
 
 PseudoElement pseudoElementForName(StringView);

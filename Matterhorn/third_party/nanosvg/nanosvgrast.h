@@ -64,6 +64,11 @@ void nsvgRasterize(NSVGrasterizer* r,
 				   NSVGimage* image, float tx, float ty, float scale,
 				   unsigned char* dst, int w, int h, int stride);
 
+// Rasterizes the part of the image that starts at pixel (left,top), exactly as nsvgRasterize() draws it.
+void nsvgRasterizePart(NSVGrasterizer* r,
+				   NSVGimage* image, float tx, float ty, float scale, int left, int top,
+				   unsigned char* dst, int w, int h, int stride);
+
 // Deletes rasterizer context.
 void nsvgDeleteRasterizer(NSVGrasterizer*);
 
@@ -76,6 +81,7 @@ void nsvgDeleteRasterizer(NSVGrasterizer*);
 
 #ifdef NANOSVGRAST_IMPLEMENTATION
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,7 +153,9 @@ struct NSVGrasterizer
 	int cscanline;
 
 	unsigned char* bitmap;
+	int left, top;
 	int width, height, stride;
+	float window[4];
 };
 
 NSVGrasterizer* nsvgCreateRasterizer(void)
@@ -371,12 +379,19 @@ static void nsvg__flattenCubicBez(NSVGrasterizer* r,
 	nsvg__flattenCubicBez(r, x1234,y1234, x234,y234, x34,y34, x4,y4, level+1, type);
 }
 
+static int nsvg__missesPart(NSVGrasterizer* r, const NSVGpath* path, float reach)
+{
+	return path->bounds[0] - reach > r->window[2] || path->bounds[1] - reach > r->window[3]
+		|| path->bounds[2] + reach < r->window[0] || path->bounds[3] + reach < r->window[1];
+}
+
 static void nsvg__flattenShape(NSVGrasterizer* r, NSVGshape* shape, float scale)
 {
 	int i, j;
 	NSVGpath* path;
 
 	for (path = shape->paths; path != NULL; path = path->next) {
+		if (nsvg__missesPart(r, path, 0)) continue;
 		r->npoints = 0;
 		// Flatten path
 		nsvg__addPathPoint(r, path->pts[0]*scale, path->pts[1]*scale, 0);
@@ -746,6 +761,7 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 	float lineWidth = shape->strokeWidth * scale;
 
 	for (path = shape->paths; path != NULL; path = path->next) {
+		if (nsvg__missesPart(r, path, shape->strokeWidth * nsvg__maxf(1.5f, shape->miterLimit) / 2)) continue;
 		// Flatten path
 		r->npoints = 0;
 		nsvg__addPathPoint(r, path->pts[0]*scale, path->pts[1]*scale, NSVG_PT_CORNER);
@@ -857,6 +873,21 @@ static int nsvg__cmpEdge(const void *p, const void *q)
 }
 
 
+static int nsvg__toFixed(float value)
+{
+	const float limit = 1073741824.0f;
+	float scaled = nsvg__roundf(NSVG__FIX * value);
+	if (!(scaled > -limit)) return -(int)limit;
+	return scaled < limit ? (int)scaled : (int)limit;
+}
+
+static int nsvg__addFixed(int position, int step)
+{
+	int sum;
+	if (!__builtin_add_overflow(position, step, &sum)) return sum;
+	return step < 0 ? INT_MIN : INT_MAX;
+}
+
 static NSVGactiveEdge* nsvg__addActive(NSVGrasterizer* r, NSVGedge* e, float startPoint)
 {
 	 NSVGactiveEdge* z;
@@ -875,10 +906,16 @@ static NSVGactiveEdge* nsvg__addActive(NSVGrasterizer* r, NSVGedge* e, float sta
 //	STBTT_assert(e->y0 <= start_point);
 	// round dx down to avoid going too far
 	if (dxdy < 0)
-		z->dx = (int)(-nsvg__roundf(NSVG__FIX * -dxdy));
+		z->dx = -nsvg__toFixed(-dxdy);
 	else
-		z->dx = (int)nsvg__roundf(NSVG__FIX * dxdy);
-	z->x = (int)nsvg__roundf(NSVG__FIX * (e->x0 + dxdy * (startPoint - e->y0)));
+		z->dx = nsvg__toFixed(dxdy);
+	if (e->y0 <= startPoint - 1.0f) {
+		float first = e->y0 <= 0.5f ? 0.5f : ceilf(e->y0 - 0.5f) + 0.5f;
+		long long x = nsvg__toFixed(e->x0 + dxdy * (first - e->y0)) + (long long)z->dx * (int)(startPoint - first);
+		z->x = x > INT_MAX ? INT_MAX : x < INT_MIN ? INT_MIN : (int)x;
+	} else {
+		z->x = nsvg__toFixed(e->x0 + dxdy * (startPoint - e->y0));
+	}
 //	z->x -= off_x * FIX;
 	z->ey = e->y1;
 	z->next = 0;
@@ -1121,7 +1158,7 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 	}
 }
 
-static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, float scale, NSVGcachedPaint* cache, char fillRule)
+static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, float scale, NSVGcachedPaint* cache, char fillRule, const int* clip)
 {
 	NSVGactiveEdge *active = NULL;
 	int y, s;
@@ -1129,7 +1166,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 	int maxWeight = (255 / NSVG__SUBSAMPLES);  // weight per vertical scanline
 	int xmin, xmax;
 
-	for (y = 0; y < r->height; y++) {
+	for (y = r->top; y < clip[3]; y++) {
 		memset(r->scanline, 0, r->width);
 		xmin = r->width;
 		xmax = 0;
@@ -1147,7 +1184,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 //					NSVG__assert(z->valid);
 					nsvg__freeActive(r, z);
 				} else {
-					z->x += z->dx; // advance to position for current scanline
+					z->x = nsvg__addFixed(z->x, z->dx); // advance to position for current scanline
 					step = &((*step)->next); // advance through list
 				}
 			}
@@ -1200,10 +1237,10 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 				nsvg__fillActiveEdges(r->scanline, r->width, active, maxWeight, &xmin, &xmax, fillRule);
 		}
 		// Blit
-		if (xmin < 0) xmin = 0;
-		if (xmax > r->width-1) xmax = r->width-1;
-		if (xmin <= xmax) {
-			nsvg__scanlineSolid(&r->bitmap[y * r->stride] + xmin*4, xmax-xmin+1, &r->scanline[xmin], xmin, y, tx,ty, scale, cache);
+		if (xmin < clip[0]) xmin = clip[0];
+		if (xmax > clip[2]-1) xmax = clip[2]-1;
+		if (xmin <= xmax && y >= clip[1]) {
+			nsvg__scanlineSolid(&r->bitmap[(y - r->top) * r->stride] + (xmin - r->left)*4, xmax-xmin+1, &r->scanline[xmin], xmin, y, tx,ty, scale, cache);
 		}
 	}
 
@@ -1372,8 +1409,22 @@ static void dumpEdges(NSVGrasterizer* r, const char* name)
 }
 */
 
+static int nsvg__clampPixel(float value, int limit)
+{
+	if (!(value > 0.0f)) return 0;
+	if (value >= (float)limit) return limit;
+	return (int)(value + 0.5f);
+}
+
 void nsvgRasterize(NSVGrasterizer* r,
 				   NSVGimage* image, float tx, float ty, float scale,
+				   unsigned char* dst, int w, int h, int stride)
+{
+	nsvgRasterizePart(r, image, tx, ty, scale, 0, 0, dst, w, h, stride);
+}
+
+void nsvgRasterizePart(NSVGrasterizer* r,
+				   NSVGimage* image, float tx, float ty, float scale, int left, int top,
 				   unsigned char* dst, int w, int h, int stride)
 {
 	NSVGshape *shape = NULL;
@@ -1382,15 +1433,22 @@ void nsvgRasterize(NSVGrasterizer* r,
 	int i;
     int j;
     unsigned char paintOrder;
+	int clip[4];
 
 	r->bitmap = dst;
-	r->width = w;
-	r->height = h;
+	r->left = left;
+	r->top = top;
+	r->width = left + w;
+	r->height = top + h;
 	r->stride = stride;
+	r->window[0] = (left - 2 - tx) / scale;
+	r->window[1] = (top - 2 - ty) / scale;
+	r->window[2] = (r->width + 2 - tx) / scale;
+	r->window[3] = (r->height + 2 - ty) / scale;
 
-	if (w > r->cscanline) {
-		r->cscanline = w;
-		r->scanline = (unsigned char*)realloc(r->scanline, w);
+	if (r->width > r->cscanline) {
+		r->cscanline = r->width;
+		r->scanline = (unsigned char*)realloc(r->scanline, r->width);
 		if (r->scanline == NULL) return;
 	}
 
@@ -1400,6 +1458,19 @@ void nsvgRasterize(NSVGrasterizer* r,
 	for (shape = image->shapes; shape != NULL; shape = shape->next) {
 		if (!(shape->flags & NSVG_FLAGS_VISIBLE))
 			continue;
+
+		clip[0] = left;
+		clip[1] = top;
+		clip[2] = r->width;
+		clip[3] = r->height;
+		if (shape->flags & NSVG_FLAGS_CLIPPED) {
+			clip[0] = nsvg__clampPixel(tx + shape->clip[0] * scale, r->width);
+			if (clip[0] < left) clip[0] = left;
+			clip[1] = nsvg__clampPixel(ty + shape->clip[1] * scale, r->height);
+			if (clip[1] < top) clip[1] = top;
+			clip[2] = nsvg__clampPixel(tx + shape->clip[2] * scale, r->width);
+			clip[3] = nsvg__clampPixel(ty + shape->clip[3] * scale, r->height);
+		}
 
         for (j = 0; j < 3; j++) {
             paintOrder = (shape->paintOrder >> (2 * j)) & 0x03;
@@ -1427,7 +1498,7 @@ void nsvgRasterize(NSVGrasterizer* r,
                 // now, traverse the scanlines and find the intersections on each scanline, use non-zero rule
                 nsvg__initPaint(&cache, &shape->fill, shape->opacity);
 
-                nsvg__rasterizeSortedEdges(r, tx,ty,scale, &cache, shape->fillRule);
+                nsvg__rasterizeSortedEdges(r, tx,ty,scale, &cache, shape->fillRule, clip);
             }
             if (paintOrder == NSVG_PAINT_STROKE && shape->stroke.type != NSVG_PAINT_NONE && (shape->strokeWidth * scale) > 0.01f) {
                 nsvg__resetPool(r);
@@ -1454,7 +1525,7 @@ void nsvgRasterize(NSVGrasterizer* r,
                 // now, traverse the scanlines and find the intersections on each scanline, use non-zero rule
                 nsvg__initPaint(&cache, &shape->stroke, shape->opacity);
 
-                nsvg__rasterizeSortedEdges(r, tx,ty,scale, &cache, NSVG_FILLRULE_NONZERO);
+                nsvg__rasterizeSortedEdges(r, tx,ty,scale, &cache, NSVG_FILLRULE_NONZERO, clip);
             }
         }
 	}

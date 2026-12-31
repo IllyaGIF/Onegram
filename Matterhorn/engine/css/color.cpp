@@ -1022,29 +1022,38 @@ bool hexColor(StringView text, Color& color)
     return true;
 }
 
-bool lookupNamedColor(StringView name, u32& rgb)
+constexpr u32 kNamedColorCount = sizeof(kNamedColors) / sizeof(kNamedColors[0]);
+
+u32 namedColorIndex(StringView name)
 {
     if (name.length() == 0 || name.length() > 20)
-        return false;
+        return kNamedColorCount;
     char lower[21];
     for (usize index = 0; index < name.length(); ++index)
         lower[index] = asciiToLower(name[index]);
     lower[name.length()] = 0;
-    usize low = 0;
-    usize high = sizeof(kNamedColors) / sizeof(kNamedColors[0]);
+    u32 low = 0;
+    u32 high = kNamedColorCount;
     while (low < high) {
-        usize middle = (low + high) / 2;
+        u32 middle = (low + high) / 2;
         int order = strcmp(kNamedColors[middle].name, lower);
-        if (order == 0) {
-            rgb = kNamedColors[middle].rgb;
-            return true;
-        }
+        if (order == 0)
+            return middle;
         if (order < 0)
             low = middle + 1;
         else
             high = middle;
     }
-    return false;
+    return kNamedColorCount;
+}
+
+bool lookupNamedColor(StringView name, u32& rgb)
+{
+    const u32 index = namedColorIndex(name);
+    if (index == kNamedColorCount)
+        return false;
+    rgb = kNamedColors[index].rgb;
+    return true;
 }
 
 enum class ChannelType : u8 {
@@ -1746,6 +1755,13 @@ bool quirkyColor(ValueStream& stream, Value& value)
 
 }
 
+StringView writtenColorName(const Value& value)
+{
+    if (value.kind != ValueKind::Color || value.colorForm() != ColorForm::Inline || !value.count)
+        return StringView();
+    return value.count > kNamedColorCount ? StringView("transparent") : StringView::fromCString(kNamedColors[value.count - 1].name);
+}
+
 bool namedColor(StringView name, u32& rgbaValue)
 {
     if (name.equalsIgnoringAsciiCase("transparent")) {
@@ -1852,6 +1868,12 @@ bool consumeColor(ValueStream& stream, Value& value, bool allowQuirk)
     if (parser.color(stream, color)) {
         if (!parser.deferred()) {
             value = emit(color, stream.arena());
+            u32 written = start;
+            while (stream.tokens()[written].type == TokenType::Whitespace)
+                ++written;
+            const Token& first = stream.tokens()[written];
+            if (first.type == TokenType::Ident && value.colorForm() == ColorForm::Inline)
+                value.count = namedColorIndex(first.value) + 1;
             return true;
         }
         StringView text = stream.text(start, stream.mark());

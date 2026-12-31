@@ -37,6 +37,7 @@ typedef struct {
 
 @interface TGModernViewContext : NSObject
 
+@property (nonatomic, readonly) NSTimeInterval creationTime;
 @property (nonatomic) bool contentUpdatesDisabled;
 @property (nonatomic, strong) ASHandle *companionHandle;
 @property (nonatomic) bool editing;

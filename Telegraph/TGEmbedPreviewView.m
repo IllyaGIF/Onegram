@@ -9,7 +9,7 @@
     UIView *_dimView;
     UIView *_webViewWrapper;
     UIWebView *_webView;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 }
 
 @end
@@ -26,7 +26,7 @@
         [_dimView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dimViewTapGesture:)]];
         [self addSubview:_dimView];
         
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.hidden = true;
         [self addSubview:_activityIndicator];
         

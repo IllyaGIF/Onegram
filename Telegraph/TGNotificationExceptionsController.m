@@ -532,6 +532,7 @@ static NSArray *breakStringIntoParts(NSString *string)
 - (void)_presentSoundPickerForPeerId:(int64_t)peerId soundId:(NSNumber *)soundId defaultSoundId:(NSNumber *)defaultSoundId
 {
     TGAlertSoundController *alertSoundController = [[TGAlertSoundController alloc] initWithTitle:TGLocalized(@"GroupInfo.Sound") soundInfoList:[self _soundInfoListForSelectedSoundId:soundId] defaultId:defaultSoundId];
+    alertSoundController.currentSoundId = soundId;
     alertSoundController.peerId = peerId;
     alertSoundController.delegate = self;
     

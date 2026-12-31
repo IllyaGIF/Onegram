@@ -8,6 +8,7 @@
 #import "TGMaterialFormView.h"
 #import "TGMaterialImageSource.h"
 #import "TGPresentation.h"
+#import "../OnegramPlatform/OGPlatformUIKit.h"
 
 @interface TGMaterialListView () <OGMaterialShellDelegate>
 {
@@ -50,6 +51,14 @@
 - (void)dealloc
 {
     _pageView.delegate = nil;
+}
+
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    UIEdgeInsets safeAreaInset = OGPlatformSafeAreaInsets(self);
+    [_pageView setStateValue:@(safeAreaInset.left) forKey:OGMaterialStateInsetLeft];
+    [_pageView setStateValue:@(safeAreaInset.right) forKey:OGMaterialStateInsetRight];
 }
 
 - (void)updatePresentation

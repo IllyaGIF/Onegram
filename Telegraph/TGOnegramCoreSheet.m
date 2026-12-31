@@ -6,6 +6,7 @@
 #import "../OnegramPlatform/OGPlatformText.h"
 #import "../OnegramCore/OGOnegramCore.h"
 #import "../OnegramCore/VLESSSubscriptions.h"
+#import "../OnegramCore/OGPublicServers.h"
 #import "../legacy/TelegraphKit/TGCommon.h"
 
 #import "TGAppDelegate.h"
@@ -472,7 +473,7 @@ static CGFloat TGOnegramCoreSheetTextHeight(NSString *text, UIFont *font, CGFloa
         _serversValueLabel.text = TGLocalized(@"OnegramCore.TorBridgeEdit");
 #endif
     else if (mode == OGOnegramCoreModeVLESS)
-        _serversValueLabel.text = [[VLESSSubscriptions shared] allLines].count == 0 ? TGLocalized(@"OnegramCore.Sheet.NoServers") : [TGVLESSServersController selectedServerTitle];
+        _serversValueLabel.text = [self vlessNeedsServers:mode] ? TGLocalized(@"OnegramCore.Sheet.NoServers") : [TGVLESSServersController selectedServerTitle];
     _serversButton.isAccessibilityElement = true;
     _serversButton.accessibilityLabel = _serversTitleLabel.text;
     _serversButton.accessibilityValue = _serversValueLabel.text;
@@ -684,7 +685,7 @@ static CGFloat TGOnegramCoreSheetTextHeight(NSString *text, UIFont *font, CGFloa
 
 - (bool)vlessNeedsServers:(OGOnegramCoreMode)mode
 {
-    return mode == OGOnegramCoreModeVLESS && [[VLESSSubscriptions shared] allLines].count == 0;
+    return mode == OGOnegramCoreModeVLESS && ![OGPublicServers enabled] && [[VLESSSubscriptions shared] allLines].count == 0;
 }
 
 - (void)powerPressed

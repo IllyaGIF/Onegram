@@ -41,6 +41,10 @@ typedef enum {
 @property (nonatomic, strong) NSString *typingStatus;
 @property (nonatomic, strong) TGPresentation *presentation;
 @property (nonatomic, strong) UIView *leadingAccessoryView;
+@property (nonatomic) bool materialLayout;
+@property (nonatomic) bool personalLayout;
+
++ (CGFloat)personalLayoutExtraHeight;
 
 - (void)setBackButtonTitle:(NSString *)backButtonTitle;
 - (NSString *)fittingBackButtonTitleFromTitles:(NSArray *)titles;

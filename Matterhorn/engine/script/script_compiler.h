@@ -2,6 +2,7 @@
 
 #include "base/ref.h"
 #include "base/vector.h"
+#include "js/js.h"
 #include "net/event_loop.h"
 
 namespace mh::script {
@@ -9,7 +10,7 @@ namespace mh::script {
 struct ScriptSource {
     Vector<char> code;
     Vector<char> name;
-    int flags { 0 };
+    js::CompileKind kind { js::CompileKind::Classic };
     bool cacheable { false };
     u8 digest[32] {};
     u8 cacheKey[32] {};

@@ -25,6 +25,9 @@ extern NSString *const TGScheduledMessagesDidChangeNotification;
 + (SSignal *)rescheduleMessageIds:(NSArray *)messageIds peerId:(int64_t)peerId date:(int32_t)date;
 + (SSignal *)editMessage:(TGMessage *)message peerId:(int64_t)peerId text:(NSString *)text entities:(NSArray *)entities;
 
++ (SSignal *)remindAboutMessageIds:(NSArray *)messageIds fromPeerId:(int64_t)peerId date:(int32_t)date;
++ (void)presentReminderRequestForMessageIds:(NSArray *)messageIds fromPeerId:(int64_t)peerId date:(int32_t)date;
+
 + (void)reloadForAccountSwitch;
 
 @end

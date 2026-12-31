@@ -28,9 +28,10 @@ public:
 
     void reset(bool requestWasHead);
     Result feed(const u8* data, usize length, usize& consumed);
-    Result finishAtEof();
+    Result finishAtEof(bool acceptsUnfinishedHeaders);
     void abort() { m_aborted = true; }
 
+    bool hasStatus() const { return m_status != 0; }
     bool isKeepAlive() const { return m_keepAlive; }
     bool readsUntilClose() const { return m_state == State::BodyUntilClose; }
     u16 status() const { return m_status; }
@@ -51,7 +52,6 @@ private:
 
     static constexpr usize kMaximumLine = 64 * 1024;
     static constexpr usize kMaximumHeaderBytes = 256 * 1024;
-    static constexpr u32 kMaximumHeaders = 200;
 
     bool takeLine(const u8* data, usize length, usize& offset, StringView& line);
     bool handleStatusLine(StringView line);
@@ -66,10 +66,11 @@ private:
     u64 m_remaining { 0 };
     u64 m_contentLength { 0 };
     usize m_headerBytes { 0 };
-    u32 m_headerCount { 0 };
     u16 m_status { 0 };
     u8 m_minorVersion { 1 };
     bool m_hasContentLength { false };
+    bool m_conflictingLength { false };
+    Vector<char, Pool::Network> m_lengthText;
     bool m_chunked { false };
     bool m_hasTransferEncoding { false };
     bool m_connectionClose { false };

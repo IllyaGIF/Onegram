@@ -2,6 +2,7 @@
 
 #include "base/hash_map.h"
 #include "text/font.h"
+#include "text/sfnt.h"
 
 struct FT_LibraryRec_;
 struct FT_FaceRec_;
@@ -35,6 +36,7 @@ public:
     {
         return glyph(font.rasterFont(), index, subpixel, scale, strokeRadius);
     }
+    bool hasColors(const RasterFont& font);
     usize bytes() const { return m_bytes; }
     void clear();
 
@@ -60,9 +62,14 @@ private:
         Ref<FontData> data;
         u32 index;
         FT_FaceRec_* ft;
+        SfntFont tables;
+        bool colored;
     };
 
+    Face* faceEntry(const RasterFont& font);
     FT_FaceRec_* faceFor(const RasterFont& font);
+    bool renderColor(const RasterFont& font, const Face& face, u32 glyph, float scale, GlyphBitmap& bitmap);
+    u8* reservePixels(usize size);
     bool prepare(const RasterFont& font, FT_FaceRec_* face, float scale);
 
     FT_LibraryRec_* m_library { nullptr };

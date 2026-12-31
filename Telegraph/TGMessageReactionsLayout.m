@@ -7,6 +7,7 @@
 #import "TGDatabase.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGPeerIdAdapter.h"
 #import "TGModernViewContext.h"
+#import "TGReactionAnimations.h"
 #import "TGModernViewModel.h"
 #import "TGMessageViewModel.h"
 #import "TGMessageViewsView.h"
@@ -18,6 +19,9 @@
 static NSString *const TGMessageReactionCustomPrefix = @"◆";
 static NSString *const TGMessageReactionPaid = @"★";
 static NSString *const TGMessageReactionListSeparator = @"  ";
+static const NSTimeInterval TGMessageReactionInsertionDuration = 0.4;
+static const NSTimeInterval TGMessageReactionRemovalDuration = 0.2;
+static const NSTimeInterval TGMessageReactionArrivalDelay = 0.15;
 
 TGMessageReactionsMetrics TGMessageReactionsCurrentMetrics(void)
 {
@@ -274,12 +278,25 @@ static UIImage *TGMessageReactionEmojiImage(TGMessageReactionItem *item, CGFloat
     return TGEmojiImageOfSize(item.reaction, size);
 }
 
-static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessageReactionsStyle style, TGPresentation *presentation)
+static CGFloat TGMessageReactionPillHeight(void)
+{
+    return [TGPresentation brandedIOS6Style] ? 22.0f : TGMessageFontMetric(26.0f);
+}
+
+static CGRect TGMessageReactionPillIconFrame(void)
 {
     bool branded = [TGPresentation brandedIOS6Style];
-    CGFloat height = branded ? 22.0f : TGMessageFontMetric(26.0f);
-    CGFloat emojiSize = branded ? 16.0f : TGMessageFontMetric(20.0f);
-    CGFloat paddingLeft = branded ? 6.0f : TGMessageFontMetric(6.0f);
+    CGFloat side = branded ? 16.0f : TGMessageFontMetric(20.0f);
+    return CGRectMake(branded ? 6.0f : TGMessageFontMetric(6.0f), TGRetinaFloor((TGMessageReactionPillHeight() - side) / 2.0f), side, side);
+}
+
+static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessageReactionsStyle style, TGPresentation *presentation, bool iconHidden)
+{
+    bool branded = [TGPresentation brandedIOS6Style];
+    CGFloat height = TGMessageReactionPillHeight();
+    CGRect emojiRect = TGMessageReactionPillIconFrame();
+    CGFloat emojiSize = emojiRect.size.width;
+    CGFloat paddingLeft = emojiRect.origin.x;
     CGFloat paddingRight = branded ? 7.0f : TGMessageFontMetric(8.0f);
     CGFloat textSkip = branded ? 3.0f : TGMessageFontMetric(3.0f);
     UIFont *font = TGMediumSystemFontOfSize(branded ? 12.0f : TGMessageFontPointSize(13.0f));
@@ -295,7 +312,7 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
         cache.countLimit = 192;
     });
     NSString *geometryKey = [NSString stringWithFormat:@"%.2f|%.2f|%.2f|%.2f|%.2f|%.2f", font.pointSize, height, emojiSize, paddingLeft, paddingRight, textSkip];
-    NSString *cacheKey = [[NSString alloc] initWithFormat:@"%@|%@|%d|%d|%d|%@|%p|%d", item.reaction, countText, item.chosen ? 1 : 0, (int)style, branded ? 1 : 0, geometryKey, presentation, emojiImage != nil ? 1 : 0];
+    NSString *cacheKey = [[NSString alloc] initWithFormat:@"%@|%@|%d|%d|%d|%@|%p|%d|%d", item.reaction, countText, item.chosen ? 1 : 0, (int)style, branded ? 1 : 0, geometryKey, presentation, emojiImage != nil ? 1 : 0, iconHidden ? 1 : 0];
     UIImage *cached = [cache objectForKey:cacheKey];
     if (cached != nil)
         return cached;
@@ -338,7 +355,6 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
     }
     CGFloat textWidth = countLine == NULL ? 0.0f : CGCeil((CGFloat)CTLineGetTypographicBounds(countLine, NULL, NULL, NULL));
     CGSize size = CGSizeMake(CGCeil(paddingLeft + emojiSize + textSkip + textWidth + paddingRight), height);
-    CGRect emojiRect = CGRectMake(paddingLeft, TGRetinaFloor((height - emojiSize) / 2.0f), emojiSize, emojiSize);
     CGPoint countBaseline = CGPointMake(CGRectGetMaxX(emojiRect) + textSkip, TGRetinaFloor((height + font.capHeight) / 2.0f - font.ascender) + font.ascender);
 
     UIImage *image = OGPlatformRenderImage(size, 0.0f, false, ^(CGContextRef context)
@@ -358,11 +374,11 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
             CGContextFillPath(context);
         }
 
-        if (item.paid)
+        if (!iconHidden && item.paid)
             TGMessageReactionDrawPaidStar(context, CGRectInset(emojiRect, emojiSize * 0.06f, emojiSize * 0.06f), paidChosen ? [UIColor whiteColor] : nil);
-        else if (emojiImage != nil)
+        else if (!iconHidden && emojiImage != nil)
             OGPlatformDrawImageInRect(context, emojiImage, emojiRect);
-        else
+        else if (!iconHidden)
             TGMessageReactionDrawPlaceholder(context, emojiRect, placeholder);
 
         if (countLine != NULL)
@@ -379,6 +395,101 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
         [cache setObject:image forKey:cacheKey];
     return image;
 }
+
+@interface TGMessageReactionArrival ()
+{
+    int32_t _messageId;
+    int64_t _peerId;
+    bool _delivered;
+}
+
+@property (nonatomic, weak) TGMessageReactionButtonModel *button;
+
++ (TGMessageReactionArrival *)activeArrivalOfReaction:(NSString *)reaction messageId:(int32_t)messageId peerId:(int64_t)peerId;
+- (void)deliverIfPossible;
+
+@end
+
+@implementation TGMessageReactionArrival
+
++ (NSMutableArray *)activeArrivals
+{
+    static NSMutableArray *arrivals = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        arrivals = [[NSMutableArray alloc] init];
+    });
+    return arrivals;
+}
+
++ (TGMessageReactionArrival *)activeArrivalOfReaction:(NSString *)reaction messageId:(int32_t)messageId peerId:(int64_t)peerId
+{
+    NSString *key = [TGMessageReactionItem keyForReaction:reaction];
+    for (TGMessageReactionArrival *arrival in [self activeArrivals])
+    {
+        if (arrival->_messageId == messageId && arrival->_peerId == peerId && [[TGMessageReactionItem keyForReaction:arrival.reaction] isEqualToString:key])
+            return arrival;
+    }
+    return nil;
+}
+
++ (instancetype)arrivalOfReaction:(NSString *)reaction messageId:(int32_t)messageId peerId:(int64_t)peerId
+{
+    [[self activeArrivalOfReaction:reaction messageId:messageId peerId:peerId] finish];
+    TGMessageReactionArrival *arrival = [[TGMessageReactionArrival alloc] init];
+    arrival->_reaction = [reaction copy];
+    arrival->_messageId = messageId;
+    arrival->_peerId = peerId;
+    arrival->_iconHidden = true;
+    [[self activeArrivals] addObject:arrival];
+    return arrival;
+}
+
+- (void)setButton:(TGMessageReactionButtonModel *)button
+{
+    _button = button;
+    button.iconHidden = _iconHidden;
+}
+
+- (void)setIconHidden:(bool)iconHidden
+{
+    _iconHidden = iconHidden;
+    self.button.iconHidden = iconHidden;
+}
+
+- (UIView *)targetView
+{
+    return [self.button boundView];
+}
+
+- (CGRect)iconFrame
+{
+    return TGMessageReactionPillIconFrame();
+}
+
+- (void)deliverIfPossible
+{
+    if (_delivered || [self targetView] == nil)
+        return;
+    _delivered = true;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        if (self.targetReady != nil)
+            self.targetReady();
+    });
+}
+
+- (void)finish
+{
+    self.iconHidden = false;
+    self.targetReady = nil;
+    self.button.arrival = nil;
+    self.button = nil;
+    [[TGMessageReactionArrival activeArrivals] removeObjectIdenticalTo:self];
+}
+
+@end
 
 @interface TGMessageReactionButtonModel ()
 {
@@ -450,6 +561,21 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
         [_longPressRecognizer.view removeGestureRecognizer:_longPressRecognizer];
         [view addGestureRecognizer:_longPressRecognizer];
     }
+    [_arrival deliverIfPossible];
+}
+
+- (void)setArrival:(TGMessageReactionArrival *)arrival
+{
+    _arrival = arrival;
+    arrival.button = self;
+}
+
+- (void)setIconHidden:(bool)iconHidden
+{
+    if (_iconHidden == iconHidden)
+        return;
+    _iconHidden = iconHidden;
+    [self updateImage];
 }
 
 - (void)unbindView:(TGModernViewStorage *)viewStorage
@@ -467,7 +593,7 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
 - (void)updateImage
 {
     _imageScale = TGMessageFontScale();
-    UIImage *image = TGMessageReactionPillImage(_item, _style, _reactionPresentation);
+    UIImage *image = TGMessageReactionPillImage(_item, _style, _reactionPresentation, _iconHidden);
     self.image = image;
     self.frame = (CGRect){self.frame.origin, image.size};
 }
@@ -503,6 +629,7 @@ static UIImage *TGMessageReactionPillImage(TGMessageReactionItem *item, TGMessag
     NSString *_summary;
     NSString *_chosenReaction;
     bool _needsInitialPlacement;
+    NSArray *_insertedButtons;
 }
 
 @end
@@ -591,6 +718,13 @@ static bool TGMessageReactionsHiddenForPeerId(int64_t peerId)
     _summary = [summary copy];
     _chosenReaction = [chosenReaction copy];
 
+    NSArray *items = [TGMessageReactionItem itemsWithSummary:_summary chosenReaction:_chosenReaction];
+    NSMutableSet *previousKeys = [[NSMutableSet alloc] init];
+    for (TGMessageReactionButtonModel *button in _buttons)
+        [previousKeys addObject:[TGMessageReactionItem keyForReaction:button.item.reaction]];
+    if (container != nil)
+        [self animateRemovalOfButtonsMissingInItems:items];
+
     for (TGMessageReactionButtonModel *button in _buttons)
     {
         if ([parent containsSubmodel:button])
@@ -620,16 +754,22 @@ static bool TGMessageReactionsHiddenForPeerId(int64_t peerId)
     };
 
     NSMutableArray *buttons = [[NSMutableArray alloc] init];
-    for (TGMessageReactionItem *item in [TGMessageReactionItem itemsWithSummary:_summary chosenReaction:_chosenReaction])
+    NSMutableArray *insertedButtons = [[NSMutableArray alloc] init];
+    for (TGMessageReactionItem *item in items)
     {
         if (!item.paid && item.customEmojiId == 0 && [item.reaction hasPrefix:TGMessageReactionCustomPrefix])
             continue;
         TGMessageReactionButtonModel *button = [[TGMessageReactionButtonModel alloc] initWithItem:item style:_style presentation:_context.presentation pressed:pressed];
         button.longPressed = longPressed;
+        if (item.chosen)
+            button.arrival = [TGMessageReactionArrival activeArrivalOfReaction:item.reaction messageId:_messageId peerId:_peerId];
         [parent addSubmodel:button];
         [buttons addObject:button];
+        if (![previousKeys containsObject:[TGMessageReactionItem keyForReaction:item.reaction]])
+            [insertedButtons addObject:button];
     }
     _buttons = buttons;
+    _insertedButtons = container == nil ? nil : insertedButtons;
 
     _needsInitialPlacement = container != nil && _buttons.count != 0;
     if (_needsInitialPlacement)
@@ -644,6 +784,42 @@ static bool TGMessageReactionsHiddenForPeerId(int64_t peerId)
         [self bringToFrontInContainer:container];
     }
     return true;
+}
+
+- (void)animateRemovalOfButtonsMissingInItems:(NSArray *)items
+{
+    NSMutableSet *keys = [[NSMutableSet alloc] init];
+    for (TGMessageReactionItem *item in items)
+        [keys addObject:[TGMessageReactionItem keyForReaction:item.reaction]];
+    for (TGMessageReactionButtonModel *button in _buttons)
+    {
+        UIView *buttonView = [button boundView];
+        if (buttonView.superview == nil || button.hidden || [keys containsObject:[TGMessageReactionItem keyForReaction:button.item.reaction]])
+            continue;
+        UIImageView *imageView = [[UIImageView alloc] initWithImage:button.image];
+        imageView.frame = buttonView.frame;
+        [buttonView.superview addSubview:imageView];
+        [UIView animateWithDuration:TGMessageReactionRemovalDuration animations:^
+        {
+            imageView.transform = CGAffineTransformMakeScale(0.01f, 0.01f);
+            imageView.alpha = 0.0f;
+        } completion:^(__unused BOOL finished)
+        {
+            [imageView removeFromSuperview];
+        }];
+    }
+}
+
+- (void)animateInsertedButtons
+{
+    for (TGMessageReactionButtonModel *button in _insertedButtons)
+    {
+        CALayer *layer = [button boundView].layer;
+        NSTimeInterval delay = button.arrival == nil ? 0.0 : TGMessageReactionArrivalDelay;
+        TGReactionAnimateSpring(layer, @"transform.scale", @0.01f, @1.0f, TGReactionSpringDamping, TGMessageReactionInsertionDuration, delay);
+        TGReactionAnimateCurve(layer, @"opacity", @0.0f, @1.0f, TGMessageReactionRemovalDuration, delay, nil);
+    }
+    _insertedButtons = nil;
 }
 
 - (void)bringToFrontInContainer:(UIView *)container
@@ -703,9 +879,15 @@ static bool TGMessageReactionsHiddenForPeerId(int64_t peerId)
         _needsInitialPlacement = false;
         for (TGMessageReactionButtonModel *button in _buttons)
             button.alpha = 1.0f;
+        [self animateInsertedButtons];
     }
     else
         positionButtons();
+    if (layout != nil)
+    {
+        for (TGMessageReactionButtonModel *button in _buttons)
+            [button.arrival deliverIfPossible];
+    }
 }
 
 @end

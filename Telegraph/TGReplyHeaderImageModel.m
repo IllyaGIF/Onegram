@@ -5,11 +5,14 @@
 #import "TGSignalImageViewModel.h"
 
 #import "TGModernImageViewModel.h"
+#import "TGSpoilerThumbnail.h"
 
 #import "TGPresentation.h"
 
 @interface TGReplyHeaderImageModel ()
 {
+    SSignal *(^_imageSignalGenerator)();
+    NSString *_imageSignalIdentifier;
 }
 
 @end
@@ -21,6 +24,8 @@
     self = [super initWithPeer:peer incoming:incoming text:text truncateTextInTheMiddle:truncateTextInTheMiddle textColor:incoming ? presentation.pallete.chatIncomingSubtextColor : presentation.pallete.chatOutgoingSubtextColor leftInset:44.0f system:system presentation:presentation];
     if (self != nil)
     {
+        _imageSignalGenerator = [imageSignalGenerator copy];
+        _imageSignalIdentifier = imageSignalIdentifier;
         if (imageSignalGenerator != nil) {
             _imageModel = [[TGSignalImageViewModel alloc] init];
             [_imageModel setSignalGenerator:imageSignalGenerator identifier:imageSignalIdentifier];
@@ -37,6 +42,17 @@
         }
     }
     return self;
+}
+
+- (void)coverThumbnailWithSpoiler
+{
+    SSignal *(^imageSignalGenerator)() = _imageSignalGenerator;
+    if (imageSignalGenerator == nil)
+        return;
+    [_imageModel setSignalGenerator:^SSignal *
+    {
+        return [TGSpoilerThumbnail coveredThumbnailSignal:imageSignalGenerator() size:CGSizeMake(33.0f, 33.0f) cornerRadius:[TGReplyHeaderModel thumbnailCornerRadius]];
+    } identifier:[_imageSignalIdentifier stringByAppendingString:@"-spoiler"]];
 }
 
 - (void)bindSpecialViewsToContainer:(UIView *)container viewStorage:(TGModernViewStorage *)viewStorage atItemPosition:(CGPoint)itemPosition

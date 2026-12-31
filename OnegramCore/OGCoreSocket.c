@@ -213,6 +213,23 @@ static void OGCoreResolverUnlink(OGCoreResolverJob *job)
     job->next = NULL;
 }
 
+int OGCoreSocketHasNetwork(void)
+{
+    struct ifaddrs *list = NULL;
+    int found = 0;
+    if (getifaddrs(&list) != 0) return 1;
+    for (struct ifaddrs *item = list; item && !found; item = item->ifa_next) {
+        if (!item->ifa_addr || !item->ifa_name || !(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
+        if (strncmp(item->ifa_name, "utun", 4) == 0 || strncmp(item->ifa_name, "awdl", 4) == 0 || strncmp(item->ifa_name, "llw", 3) == 0) continue;
+        if (item->ifa_addr->sa_family == AF_INET)
+            found = ntohl(((const struct sockaddr_in *)item->ifa_addr)->sin_addr.s_addr) >> 16 != 0xa9fe;
+        else if (item->ifa_addr->sa_family == AF_INET6)
+            found = !IN6_IS_ADDR_LINKLOCAL(&((const struct sockaddr_in6 *)item->ifa_addr)->sin6_addr);
+    }
+    freeifaddrs(list);
+    return found;
+}
+
 static void *OGCoreResolverWork(void *context)
 {
     OGCoreResolverJob *job = context;

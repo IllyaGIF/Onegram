@@ -17,10 +17,12 @@ FOUNDATION_EXPORT UIImage *OGPlatformRenderImage(CGSize size, CGFloat scale, BOO
 FOUNDATION_EXPORT void OGPlatformDrawImageInRect(CGContextRef context, UIImage *image, CGRect rect);
 FOUNDATION_EXPORT void OGPlatformDrawVerticalGradient(CGContextRef context, CGRect rect, UIColor *topColor, UIColor *bottomColor);
 FOUNDATION_EXPORT void OGPlatformDrawGradient(CGContextRef context, CGPoint start, CGPoint end, NSArray *colors, const CGFloat *locations);
+FOUNDATION_EXPORT void OGPlatformDrawStretchableImage(UIImage *image, CGRect rect, CGBlendMode blendMode);
 FOUNDATION_EXPORT NSInteger OGPlatformArtworkDensity(void);
 FOUNDATION_EXPORT UIImage *OGPlatformArtworkFromFile(NSString *path, NSInteger density);
 FOUNDATION_EXPORT UIImage *OGPlatformBundledArtwork(NSString *name, NSString *type, NSString *directory, NSInteger density);
 FOUNDATION_EXPORT UIImage *OGPlatformImageFromData(NSData *data);
+FOUNDATION_EXPORT UIImage *OGPlatformImageFromCachedFile(NSString *path);
 FOUNDATION_EXPORT UIImage *OGPlatformThumbnailFromImageData(NSData *data, CGSize maximumSize);
 FOUNDATION_EXPORT UIImage *OGPlatformDecodeImageData(NSData *data, CGSize maximumPixelSize, NSInteger priority, bool (^isCancelled)(void));
 FOUNDATION_EXPORT UIImage *OGPlatformDecodeImageWithBlock(UIImage *(^decode)(void), CGSize maximumPixelSize, NSInteger priority, bool (^isCancelled)(void));

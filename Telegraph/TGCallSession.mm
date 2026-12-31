@@ -1,4 +1,5 @@
 #import "TGCallSession.h"
+#import "TGRingtoneStore.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -957,31 +958,12 @@ static void signalBarsCallback(tgvoip::VoIPController *controller, int bars)
                      }
                  }
                  
-                 NSData *phoneCallsP2PContactsData = [TGDatabaseInstance() customProperty:@"phoneCallsP2PContacts"];
-                 int32_t phoneCallsP2PContacts = 0;
-                 if (phoneCallsP2PContactsData.length == 4) {
-                     [phoneCallsP2PContactsData getBytes:&phoneCallsP2PContacts];
-                 }
-                 
-                 int32_t defaultMode = phoneCallsP2PContacts ? 3 : 2;
-                 int32_t p2pMode = TGAppDelegateInstance.callsP2PMode;
-                 if (p2pMode == 0)
-                     p2pMode = defaultMode;
-                 
-                 bool allowP2P = false;
-                 switch (p2pMode)
-                 {
-                     case 0:
-                         allowP2P = [TGDatabaseInstance() uidIsRemoteContact:state.peerId];
-                         break;
-                         
-                     case 2:
-                         allowP2P = true;
-                         break;
-                         
-                     default:
-                         break;
-                 }
+                 bool allowP2P = state.connection.transport.allowsPeerToPeer;
+                 int32_t localP2PMode = TGAppDelegateInstance.callsP2PMode;
+                 if (localP2PMode == 1)
+                     allowP2P = false;
+                 else if (localP2PMode == 3)
+                     allowP2P = allowP2P && [TGDatabaseInstance() uidIsRemoteContact:state.peerId];
                  
                  controller.controller->SetConfig(config);
                  
@@ -1373,7 +1355,7 @@ static void signalBarsCallback(tgvoip::VoIPController *controller, int bars)
         }
         
         if (soundId > 0)
-            OGPlatformSetLocalNotificationSoundName(notification, [[NSString alloc] initWithFormat:@"%d.m4a", soundId]);
+            OGPlatformSetLocalNotificationSoundName(notification, [TGRingtoneStore notificationSoundNameForSoundId:soundId]);
         
 #ifdef INTERNAL_RELEASE
         text = [@"[L] " stringByAppendingString:text];

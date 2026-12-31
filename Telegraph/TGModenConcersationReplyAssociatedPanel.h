@@ -18,6 +18,8 @@
 @property (nonatomic, copy) void (^pressed)();
 @property (nonatomic, copy) void (^dismiss)();
 
+- (void)scheduleOptionsHint;
+
 - (instancetype)initWithMessage:(TGMessage *)message;
 
 - (void)updateMessage:(TGMessage *)message;

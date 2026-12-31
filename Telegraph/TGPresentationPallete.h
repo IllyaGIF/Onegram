@@ -216,6 +216,12 @@ COLOR menuDestructiveColor;
 COLOR menuSpinnerColor;
 COLOR menuSectionHeaderBackgroundColor;
 
+COLOR accentContainerColor;
+COLOR accentContainerTextColor;
+COLOR secondaryContainerColor;
+COLOR secondaryContainerTextColor;
+COLOR raisedSurfaceColor;
+
 + (bool)hasWallpaper;
 
 @end

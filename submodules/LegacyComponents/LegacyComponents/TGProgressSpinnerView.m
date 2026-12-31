@@ -3,6 +3,22 @@
 #import "LegacyComponentsInternal.h"
 #import <QuartzCore/QuartzCore.h>
 
+#import "../../../OnegramPlatform/OGPlatformGraphics.h"
+#import "../../../OnegramPlatform/OGPlatformMaterial.h"
+
+static bool TGProgressUsesMaterialLoading(void)
+{
+    id<LegacyComponentsGlobalsProvider> provider = [LegacyComponentsGlobals provider];
+    return [provider respondsToSelector:@selector(prefersMaterialProgress)] && [provider prefersMaterialProgress] && OGPlatformMaterialLoadingSupported();
+}
+
+static CAShapeLayer *TGProgressMaterialLoadingLayer(void)
+{
+    CAShapeLayer *layer = [CAShapeLayer layer];
+    OGCompatLayerSetContentsScale(layer, [UIScreen mainScreen].scale);
+    return layer;
+}
+
 @interface TGProgressSpinnerViewInternal : UIView
 
 @property (nonatomic, copy) void (^onDraw)(void);
@@ -19,6 +35,7 @@
 {
     UIImageView *_arcView;
     TGProgressSpinnerViewInternal *_internalView;
+    CAShapeLayer *_materialLayer;
     
     bool _progressing;
 }
@@ -62,7 +79,16 @@
             UIGraphicsEndImageContext();
         
         _arcView = [[UIImageView alloc] initWithFrame:self.bounds];
-        _arcView.image = arcImage;
+        if (TGProgressUsesMaterialLoading())
+        {
+            CGSize materialSize = self.bounds.size;
+            _materialLayer = TGProgressMaterialLoadingLayer();
+            OGPlatformConfigureMaterialLoadingLayer(_materialLayer, materialSize, light ? UIColorRGB(0x5a5a5a) : [UIColor whiteColor]);
+            _materialLayer.position = CGPointMake(materialSize.width / 2.0f, materialSize.height / 2.0f);
+            [_arcView.layer addSublayer:_materialLayer];
+        }
+        else
+            _arcView.image = arcImage;
         _arcView.hidden = true;
         [self addSubview:_arcView];
         
@@ -76,6 +102,12 @@
 - (void)setProgress {
     _arcView.hidden = false;
     _progressing = true;
+    
+    if (_materialLayer != nil)
+    {
+        OGPlatformSetMaterialLoadingAnimated(_materialLayer, self.bounds.size, true);
+        return;
+    }
     
     CABasicAnimation *rotationAnimation;
     rotationAnimation = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
@@ -336,6 +368,8 @@ static const CFTimeInterval TGActivityIndicatorRevolutionDuration = 0.8;
     BOOL _animating;
     CALayer *_spokesLayer;
     CGSize _spokesSize;
+    CAShapeLayer *_materialLayer;
+    bool _materialAnimating;
 }
 
 - (instancetype)initWithActivityIndicatorStyle:(UIActivityIndicatorViewStyle)style
@@ -351,8 +385,16 @@ static const CFTimeInterval TGActivityIndicatorRevolutionDuration = 0.8;
         self.opaque = NO;
         self.userInteractionEnabled = NO;
         self.hidden = YES;
-        _spokesLayer = [CALayer layer];
-        [self.layer addSublayer:_spokesLayer];
+        if (TGProgressUsesMaterialLoading())
+        {
+            _materialLayer = TGProgressMaterialLoadingLayer();
+            [self.layer addSublayer:_materialLayer];
+        }
+        else
+        {
+            _spokesLayer = [CALayer layer];
+            [self.layer addSublayer:_spokesLayer];
+        }
     }
     return self;
 }
@@ -365,6 +407,7 @@ static const CFTimeInterval TGActivityIndicatorRevolutionDuration = 0.8;
     [CATransaction setDisableActions:true];
     _spokesLayer.bounds = CGRectMake(0.0f, 0.0f, bounds.size.width, bounds.size.height);
     _spokesLayer.position = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    _materialLayer.position = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     [CATransaction commit];
     if (!CGSizeEqualToSize(_spokesSize, bounds.size))
         [self updateSpokesImage];
@@ -374,6 +417,13 @@ static const CFTimeInterval TGActivityIndicatorRevolutionDuration = 0.8;
 {
     CGSize size = self.bounds.size;
     _spokesSize = size;
+    if (_materialLayer != nil)
+    {
+        OGPlatformConfigureMaterialLoadingLayer(_materialLayer, size, _color);
+        _materialAnimating = false;
+        [self updateStepAnimation];
+        return;
+    }
     if (size.width < 1.0f || size.height < 1.0f)
     {
         _spokesLayer.contents = nil;
@@ -430,6 +480,15 @@ static const CFTimeInterval TGActivityIndicatorRevolutionDuration = 0.8;
 - (void)updateStepAnimation
 {
     bool shouldRun = _animating && self.window != nil;
+    if (_materialLayer != nil)
+    {
+        if (_materialAnimating != shouldRun)
+        {
+            _materialAnimating = shouldRun;
+            OGPlatformSetMaterialLoadingAnimated(_materialLayer, self.bounds.size, shouldRun);
+        }
+        return;
+    }
     bool running = [_spokesLayer animationForKey:TGActivityIndicatorStepAnimationKey] != nil;
     if (shouldRun && !running)
     {

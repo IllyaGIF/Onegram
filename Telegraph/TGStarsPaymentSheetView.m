@@ -118,7 +118,7 @@ static CGFloat TGStarsPaymentLayoutLabel(UILabel *label, CGFloat width, CGFloat 
     UILabel *_prefixLabel;
     UIImageView *_starView;
     UILabel *_starsLabel;
-    UIActivityIndicatorView *_progressView;
+    TGActivityIndicatorView *_progressView;
 }
 
 - (instancetype)initWithPallete:(TGPresentationPallete *)pallete;
@@ -142,7 +142,7 @@ static CGFloat TGStarsPaymentLayoutLabel(UILabel *label, CGFloat width, CGFloat 
         [self addSubview:_prefixLabel];
         [self addSubview:_starView];
         [self addSubview:_starsLabel];
-        _progressView = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+        _progressView = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
         _progressView.userInteractionEnabled = false;
         [self addSubview:_progressView];
         self.isAccessibilityElement = true;

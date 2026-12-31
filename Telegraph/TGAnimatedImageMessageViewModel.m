@@ -137,6 +137,7 @@
 
 - (void)updateMessage:(TGMessage *)message viewStorage:(TGModernViewStorage *)viewStorage sizeUpdated:(bool *)sizeUpdated
 {
+    bool wasCoveredBySpoiler = [self isMediaCoveredBySpoiler];
     [super updateMessage:message viewStorage:viewStorage sizeUpdated:sizeUpdated];
     
     int64_t previousDocumentId = _document.documentId;
@@ -198,6 +199,9 @@
     if ([self.imageModel boundView] != nil && _context.autoplayAnimations && _mediaIsAvailable && _activatedMedia && _document.documentId != previousDocumentId) {
         [self activateMediaPlayback];
     }
+    
+    if (wasCoveredBySpoiler && ![self isMediaCoveredBySpoiler] && _boundToContainer)
+        [self resumeInlineMedia];
     
     [self updateImageOverlay:false];
     
@@ -289,6 +293,9 @@
 
 - (void)activateMediaPlayback
 {
+    if ([self isMediaCoveredBySpoiler])
+        return;
+    
     _activatedMedia = true;
     [self updateImageOverlay:false];
     
@@ -385,7 +392,7 @@
 
 - (bool)isPreviewableAtPoint:(CGPoint)point
 {
-    if (self.isSecret)
+    if (self.isSecret || [self isMediaCoveredBySpoiler])
         return false;
     
     return CGRectContainsPoint(self.imageModel.frame, point);

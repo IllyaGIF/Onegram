@@ -1,6 +1,8 @@
 #include "platform/intl_format.h"
 
 #include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__APPLE__) || defined(__ANDROID__)
@@ -26,6 +28,8 @@ typedef int32_t UCalendarType;
 typedef int32_t UDateTimePatternMatchOptions;
 struct UParseError;
 struct UNumberingSystem;
+struct UBreakIterator;
+typedef int32_t UBreakIteratorType;
 struct UEnumeration;
 struct UFieldPosition {
     int32_t field;
@@ -34,12 +38,17 @@ struct UFieldPosition {
 };
 
 void u_getVersion(UVersionInfo versionArray);
+UBreakIterator* ubrk_open(UBreakIteratorType type, const char* locale, const UChar* text, int32_t length, UErrorCode* status);
+void ubrk_close(UBreakIterator* iterator);
+int32_t ubrk_next(UBreakIterator* iterator);
+int32_t ubrk_getRuleStatus(UBreakIterator* iterator);
 UNumberFormat* unum_open(UNumberFormatStyle style, const UChar* pattern, int32_t patternLength, const char* locale, UParseError* parseError, UErrorCode* status);
 void unum_close(UNumberFormat* format);
 void unum_setAttribute(UNumberFormat* format, UNumberFormatAttribute attribute, int32_t value);
 void unum_setTextAttribute(UNumberFormat* format, UNumberFormatTextAttribute tag, const UChar* value, int32_t length, UErrorCode* status);
 int32_t unum_formatDouble(const UNumberFormat* format, double number, UChar* result, int32_t capacity, UFieldPosition* position, UErrorCode* status);
 int32_t unum_formatDecimal(const UNumberFormat* format, const char* number, int32_t length, UChar* result, int32_t capacity, UFieldPosition* position, UErrorCode* status);
+void unum_setSymbol(UNumberFormat* format, UNumberFormatSymbol symbol, const UChar* value, int32_t length, UErrorCode* status);
 int32_t unum_getSymbol(const UNumberFormat* format, UNumberFormatSymbol symbol, UChar* buffer, int32_t capacity, UErrorCode* status);
 int32_t unum_countAvailable();
 const char* unum_getAvailable(int32_t index);
@@ -66,6 +75,7 @@ void udatpg_close(UDateTimePatternGenerator* generator);
 int32_t udatpg_getBestPatternWithOptions(UDateTimePatternGenerator* generator, const UChar* skeleton, int32_t length, UDateTimePatternMatchOptions options, UChar* pattern, int32_t capacity, UErrorCode* status);
 }
 #elif defined(__linux__)
+#include <unicode/ubrk.h>
 #include <unicode/ucal.h>
 #include <unicode/ucurr.h>
 #include <unicode/udat.h>
@@ -82,6 +92,9 @@ namespace mh::platform {
 
 namespace {
 
+constexpr int32_t kWordIterator = 1;
+constexpr int32_t kSentenceIterator = 3;
+constexpr int32_t kWordWithoutLetters = 100;
 constexpr int32_t kDecimalStyle = 1;
 constexpr int32_t kCurrencyStyle = 2;
 constexpr int32_t kPercentStyle = 3;
@@ -105,14 +118,52 @@ constexpr int32_t kGregorianCalendar = 1;
 constexpr int32_t kIntegerField = 0;
 constexpr int32_t kGroupingSeparatorField = 6;
 constexpr int32_t kGroupingSeparatorSymbol = 1;
+constexpr int32_t kZeroDigitSymbol = 4;
 constexpr int32_t kMonetaryGroupingSeparatorSymbol = 17;
 constexpr int32_t kInfinitySymbol = 14;
 constexpr int32_t kNaNSymbol = 15;
 constexpr int32_t kAutomaticMinimumGrouping = -2;
-constexpr u32 kMinimumVersion = 49;
+constexpr u32 kMinimumNumberVersion = 48;
+constexpr u32 kMinimumDateVersion = 49;
+constexpr u32 kCompleteNumberVersion = 49;
+constexpr u32 kCurrentNotANumberVersion = 50;
+constexpr double kExactDecimalLimit = 1e15;
 constexpr int32_t kMatchHourFieldLength = 1 << 11;
 constexpr int32_t kNumberFields = 11;
 constexpr double kEarliestDate = -8.64e15;
+
+struct NotANumberWord {
+    const char* locale;
+    const UChar* word;
+};
+
+constexpr NotANumberWord kCurrentNotANumberWords[] = {
+    { "am", u"በቁጥር\u00a0ሊገለጽ\u00a0የማይችል" },
+    { "ar", u"ليس\u00a0رقمًا" },
+    { "dz", u"ཨང་མད" },
+    { "ga", u"Nuimh" },
+    { "gu", u"NaN" },
+    { "hy", u"ՈչԹ" },
+    { "is", u"NaN" },
+    { "ja", u"NaN" },
+    { "ka", u"არ\u00a0არის\u00a0რიცხვი" },
+    { "kk", u"сан\u00a0емес" },
+    { "kn", u"NaN" },
+    { "ky", u"сан\u00a0эмес" },
+    { "lo", u"ບໍ່\u200bແມ່ນ\u200bໂຕ\u200bເລກ" },
+    { "lt", u"NaN" },
+    { "lv", u"NS" },
+    { "mr", u"NaN" },
+    { "ru", u"не\u00a0число" },
+    { "so", u"MaL" },
+    { "sv", u"NaN" },
+    { "ta", u"NaN" },
+    { "tk", u"san\u00a0däl" },
+    { "to", u"TF" },
+    { "uk", u"NaN" },
+    { "uz_Cyrl", u"ҳақиқий\u00a0сон\u00a0эмас" },
+    { "uz", u"son\u00a0emas" },
+};
 
 struct Library {
     decltype(&u_getVersion) getVersion { nullptr };
@@ -123,6 +174,7 @@ struct Library {
     decltype(&unum_formatDouble) numberFormat { nullptr };
     decltype(&unum_formatDecimal) numberFormatDecimal { nullptr };
     decltype(&unum_getSymbol) numberSymbol { nullptr };
+    decltype(&unum_setSymbol) numberSetSymbol { nullptr };
     decltype(&unum_countAvailable) numberCount { nullptr };
     decltype(&unum_getAvailable) numberAvailable { nullptr };
     decltype(&ucurr_getDefaultFractionDigits) currencyDigits { nullptr };
@@ -146,7 +198,13 @@ struct Library {
     decltype(&udatpg_open) generatorOpen { nullptr };
     decltype(&udatpg_close) generatorClose { nullptr };
     decltype(&udatpg_getBestPatternWithOptions) generatorBestPattern { nullptr };
+    decltype(&ubrk_open) breaksOpen { nullptr };
+    decltype(&ubrk_close) breaksClose { nullptr };
+    decltype(&ubrk_next) breaksNext { nullptr };
+    decltype(&ubrk_getRuleStatus) breaksStatus { nullptr };
     u32 version { 0 };
+    bool breaks { false };
+    bool numberingSystems { false };
     bool numbers { false };
     bool dates { false };
 };
@@ -171,12 +229,15 @@ void load()
 #endif
     if (!handle || !resolve(handle, "u_getVersion", library.getVersion))
         return;
+    library.breaks = resolve(handle, "ubrk_open", library.breaksOpen) && resolve(handle, "ubrk_close", library.breaksClose)
+        && resolve(handle, "ubrk_next", library.breaksNext) && resolve(handle, "ubrk_getRuleStatus", library.breaksStatus);
     library.numbers = resolve(handle, "unum_open", library.numberOpen) && resolve(handle, "unum_close", library.numberClose)
         && resolve(handle, "unum_setAttribute", library.numberSetAttribute) && resolve(handle, "unum_setTextAttribute", library.numberSetText)
         && resolve(handle, "unum_formatDouble", library.numberFormat) && resolve(handle, "unum_formatDecimal", library.numberFormatDecimal)
-        && resolve(handle, "unum_getSymbol", library.numberSymbol) && resolve(handle, "unum_countAvailable", library.numberCount)
-        && resolve(handle, "unum_getAvailable", library.numberAvailable) && resolve(handle, "ucurr_getDefaultFractionDigits", library.currencyDigits)
-        && resolve(handle, "unumsys_open", library.systemOpen) && resolve(handle, "unumsys_close", library.systemClose)
+        && resolve(handle, "unum_getSymbol", library.numberSymbol) && resolve(handle, "unum_setSymbol", library.numberSetSymbol)
+        && resolve(handle, "unum_countAvailable", library.numberCount)
+        && resolve(handle, "unum_getAvailable", library.numberAvailable) && resolve(handle, "ucurr_getDefaultFractionDigits", library.currencyDigits);
+    library.numberingSystems = resolve(handle, "unumsys_open", library.systemOpen) && resolve(handle, "unumsys_close", library.systemClose)
         && resolve(handle, "unumsys_getName", library.systemName);
     library.dates = resolve(handle, "udat_open", library.dateOpen) && resolve(handle, "udat_close", library.dateClose)
         && resolve(handle, "udat_format", library.dateFormat) && resolve(handle, "udat_toPattern", library.datePattern)
@@ -190,11 +251,9 @@ void load()
         && resolve(handle, "udatpg_getBestPatternWithOptions", library.generatorBestPattern);
     UVersionInfo version {};
     library.getVersion(version);
-    library.version = version[0];
-    if (library.version < kMinimumVersion) {
-        library.numbers = false;
-        library.dates = false;
-    }
+    library.version = version[0] < 10 ? version[0] * 10u + version[1] : version[0];
+    library.numbers = library.numbers && library.version >= kMinimumNumberVersion;
+    library.dates = library.dates && library.version >= kMinimumDateVersion;
 }
 
 #else
@@ -202,6 +261,11 @@ void load()
 void load()
 {
     library.getVersion = &u_getVersion;
+    library.breaksOpen = &ubrk_open;
+    library.breaksClose = &ubrk_close;
+    library.breaksNext = &ubrk_next;
+    library.breaksStatus = &ubrk_getRuleStatus;
+    library.breaks = true;
     library.numberOpen = &unum_open;
     library.numberClose = &unum_close;
     library.numberSetAttribute = &unum_setAttribute;
@@ -209,12 +273,14 @@ void load()
     library.numberFormat = &unum_formatDouble;
     library.numberFormatDecimal = &unum_formatDecimal;
     library.numberSymbol = &unum_getSymbol;
+    library.numberSetSymbol = &unum_setSymbol;
     library.numberCount = &unum_countAvailable;
     library.numberAvailable = &unum_getAvailable;
     library.currencyDigits = &ucurr_getDefaultFractionDigits;
     library.systemOpen = &unumsys_open;
     library.systemClose = &unumsys_close;
     library.systemName = &unumsys_getName;
+    library.numberingSystems = true;
     library.dateOpen = &udat_open;
     library.dateClose = &udat_close;
     library.dateFormat = &udat_format;
@@ -235,8 +301,8 @@ void load()
     UVersionInfo version {};
     u_getVersion(version);
     library.version = version[0];
-    library.numbers = library.version >= kMinimumVersion;
-    library.dates = library.version >= kMinimumVersion;
+    library.numbers = library.version >= kMinimumNumberVersion;
+    library.dates = library.version >= kMinimumDateVersion;
 }
 
 #endif
@@ -265,7 +331,7 @@ i32 icuLength(usize length)
 template <typename Produce> bool produceText(Vector<u16>& result, Produce produce)
 {
     result.clear();
-    UErrorCode status = 0;
+    UErrorCode status {};
     u16 buffer[128];
     const i32 length = produce(reinterpret_cast<UChar*>(buffer), static_cast<i32>(sizeof(buffer) / sizeof(buffer[0])), &status);
     if (length < 0)
@@ -274,7 +340,7 @@ template <typename Produce> bool produceText(Vector<u16>& result, Produce produc
         result.append(buffer, static_cast<usize>(length));
         return true;
     }
-    status = 0;
+    status = {};
     u16* storage = result.appendUninitialized(static_cast<usize>(length) + 1);
     const i32 written = produce(reinterpret_cast<UChar*>(storage), length + 1, &status);
     if (failed(status) || written != length) {
@@ -437,6 +503,9 @@ bool numberFormatSupports(const NumberFormatOptions& options)
     const Library& library = icu();
     if (!library.numbers)
         return false;
+    if (library.version < kCompleteNumberVersion
+        && (options.maximumSignificantDigits || (options.style != NumberFormatStyle::Decimal && options.style != NumberFormatStyle::Percent)))
+        return false;
     if ((options.style == NumberFormatStyle::CurrencyCode || options.style == NumberFormatStyle::CurrencyName) && library.version < 49)
         return false;
     if (options.style == NumberFormatStyle::CurrencyAccounting && library.version < 53)
@@ -469,7 +538,9 @@ bool defaultNumberingSystem(const char* locale, char (&name)[16])
 {
     if (!icu().numbers)
         return false;
-    UErrorCode status = 0;
+    if (!library.numberingSystems)
+        return false;
+    UErrorCode status {};
     UNumberingSystem* system = library.systemOpen(locale, &status);
     if (!system || failed(status)) {
         if (system)
@@ -489,21 +560,43 @@ int currencyDigits(const u16* currency)
 {
     if (!icu().numbers)
         return -1;
-    UErrorCode status = 0;
+    UErrorCode status {};
     const i32 digits = library.currencyDigits(icuText(currency), &status);
     return failed(status) ? -1 : digits;
+}
+
+static const UChar* currentNotANumberWord(const char* locale)
+{
+    for (const NotANumberWord& entry : kCurrentNotANumberWords) {
+        const usize length = strlen(entry.locale);
+        if (!strncmp(locale, entry.locale, length) && (!locale[length] || locale[length] == '_' || locale[length] == '@'))
+            return entry.word;
+    }
+    return nullptr;
 }
 
 NumberFormatter* openNumberFormatter(const NumberFormatOptions& options)
 {
     if (!numberFormatSupports(options))
         return nullptr;
-    UErrorCode status = 0;
+    UErrorCode status {};
     UNumberFormat* handle = library.numberOpen(static_cast<UNumberFormatStyle>(numberStyle(options.style)), nullptr, 0, options.locale, nullptr, &status);
     if (!handle || failed(status)) {
         if (handle)
             library.numberClose(handle);
         return nullptr;
+    }
+    if (!library.numberingSystems) {
+        UChar zero[4] {};
+        library.numberSymbol(handle, static_cast<UNumberFormatSymbol>(kZeroDigitSymbol), zero, 4, &status);
+        if (failed(status) || zero[0] != '0') {
+            library.numberClose(handle);
+            return nullptr;
+        }
+    }
+    if (library.version < kCurrentNotANumberVersion) {
+        if (const UChar* word = currentNotANumberWord(options.locale))
+            library.numberSetSymbol(handle, static_cast<UNumberFormatSymbol>(kNaNSymbol), word, -1, &status);
     }
     if (options.currency)
         library.numberSetText(handle, static_cast<UNumberFormatTextAttribute>(kCurrencyCode), icuText(options.currency), 3, &status);
@@ -557,6 +650,16 @@ void closeNumberFormatter(NumberFormatter* formatter)
 bool formatNumber(const NumberFormatter* formatter, double value, Vector<u16>& result, Vector<FormatField>* fields)
 {
     const bool finite = value == value && value - value == 0;
+    if (finite && library.version < kCompleteNumberVersion && (value >= kExactDecimalLimit || value <= -kExactDecimalLimit)) {
+        char digits[32];
+        int length = 0;
+        for (int precision = 15; precision <= 17; ++precision) {
+            length = snprintf(digits, sizeof(digits), "%.*e", precision - 1, value);
+            if (strtod(digits, nullptr) == value)
+                break;
+        }
+        return formatDecimal(formatter, digits, static_cast<usize>(length), result, fields);
+    }
     return formatFields(formatter, finite, result, fields, [&](UChar* buffer, i32 capacity, UFieldPosition* position, UErrorCode* status) {
         return library.numberFormat(formatter->handle, value, buffer, capacity, position, status);
     });
@@ -593,7 +696,7 @@ bool defaultCalendar(const char* locale, char (&name)[32])
 {
     if (!icu().dates)
         return false;
-    UErrorCode status = 0;
+    UErrorCode status {};
     UCalendar* calendar = library.calendarOpen(u"UTC", 3, locale, static_cast<UCalendarType>(kTraditionalCalendar), &status);
     if (!calendar || failed(status)) {
         if (calendar)
@@ -613,7 +716,7 @@ bool bestDatePattern(const char* locale, const u16* skeleton, usize length, Vect
 {
     if (!icu().dates)
         return false;
-    UErrorCode status = 0;
+    UErrorCode status {};
     UDateTimePatternGenerator* generator = library.generatorOpen(locale, &status);
     if (!generator || failed(status)) {
         if (generator)
@@ -632,7 +735,7 @@ bool styleDatePattern(const char* locale, int dateStyle, int timeStyle, Vector<u
 {
     if (!icu().dates)
         return false;
-    UErrorCode status = 0;
+    UErrorCode status {};
     UDateFormat* format = library.dateOpen(static_cast<UDateFormatStyle>(timeStyle < 0 ? kNoDateStyle : timeStyle),
         static_cast<UDateFormatStyle>(dateStyle < 0 ? kNoDateStyle : dateStyle), locale, u"UTC", 3, nullptr, 0, &status);
     if (!format || failed(status)) {
@@ -651,7 +754,7 @@ bool timeZoneIdentifier(const u16* name, usize length, Vector<u16>& identifier)
 {
     if (!icu().dates)
         return false;
-    UErrorCode status = 0;
+    UErrorCode status {};
     UEnumeration* zones = library.zonesOpen(&status);
     if (!zones || failed(status)) {
         if (zones)
@@ -686,7 +789,7 @@ DateFormatter* openDateFormatter(const char* locale, const u16* pattern, usize p
 {
     if (!icu().dates)
         return nullptr;
-    UErrorCode status = 0;
+    UErrorCode status {};
     UDateFormat* handle = library.dateOpen(static_cast<UDateFormatStyle>(kPatternStyle), static_cast<UDateFormatStyle>(kPatternStyle), locale,
         icuText(timeZone), icuLength(timeZoneLength), icuText(pattern), icuLength(patternLength), &status);
     if (!handle || failed(status)) {
@@ -737,6 +840,24 @@ bool formatDate(const DateFormatter* formatter, double time, Vector<u16>& result
         if (position.endIndex > position.beginIndex)
             positions->push({ fields[index], position.beginIndex, position.endIndex });
     }
+    return true;
+}
+
+bool segmentText(const char* locale, bool sentences, const u16* text, usize length, Vector<u32>& segments)
+{
+    const Library& library = icu();
+    if (!library.breaks || length > INT32_MAX / 2)
+        return false;
+    UErrorCode status {};
+    auto* iterator = library.breaksOpen(static_cast<UBreakIteratorType>(sentences ? kSentenceIterator : kWordIterator), locale, icuText(text), static_cast<int32_t>(length), &status);
+    if (!iterator || failed(status)) {
+        if (iterator)
+            library.breaksClose(iterator);
+        return false;
+    }
+    for (int32_t end = library.breaksNext(iterator); end > 0; end = library.breaksNext(iterator))
+        segments.push(static_cast<u32>(end) << 1 | (!sentences && library.breaksStatus(iterator) >= kWordWithoutLetters ? 1 : 0));
+    library.breaksClose(iterator);
     return true;
 }
 
@@ -841,6 +962,11 @@ void closeDateFormatter(DateFormatter*)
 }
 
 bool formatDate(const DateFormatter*, double, Vector<u16>&, const i32*, usize, Vector<FormatField>*)
+{
+    return false;
+}
+
+bool segmentText(const char*, bool, const u16*, usize, Vector<u32>&)
 {
     return false;
 }

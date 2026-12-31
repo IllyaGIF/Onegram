@@ -20,6 +20,7 @@
 #import "TGNavigationBar.h"
 #import "TGModernBarButton.h"
 #import "TGMediaPickerToolbarView.h"
+#import "TGSecretTimerMenu.h"
 #import "TGMediaAssetsTipView.h"
 
 #import "TGMediaAsset+TGMediaEditableItem.h"
@@ -345,7 +346,7 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                 [strongSelf setupTooltip:[strongSelf->_toolbarView convertRect:strongSelf->_toolbarView.centerButton.frame toView:strongSelf.view]];
         }]];
         
-        if (intent == TGMediaAssetsControllerSendMediaIntent || intent == TGMediaAssetsControllerSetProfilePhotoIntent || intent == TGMediaAssetsControllerPassportIntent || intent == TGMediaAssetsControllerPassportMultipleIntent)
+        if (intent == TGMediaAssetsControllerSendMediaIntent || intent == TGMediaAssetsControllerSetProfilePhotoIntent || intent == TGMediaAssetsControllerSetProfileMediaIntent || intent == TGMediaAssetsControllerPassportIntent || intent == TGMediaAssetsControllerPassportMultipleIntent)
             _editingContext = [[TGMediaEditingContext alloc] init];
         else if (intent == TGMediaAssetsControllerSendFileIntent)
             _editingContext = [TGMediaEditingContext contextForCaptionsOnly];
@@ -435,6 +436,13 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
         __strong TGMediaAssetsController *strongSelf = weakSelf;
         if (strongSelf != nil)
             [strongSelf completeWithCurrentItem:nil];
+    };
+    
+    _toolbarView.rightLongPressed = ^(UIView *sourceView)
+    {
+        __strong TGMediaAssetsController *strongSelf = weakSelf;
+        if (strongSelf != nil && strongSelf->_intent == TGMediaAssetsControllerSendMediaIntent)
+            [TGSecretTimerMenu presentMediaSpoilerMenuInParentController:strongSelf context:strongSelf->_context dark:false items:strongSelf->_selectionContext.selectedItems editingContext:strongSelf->_editingContext sourceView:sourceView];
     };
 }
 
@@ -686,6 +694,7 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                     NSArray *entities = [editingContext entitiesForItem:asset];
                     id<TGMediaEditAdjustments> adjustments = [editingContext adjustmentsForItem:asset];
                     NSNumber *timer = [editingContext timerForItem:asset];
+                    bool hasSpoiler = [editingContext hasSpoilerForItem:asset];
                     
                     SSignal *inlineSignal = [inlineThumbnailSignal(asset) map:^id(UIImage *image)
                     {
@@ -695,6 +704,8 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                         dict[@"asset"] = asset;
                         dict[@"previewImage"] = image;
                         
+                        if (hasSpoiler)
+                            dict[@"spoiler"] = @true;
                         if (timer != nil)
                             dict[@"timer"] = timer;
                         else if (groupedId != nil && !hasAnyTimers)
@@ -721,6 +732,8 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                             if (adjustments.paintingData.stickers.count != 0)
                                 dict[@"stickers"] = adjustments.paintingData.stickers;
                             
+                            if (hasSpoiler)
+                                dict[@"spoiler"] = @true;
                             if (timer != nil)
                                 dict[@"timer"] = timer;
                             else if (groupedId != nil && !hasAnyTimers)
@@ -767,6 +780,8 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                             if (adjustments.paintingData.stickers.count != 0)
                                 dict[@"stickers"] = adjustments.paintingData.stickers;
                             
+                            if (hasSpoiler)
+                                dict[@"spoiler"] = @true;
                             if (timer != nil)
                                 dict[@"timer"] = timer;
                             else if (groupedId != nil && !hasAnyTimers)
@@ -820,6 +835,7 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                     NSString *caption = [editingContext captionForItem:asset];
                     NSArray *entities = [editingContext entitiesForItem:asset];
                     NSNumber *timer = [editingContext timerForItem:asset];
+                    bool hasSpoiler = [editingContext hasSpoilerForItem:asset];
                     
                     UIImage *(^cropVideoThumbnail)(UIImage *, CGSize, CGSize, bool) = ^UIImage *(UIImage *image, CGSize targetSize, CGSize sourceSize, bool resize)
                     {
@@ -867,6 +883,8 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
                         if (adjustments.paintingData.stickers.count != 0)
                             dict[@"stickers"] = adjustments.paintingData.stickers;
                         
+                        if (hasSpoiler)
+                            dict[@"spoiler"] = @true;
                         if (timer != nil)
                             dict[@"timer"] = timer;
                         else if (groupedId != nil && !hasAnyTimers)
@@ -1090,6 +1108,7 @@ static void TGSetDocumentMetadata(NSMutableDictionary *dict, NSString *name, NSS
             break;
             
         case TGMediaAssetsControllerSendMediaIntent:
+        case TGMediaAssetsControllerSetProfileMediaIntent:
             assetType = TGMediaAssetAnyType;
             break;
             

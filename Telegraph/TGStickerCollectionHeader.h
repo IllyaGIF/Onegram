@@ -8,6 +8,7 @@
 @property (nonatomic, strong) UIImage *icon;
 @property (nonatomic, strong) TGPresentation *presentation;
 
+@property (nonatomic, strong) NSString *accessoryTitle;
 @property (nonatomic, copy) void (^accessoryPressed)(void);
 
 @end

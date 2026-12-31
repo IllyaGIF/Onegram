@@ -1,8 +1,13 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
+struct mach_header;
+
+FOUNDATION_EXPORT const struct mach_header *OGPlatformExecutableImage(intptr_t *slide);
 FOUNDATION_EXPORT NSInteger OGPlatformMajorVersion(void);
 FOUNDATION_EXPORT BOOL OGPlatformSupportsBackgroundVoipTransport(void);
+FOUNDATION_EXPORT NSString *OGPlatformBuildIdentifier(void);
+FOUNDATION_EXPORT NSString *OGPlatformBuildCachePath(NSString *name);
 FOUNDATION_EXPORT BOOL OGPlatformSystemVersionAtLeast(CGFloat version);
 FOUNDATION_EXPORT BOOL OGPlatformSupportsAdaptivePresentation(void);
 FOUNDATION_EXPORT BOOL OGPlatformSupportsDocumentPicker(void);

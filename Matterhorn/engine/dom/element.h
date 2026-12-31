@@ -35,6 +35,9 @@ enum ElementState : u32 {
     kStateModal = 1u << 14,
     kStatePopoverOpen = 1u << 15,
     kStateCheckedOverride = 1u << 16,
+    kStateOptionDirty = 1u << 17,
+    kStateFullscreenAncestor = 1u << 18,
+    kStateFullscreenFrame = 1u << 19,
 };
 
 enum ShadowFlags : u8 {
@@ -44,12 +47,20 @@ enum ShadowFlags : u8 {
     kShadowSerializable = 8,
     kShadowDeclarative = 16,
     kShadowManual = 32,
+    kShadowCaptions = 64,
 };
 
 enum StyleChange : u8 {
     kStyleChangeSelf = 1,
     kStyleChangeSubtree = 2,
     kStyleChangeAnimation = 4,
+};
+
+enum CustomElementFlags : u8 {
+    kCustomDefined = 1,
+    kCustomPending = 2,
+    kCustomFormAssociated = 4,
+    kCustomStates = 8,
 };
 
 struct ElementData {
@@ -67,10 +78,14 @@ struct ElementData {
     float scrollX;
     float scrollY;
     bool inertScript;
+    bool releasing;
     u8 shadowFlags;
     u8 styleChange;
     u8 formState;
     bool formStateDeferred;
+    bool animationTarget : 1;
+    bool generatedStyle : 1;
+    u8 customFlags;
     u32 styleGeneration;
     u32 layoutEpoch;
 };
@@ -95,6 +110,8 @@ MH_ALWAYS_INLINE ElementData* data(Element* element)
     return static_cast<ElementData*>(element->node.user);
 }
 
+MH_ALWAYS_INLINE u32 classMark(Atom name) { return 1u << (name.id() * 2654435769u >> 27); }
+
 MH_ALWAYS_INLINE const ElementData* data(const Element* element)
 {
     return static_cast<const ElementData*>(element->node.user);
@@ -110,15 +127,36 @@ MH_ALWAYS_INLINE bool isHtml(const Element* element)
     return element->node.ns == LXB_NS_HTML;
 }
 
+inline Node* treeRoot(Node* node)
+{
+    while (node && node->parent)
+        node = node->parent;
+    return node;
+}
+
+inline Element* shadowHost(Node* node)
+{
+    return node && node->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT ? static_cast<Element*>(node->user) : nullptr;
+}
+
+inline Node* nextOutsideSubtree(Node* root, Node* node)
+{
+    while (node != root && !node->next)
+        node = node->parent;
+    return node == root ? nullptr : node->next;
+}
+
+inline Node* nextInTree(Node* root, Node* node)
+{
+    return node->first_child ? node->first_child : nextOutsideSubtree(root, node);
+}
+
 Element* parentElement(Element* element);
-Node* treeRoot(Node* node);
-Element* shadowHost(Node* node);
 Node* shadowRoot(Element* element);
 Node* shadowIncludingParent(Node* node);
 Node* shadowIncludingRoot(Node* node);
 void noteLayoutChange(Node* node, u32 epoch);
 void noteLayoutInsertion(Node* node, u32 epoch);
-Node* nextInTree(Node* root, Node* node);
 Element* assignedSlot(Node* node);
 Node* firstAssignedNode(Element* slot);
 Node* firstRenderedChild(Node* parent);
@@ -127,6 +165,10 @@ Element* firstElementChild(Node* node);
 Element* lastElementChild(Node* node);
 Element* nextElementSibling(Element* element);
 Element* previousElementSibling(Element* element);
+bool exposesPart(Element* element, StringView name, const Element* host);
+Element* detailsSummary(Element* details);
+bool isDetailsSummary(Element* element);
+bool hasImplicitSummary(Element* element);
 lxb_dom_attr_t* attributeNamed(Element* element, StringView name);
 bool hasAttribute(Element* element, StringView name);
 StringView attribute(Element* element, StringView name);

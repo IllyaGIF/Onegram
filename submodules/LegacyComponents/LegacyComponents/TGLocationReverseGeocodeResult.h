@@ -15,6 +15,8 @@
 @property (nonatomic, readonly) NSString *district;
 @property (nonatomic, readonly) NSString *street;
 
-+ (TGLocationReverseGeocodeResult *)reverseGeocodeResultWithDictionary:(NSDictionary *)dictionary;
+#if !defined(ONEGRAM_ARMV6)
++ (TGLocationReverseGeocodeResult *)reverseGeocodeResultWithPlacemark:(CLPlacemark *)placemark;
+#endif
 
 @end

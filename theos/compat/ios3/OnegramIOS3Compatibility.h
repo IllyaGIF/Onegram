@@ -1098,9 +1098,14 @@ enum
 @interface OnegramPasteboard : NSObject
 {
     NSArray *_items;
+    BOOL _persistent;
 }
 + (OnegramPasteboard *)generalPasteboard;
++ (OnegramPasteboard *)pasteboardWithName:(NSString *)pasteboardName create:(BOOL)create;
++ (void)removePasteboardWithName:(NSString *)pasteboardName;
 - (NSData *)dataForPasteboardType:(NSString *)pasteboardType;
+- (void)setData:(NSData *)data forPasteboardType:(NSString *)pasteboardType;
+@property (nonatomic, getter=isPersistent) BOOL persistent;
 @property (nonatomic, copy) NSArray *items;
 @property (nonatomic, copy) NSString *string;
 @property (nonatomic, retain) UIImage *image;

@@ -25,6 +25,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            visible: root.cell.title.length > 0
             spacing: 12
 
             MD.Text {
@@ -41,6 +42,30 @@ Item {
                 typescale: MD.Token.typescale.label_large
                 color: MD.Token.color.primary
                 wrapMode: Text.NoWrap
+            }
+        }
+
+        Item {
+            id: stops
+            readonly property var titles: root.cell.actions
+
+            Layout.fillWidth: true
+            visible: titles.length > 0
+            implicitHeight: 20
+
+            Repeater {
+                model: stops.titles
+
+                MD.Text {
+                    required property string modelData
+                    required property int index
+
+                    x: stops.titles.length > 1 ? (stops.width - width) * index / (stops.titles.length - 1) : 0
+                    text: modelData
+                    typescale: MD.Token.typescale.label_large
+                    color: root.cell.colorIndex === index ? MD.Token.color.primary : MD.Token.color.on_surface_variant
+                    wrapMode: Text.NoWrap
+                }
             }
         }
 

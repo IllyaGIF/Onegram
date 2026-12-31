@@ -8,6 +8,7 @@
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernButton.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGPhotoEditorSliderView.h"
+#import "TGMaterialDesign.h"
 #import "TGInstantPageColorView.h"
 #import "TGFlatControls.h"
 
@@ -113,6 +114,7 @@
         _brightnessSliderView = [[TGPhotoEditorSliderView alloc] initWithFrame:CGRectMake(38.0f, 8.0f + TGScreenPixel, 216.0f, 44.0f)];
         _brightnessSliderView.backgroundColor = [UIColor whiteColor];
         _brightnessSliderView.knobImage = knobViewImage;
+        _brightnessSliderView.materialStyle = [TGMaterialDesign slidersEnabled];
         _brightnessSliderView.trackCornerRadius = 1.0f;
         _brightnessSliderView.trackColor = TGAccentColor();
         _brightnessSliderView.backColor = UIColorRGB(0xb7b7b7);
@@ -208,6 +210,7 @@
         _fontSliderView = [[TGPhotoEditorSliderView alloc] initWithFrame:CGRectMake(38.0f, 76.0f, 216.0f, 44.0f)];
         _fontSliderView.backgroundColor = [UIColor whiteColor];
         _fontSliderView.knobImage = knobViewImage;
+        _fontSliderView.materialStyle = [TGMaterialDesign slidersEnabled];
         _fontSliderView.trackCornerRadius = 1.0f;
         _fontSliderView.trackColor = TGAccentColor();
         _fontSliderView.backColor = UIColorRGB(0xb7b7b7);

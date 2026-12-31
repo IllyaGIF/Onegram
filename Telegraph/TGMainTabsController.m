@@ -18,6 +18,8 @@
 #import "TGMainTabBarView.h"
 #import "TGMessagesSelectionToolbar.h"
 #import "TGCurrentMainTabBar.h"
+#import "TGMaterialDesign.h"
+#import "TGMaterialMainTabBar.h"
 #import "TGTabBarEditorView.h"
 #import "TGTabBarChats.h"
 #import "TGInterfaceManager.h"
@@ -897,11 +899,7 @@ static const CGFloat TGTabBarButtonAvatarRingSide = 31.0f;
         }
         phaseStart = CFAbsoluteTimeGetCurrent();
         _callsHidden = true;
-        _callsButton.hidden = true;
-        _callsButton.alpha = 0.0f;
         _profileHidden = true;
-        _profileButton.hidden = true;
-        _profileButton.alpha = 0.0f;
         
         [_tabButtons addObject:_contactsButton];
         [_tabButtons addObject:_callsButton];
@@ -919,6 +917,7 @@ static const CGFloat TGTabBarButtonAvatarRingSide = 31.0f;
             [self addSubview:button];
             UITapGestureRecognizer *tapGestureRecognizer = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
             [button addGestureRecognizer:tapGestureRecognizer];
+            [self updateVisibilityOfTabButton:button animated:false];
         }
         
         [self reloadChats];
@@ -957,8 +956,7 @@ static const CGFloat TGTabBarButtonAvatarRingSide = 31.0f;
         [self installClassicBackgroundViewIfNeeded];
         _classicBackgroundView.hidden = false;
         _backgroundView.backgroundColor = [UIColor clearColor];
-        _callsButton.alpha = _callsHidden ? 0.0f : 1.0f;
-        _callsButton.hidden = _callsHidden;
+        [self updateVisibilityOfTabButton:_callsButton animated:false];
         _brandedBackgroundKey = nil;
         if ([TGPresentation brandedIOS6Style])
         {
@@ -1629,7 +1627,10 @@ static CGFloat TGMainTabsAccessoryBottomInset = 0.0f;
     {
         __strong TGMainTabsController *strongSelf = weakSelf;
         if (strongSelf != nil)
+        {
             [strongSelf miniPlayerVisibilityChanged:visible];
+            [strongSelf layoutMiniPlayerView];
+        }
     };
     [self.view insertSubview:_miniPlayerView belowSubview:_customTabBar];
     [self layoutMiniPlayerView];
@@ -1666,8 +1667,33 @@ static CGFloat TGMainTabsAccessoryBottomInset = 0.0f;
 }
 #endif
 
+- (Class)tabBarClass
+{
+    if ([TGMaterialDesign navigationBarEnabled])
+        return [TGMaterialMainTabBar class];
+    return [TGPresentation currentStyle] ? [TGCurrentMainTabBar class] : [TGTabBar class];
+}
+
+- (void)reloadTabBarStyle
+{
+    if (_customTabBar == nil || [_customTabBar isKindOfClass:[self tabBarClass]])
+        return;
+    [self installTabBar];
+    [self layoutSelectedContentUnderTabBar];
+    for (UIViewController *controller in self.viewControllers)
+    {
+        if ([controller isKindOfClass:[TGViewController class]])
+            [(TGViewController *)controller _updateControllerInset:false];
+    }
+#if ONEGRAM_MATERIAL
+    [self layoutMiniPlayerView];
+#endif
+}
+
 - (UIView<TGMainTabBarView> *)createTabBar
 {
+    if ([TGMaterialDesign navigationBarEnabled])
+        return [[TGMaterialMainTabBar alloc] initWithPresentation:_presentation];
     if ([TGPresentation currentStyle])
     {
         return [[TGCurrentMainTabBar alloc] initWithPresentation:_presentation];
@@ -1736,7 +1762,7 @@ static CGFloat TGMainTabsAccessoryBottomInset = 0.0f;
 - (void)setPresentation:(TGPresentation *)presentation
 {
     _presentation = presentation;
-    if (_customTabBar != nil && [_customTabBar isKindOfClass:[TGCurrentMainTabBar class]] != [TGPresentation currentStyle])
+    if (_customTabBar != nil && ![_customTabBar isKindOfClass:[self tabBarClass]])
     {
         [self installTabBar];
         [self layoutSelectedContentUnderTabBar];
@@ -1968,7 +1994,13 @@ static CGFloat TGMainTabsAccessoryBottomInset = 0.0f;
     int selectedLogicalIndex = _startupSingleControllerMode ? (int)_startupLogicalIndex : (int)self.selectedIndex;
     if (selectedLogicalIndex == index)
     {
-        if ([self.selectedViewController respondsToSelector:@selector(scrollToTop)])
+        TGDialogListController *dialogListController = TGAppDelegateInstance.rootController.dialogListController;
+        if (index == 2 && dialogListController != nil && self.selectedViewController == dialogListController)
+        {
+            CGSize size = dialogListController.view.bounds.size;
+            [dialogListController presentActionsForAllChatsFromRect:CGRectMake(size.width / 2.0f, size.height - 1.0f, 1.0f, 1.0f)];
+        }
+        else if ([self.selectedViewController respondsToSelector:@selector(scrollToTop)])
             [self.selectedViewController performSelector:@selector(scrollToTop)];
     }
 }
@@ -2261,7 +2293,7 @@ static CGFloat TGMainTabsAccessoryBottomInset = 0.0f;
         return UIStatusBarStyleLightContent;
     else {
         if (iosMajorVersion() >= 7) {
-            return _presentation.pallete.isDark || [TGPresentation glossyMessagesStyle] || [TGPresentation classicTelegramStyle] ? UIStatusBarStyleLightContent : UIStatusBarStyleDefault;
+            return _presentation.pallete.isDark || [TGPresentation glossyMessagesStyle] || [TGPresentation classicThemeStyle] ? UIStatusBarStyleLightContent : UIStatusBarStyleDefault;
         } else {
             return UIStatusBarStyleDefault;
         }

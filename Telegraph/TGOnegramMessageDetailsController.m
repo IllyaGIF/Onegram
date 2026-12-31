@@ -561,6 +561,8 @@ static NSString *TGOnegramCallbackDataString(NSData *data)
         result[@"language"] = ((TGMessageEntityPre *)entity).language;
     if ([entity isKindOfClass:[TGMessageEntityMentionName class]])
         result[@"user_id"] = @(((TGMessageEntityMentionName *)entity).userId);
+    if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]])
+        result[@"date"] = @(((TGMessageEntityFormattedDate *)entity).date);
     if ([entity isKindOfClass:[TGMessageEntityCustomEmoji class]])
         result[@"document_id"] = @(((TGMessageEntityCustomEmoji *)entity).documentId);
     return result;

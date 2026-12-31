@@ -3,6 +3,8 @@
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 #import "TGMaterialImageSource.h"
+#import "TGMaterialMusicCover.h"
+#import "TGPresentationPallete.h"
 #import "TGPresentation.h"
 #import "TGTelegraph.h"
 #import "TGActionSheet.h"
@@ -65,16 +67,19 @@
 #import "TGProxyCollectionItem.h"
 #import "TGAuthSessionItem.h"
 #import "TGAppSessionItem.h"
+#import "TGConnectedBotItem.h"
 #import "TGStickerPackCollectionItem.h"
 #import "TGStickerPackCollectionItemView.h"
+#import "TGOnegramSettingsController.h"
 
 static const CGFloat TGMaterialFormLeadingSide = 40.0f;
 static const CGFloat TGMaterialFormValueSide = 24.0f;
 static const CGFloat TGMaterialFormAvatarSide = 44.0f;
-static const CGFloat TGMaterialFormProfileSide = 112.0f;
+static const CGFloat TGMaterialFormProfileSide = 156.0f;
 static const int TGMaterialFormColorCount = 7;
 
 static NSString *const TGMaterialFormMenuCopy = @"copy";
+static NSString *const TGMaterialFormMenuCopyLink = @"copyLink";
 static NSString *const TGMaterialFormMenuPromote = @"promote";
 static NSString *const TGMaterialFormMenuRestrict = @"restrict";
 static NSString *const TGMaterialFormMenuDelete = @"delete";
@@ -92,8 +97,32 @@ static NSString *TGMaterialFormTrimmedString(NSString *string)
     return TGMaterialFormString([string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]);
 }
 
-static void TGMaterialFormSetMusic(NSMutableDictionary *row, TGDocumentMediaAttachment *document)
+static NSString *TGMaterialFormColorName(UIColor *color)
 {
+    return [[NSString alloc] initWithFormat:@"#%06x", (unsigned int)(TGColorHexCode(color) & 0xffffff)];
+}
+
+static void TGMaterialFormSetMusicCover(NSMutableDictionary *row, TGDisclosureActionCollectionItem *item)
+{
+    __weak TGDisclosureActionCollectionItem *weakItem = item;
+    TGMaterialMusicCover *cover = [TGMaterialMusicCover coverForDocument:item.musicDocument loaded:^
+    {
+        __strong TGDisclosureActionCollectionItem *strongItem = weakItem;
+        [strongItem.contentObserver collectionItemContentChanged:strongItem];
+    }];
+    if (cover == nil)
+        return;
+    row[@"image"] = [[TGMaterialImageSource sharedSource] uriForImage:cover.image side:TGMaterialMusicCoverSide];
+    TGPresentationPallete *pallete = [cover pallete];
+    if (pallete == nil)
+        return;
+    row[@"background"] = TGMaterialFormColorName(pallete.accentContainerColor);
+    row[@"foreground"] = TGMaterialFormColorName(pallete.accentContainerTextColor);
+}
+
+static void TGMaterialFormSetMusic(NSMutableDictionary *row, TGDisclosureActionCollectionItem *item)
+{
+    TGDocumentMediaAttachment *document = item.musicDocument;
     row[@"icon"] = @"music_note";
     row[@"trailing"] = @"play";
     for (id attribute in document.attributes)
@@ -455,7 +484,9 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
             @"verified": @false,
             @"premium": @false,
             @"busy": @false,
-            @"camera": @false
+            @"camera": @false,
+            @"background": @"",
+            @"foreground": @""
         };
     });
     return defaults;
@@ -480,6 +511,7 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
             @"TGRegularCheckCollectionItem": @"regularCheck:item:",
             @"TGDisclosureActionCollectionItem": @"disclosure:item:",
             @"TGOnegramSliderCollectionItem": @"slider:item:",
+            @"TGOnegramGroupCheckCollectionItem": @"groupCheck:item:",
             @"TGProfileActionsCollectionItem": @"profileActions:item:",
             @"TGProfileChannelCollectionItem": @"profileChannel:item:",
             @"TGCollectionStaticMultilineTextItem": @"staticText:item:",
@@ -510,6 +542,7 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
             @"TGProxyCollectionItem": @"proxy:item:",
             @"TGAuthSessionItem": @"authSession:item:",
             @"TGAppSessionItem": @"appSession:item:",
+            @"TGConnectedBotItem": @"connectedBot:item:",
             @"TGStickerPackCollectionItem": @"stickerPack:item:"
         };
     });
@@ -535,6 +568,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     }
     else
         [self native:row item:item];
+    if (item.linkAlias.length != 0)
+        row[@"holdable"] = @true;
     return row;
 }
 
@@ -606,6 +641,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     row[@"title"] = TGMaterialFormString(item.title);
     row[@"subtitle"] = TGMaterialFormString(item.descriptionText);
     row[@"icon"] = TGMaterialFormIconName(item.iconName);
+    row[@"buttonTitle"] = TGMaterialFormString(item.counterText);
+    row[@"accessoryIcon"] = item.isExpanded ? @"expand_less" : @"expand_more";
     row[@"trailing"] = @"switch";
     row[@"on"] = @(item.isOn);
     row[@"locked"] = @(item.isRestricted);
@@ -629,7 +666,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     row[@"value"] = TGMaterialFormString(item.variant);
     row[@"valueTone"] = TGMaterialFormTone(item.variantColor, item.presentation, @"");
     row[@"subtitle"] = TGMaterialFormString(item.descriptionText);
-    row[@"image"] = TGMaterialFormImageUri(item.icon, TGMaterialFormLeadingSide);
+    row[@"icon"] = TGMaterialFormString(item.materialIconName);
+    row[@"image"] = item.materialIconName.length != 0 ? @"" : TGMaterialFormImageUri(item.icon, TGMaterialFormLeadingSide);
     row[@"valueImage"] = TGMaterialFormImageUri(item.variantIcon, TGMaterialFormValueSide);
     row[@"enabledRow"] = @(item.enabled);
     row[@"trailing"] = item.hideArrow ? @"" : @"chevron";
@@ -654,6 +692,14 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     return true;
 }
 
++ (bool)groupCheck:(NSMutableDictionary *)row item:(TGOnegramGroupCheckCollectionItem *)item
+{
+    row[@"title"] = TGMaterialFormString(item.title);
+    row[@"trailing"] = @"checkbox";
+    row[@"on"] = @(item.isChecked);
+    return true;
+}
+
 + (bool)regularCheck:(NSMutableDictionary *)row item:(TGRegularCheckCollectionItem *)item
 {
     row[@"title"] = TGMaterialFormString(item.title);
@@ -670,7 +716,10 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     row[@"badge"] = TGMaterialFormString(item.badge);
     row[@"trailing"] = item.hideArrow ? @"" : @"chevron";
     if (item.musicDocument != nil)
-        TGMaterialFormSetMusic(row, item.musicDocument);
+    {
+        TGMaterialFormSetMusic(row, item);
+        TGMaterialFormSetMusicCover(row, item);
+    }
     return true;
 }
 
@@ -684,6 +733,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     row[@"step"] = @(MAX(1, item.step));
     row[@"reversed"] = @(item.reversed);
     row[@"amount"] = @(item.value);
+    row[@"actions"] = item.stopTitles ?: @[];
+    row[@"colorIndex"] = @([item selectedStopIndex] == NSNotFound ? -1 : [item selectedStopIndex]);
     return true;
 }
 
@@ -856,6 +907,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     row[@"verified"] = @(user.isVerified);
     row[@"premium"] = @(user.hasPremium && !user.isVerified);
     row[@"busy"] = @([item hasUpdatingAvatar]);
+    if (user.photoFullUrlBig.length != 0)
+        row[@"avatar"] = user.photoFullUrlBig;
     if (item.updatingAvatar != nil)
         row[@"avatar"] = [[TGMaterialImageSource sharedSource] uriForAvatarImage:item.updatingAvatar side:TGMaterialFormProfileSide];
     if ([item isKindOfClass:[TGAccountInfoCollectionItem class]])
@@ -879,6 +932,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     row[@"ring"] = @(item.storyRingState);
     row[@"verified"] = @(item.conversation.isVerified);
     row[@"busy"] = @([item hasUpdatingAvatar]);
+    if (item.conversation.chatPhotoFullBig.length != 0)
+        row[@"avatar"] = item.conversation.chatPhotoFullBig;
     UIImage *image = item.conversation.conversationId == 0 ? [item staticAvatar] : item.updatingAvatar;
     if (image != nil)
         row[@"avatar"] = [[TGMaterialImageSource sharedSource] uriForAvatarImage:image side:TGMaterialFormProfileSide];
@@ -1051,8 +1106,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
 
 + (bool)filterCategory:(NSMutableDictionary *)row item:(TGDialogFilterCategoryCollectionItem *)item
 {
-    row[@"title"] = TGMaterialFormString([TGDialogFilter titleForCategory:(TGDialogFilterCategory)item.category]);
-    row[@"icon"] = TGMaterialFormCategoryIcon(item.category);
+    row[@"title"] = TGMaterialFormString([item displayTitle]);
+    row[@"icon"] = item.iconName ?: TGMaterialFormCategoryIcon(item.category);
     row[TGMaterialFormRowRemovable] = @(item.canDelete);
     if (item.displayCheck)
     {
@@ -1139,6 +1194,13 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     return true;
 }
 
++ (bool)connectedBot:(NSMutableDictionary *)row item:(TGConnectedBotItem *)item
+{
+    TGMaterialFormSetPeer(row, [item user]);
+    row[@"subtitle"] = [[NSString alloc] initWithFormat:@"%@\n%@", [item subtitle], [item connectionText]];
+    return true;
+}
+
 + (void)removableSession:(NSMutableDictionary *)row removable:(bool)removable
 {
     if (!removable)
@@ -1159,7 +1221,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     }
     bool builtin = [pack.packReference isKindOfClass:[TGStickerPackBuiltinReference class]];
     row[@"title"] = builtin ? TGLocalized(@"StickerPack.BuiltinPackName") : TGMaterialFormString(pack.title);
-    row[@"subtitle"] = [[NSString alloc] initWithFormat:TGLocalized([TGStringUtils integerValueFormat:@"StickerPack.StickerCount_" value:pack.documents.count]), [[NSString alloc] initWithFormat:@"%d", (int)pack.documents.count]];
+    if (!item.hidesStickerCount)
+        row[@"subtitle"] = [[NSString alloc] initWithFormat:TGLocalized([TGStringUtils integerValueFormat:@"StickerPack.StickerCount_" value:pack.documents.count]), [[NSString alloc] initWithFormat:@"%d", (int)pack.documents.count]];
     row[@"tone"] = item.unread ? @"accent" : @"";
     row[@"icon"] = @"emoji_emotions";
     if (pack.documents.count != 0)
@@ -1398,6 +1461,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
     }
     else if ([item itemWantsMenu] && [item itemCanPerformAction:@selector(copy:)])
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Conversation.ContextMenuCopy") action:TGMaterialFormMenuCopy]];
+    else if (item.linkAlias.length != 0)
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Conversation.ContextMenuCopyLink") action:TGMaterialFormMenuCopyLink]];
     else
     {
         NSString *title = [self removeTitleForItem:item];
@@ -1411,6 +1476,8 @@ static void TGMaterialFormSetChecking(NSMutableDictionary *row, bool checking, b
 {
     if ([action isEqualToString:TGMaterialFormMenuCopy])
         [item itemPerformAction:@selector(copy:)];
+    else if ([action isEqualToString:TGMaterialFormMenuCopyLink])
+        [UIPasteboard generalPasteboard].string = TGOnegramSettingsLinkForAlias(item.linkAlias);
     else if ([action isEqualToString:TGMaterialFormMenuDelete])
         [self removeItem:item];
     else if ([item isKindOfClass:[TGGroupInfoUserCollectionItem class]])

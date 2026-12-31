@@ -52,22 +52,35 @@ Item {
     required property bool premium
     required property bool busy
     required property bool camera
+    required property string background
+    required property string foreground
 
     required property var page
 
     readonly property bool dragged: page.dragKey === key
     readonly property var corners: {
-        const top = first || dragged ? 24 : 4;
-        const bottom = last || dragged ? 24 : 4;
+        const top = first || dragged ? 24 : 8;
+        const bottom = last || dragged ? 24 : 8;
         return MD.Util.corners(top, top, bottom, bottom);
     }
-    readonly property real spacing: card && !last ? 2 : 0
+    readonly property real spacing: card && !last ? 3 : 0
 
     implicitHeight: gap + content.implicitHeight + spacing
     height: implicitHeight
     z: dragged ? 10 : 0
     transform: Translate {
         y: root.dragged ? root.page.dragPosition - root.y : 0
+    }
+
+    ListView.onAdd: appearance.start()
+
+    NumberAnimation {
+        id: appearance
+        target: root
+        property: "opacity"
+        from: 0
+        to: 1
+        duration: MD.Token.duration.short4
     }
 
     MD.Rectangle {
@@ -77,7 +90,7 @@ Item {
         width: root.width - 32
         height: content.height
         corners: root.corners
-        color: root.dragged ? MD.Token.color.surface_container_highest : MD.Token.color.surface_container
+        color: root.dragged ? MD.Token.color.surface_container_highest : root.background.length > 0 ? root.background : MD.Token.color.surface_container
     }
 
     Loader {
@@ -95,6 +108,10 @@ Item {
                 return textComponent;
             case "slider":
                 return sliderComponent;
+            case "dialogs":
+                return dialogsComponent;
+            case "folders":
+                return foldersComponent;
             case "actions":
                 return actionsComponent;
             case "profile":
@@ -104,6 +121,41 @@ Item {
             default:
                 return lineComponent;
             }
+        }
+    }
+
+    Loader {
+        id: highlight
+        active: false
+        x: content.x
+        y: root.gap
+        width: content.width
+        height: content.height
+        sourceComponent: MD.Rectangle {
+            id: highlightCard
+            corners: root.corners
+            color: MD.Token.color.primary
+            opacity: 0
+
+            SequentialAnimation {
+                running: true
+                onFinished: highlight.active = false
+
+                NumberAnimation { target: highlightCard; property: "opacity"; to: 0.2; duration: 250 }
+                PauseAnimation { duration: 700 }
+                NumberAnimation { target: highlightCard; property: "opacity"; to: 0; duration: 600 }
+            }
+        }
+    }
+
+    Connections {
+        target: root.page
+
+        function onHighlighted(key) {
+            if (key !== root.key)
+                return;
+            highlight.active = false;
+            highlight.active = true;
         }
     }
 
@@ -122,6 +174,78 @@ Item {
         FormSlider {
             cell: root
             page: root.page
+        }
+    }
+
+    Component {
+        id: dialogsComponent
+
+        Item {
+            implicitHeight: dialogs.implicitHeight
+
+            Column {
+                id: dialogs
+                width: parent.width
+
+                readonly property var previewHost: ({ "tr": (key, fallback) => fallback })
+
+                topPadding: 8
+                bottomPadding: 8
+
+                Repeater {
+                    model: root.actions
+
+                    ChatRow {
+                        required property var modelData
+
+                        width: dialogs.width
+                        host: dialogs.previewHost
+                        key: modelData.key
+                        kind: modelData.kind
+                        title: modelData.title
+                        preview: modelData.preview
+                        author: modelData.author
+                        date: modelData.date
+                        unread: modelData.unread
+                        mentions: modelData.mentions
+                        unreadMark: modelData.unreadMark
+                        muted: modelData.muted
+                        pinned: modelData.pinned
+                        verified: modelData.verified
+                        delivery: modelData.delivery
+                        avatar: modelData.avatar
+                        initials: modelData.initials
+                        colorIndex: modelData.colorIndex
+                        online: modelData.online
+                        typing: modelData.typing
+                        draft: modelData.draft
+                        secret: modelData.secret
+                    }
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+            }
+        }
+    }
+
+    Component {
+        id: foldersComponent
+
+        Item {
+            implicitHeight: 64
+
+            FolderTabs {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: implicitHeight
+                host: ({ "shellState": { "folders": root.actions, "selectedFolder": 0 } })
+            }
+
+            MouseArea {
+                anchors.fill: parent
+            }
         }
     }
 
@@ -307,8 +431,21 @@ Item {
     Component.onCompleted: {
         if (page.reportsDisplay)
             page.shell.trigger("display", { "key": key });
+        reportHeader();
+        page.rowCreated();
     }
 
-    onYChanged: page.scheduleNativeLayout()
-    onHeightChanged: page.scheduleNativeLayout()
+    onYChanged: {
+        page.scheduleNativeLayout();
+        reportHeader();
+    }
+    onHeightChanged: {
+        page.scheduleNativeLayout();
+        reportHeader();
+    }
+
+    function reportHeader() {
+        if (kind === "profile")
+            page.headerBottom = y + height - 16;
+    }
 }

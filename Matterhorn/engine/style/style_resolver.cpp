@@ -1,11 +1,15 @@
 #include "style/style_resolver.h"
 
+#include <lexbor/dom/interfaces/character_data.h>
 #include <math.h>
 
 #include "style/presentational_hints.h"
 #include "style/computed_value.h"
 #include "style/ua_stylesheet.h"
+#include "dom/form_control.h"
+#include "platform/clock.h"
 #include "platform/trace.h"
+#include "platform/system_memory.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -28,38 +32,21 @@ constexpr u8 kCustomInvalid = 3;
 constexpr u32 kUnmatchedDeclaration = 0xffffffffu;
 constexpr u32 kMaximumCustomResolutions = 512;
 constexpr u32 kMaximumMatchedStyles = 1024;
+constexpr u32 kMaximumDependentVisits = 8192;
 constexpr double kMinimumAnimationInterval = 16;
 constexpr double kMaximumAnimationRest = 1000;
 constexpr u32 kMaximumSubstitutedValues = 2048;
+constexpr usize kMaximumSubstitutedLength = 2 * 1024 * 1024;
 constexpr usize kMinimumCacheSweepThreshold = 4096;
 
-struct InlineStyleCache {
-    Arena arena;
-    css::DeclarationBlock inlineBlock;
-    css::DeclarationBlock hintBlock;
-    u32 inlineHash;
-    u32 inlineLength;
-    u32 hintHash;
-    bool hasInline;
-    bool hasHints;
-
-    InlineStyleCache()
-        : arena(Pool::Style, 1024)
-        , inlineHash(0)
-        , inlineLength(0)
-        , hintHash(0)
-        , hasInline(false)
-        , hasHints(false)
-    {
-    }
-};
+constexpr u32 kMinimumParsedDeclarationLimit = 1024;
 
 bool lessThan(const MatchedBlock& first, const MatchedBlock& second)
 {
     if (first.origin != second.origin)
         return static_cast<u32>(first.origin) < static_cast<u32>(second.origin);
-    if (first.fromInnerScope != second.fromInnerScope)
-        return first.fromInnerScope;
+    if (first.scopeDepth != second.scopeDepth)
+        return first.scopeDepth > second.scopeDepth;
     if (first.attachment != second.attachment)
         return first.attachment < second.attachment;
     if (first.layer != second.layer)
@@ -73,8 +60,8 @@ bool importantLessThan(const MatchedBlock& first, const MatchedBlock& second)
 {
     if (first.origin != second.origin)
         return static_cast<u32>(first.origin) > static_cast<u32>(second.origin);
-    if (first.fromInnerScope != second.fromInnerScope)
-        return second.fromInnerScope;
+    if (first.scopeDepth != second.scopeDepth)
+        return first.scopeDepth < second.scopeDepth;
     if (first.attachment != second.attachment)
         return first.attachment < second.attachment;
     if (first.layer != second.layer)
@@ -97,6 +84,60 @@ void insertionSort(Vector<u32, Pool::Style>& order, const Vector<MatchedBlock, P
     }
 }
 
+void sortByPrecedence(Vector<MatchedBlock, Pool::Style>& matches)
+{
+    for (usize index = 1; index < matches.size(); ++index) {
+        if (!lessThan(matches[index], matches[index - 1]))
+            continue;
+        const MatchedBlock value = matches[index];
+        usize position = index;
+        do {
+            matches[position] = matches[position - 1];
+            --position;
+        } while (position > 0 && lessThan(value, matches[position - 1]));
+        matches[position] = value;
+    }
+}
+
+bool sameCascadePriority(const MatchedBlock& first, const MatchedBlock& second)
+{
+    return first.specificity == second.specificity && first.layer == second.layer && first.origin == second.origin
+        && first.attachment == second.attachment && first.scopeDepth == second.scopeDepth && first.cue == second.cue;
+}
+
+bool sameCascadePlace(const MatchedBlock& first, const MatchedBlock& second)
+{
+    return first.block == second.block && sameCascadePriority(first, second);
+}
+
+bool samePixelProperties(const css::DeclarationBlock& first, const css::DeclarationBlock& second)
+{
+    if (!first.onlyPixelLengths || !second.onlyPixelLengths || first.count != second.count)
+        return false;
+    for (u32 index = 0; index < first.count; ++index) {
+        if (first.items[index].property != second.items[index].property)
+            return false;
+    }
+    return true;
+}
+
+bool hasPixelBlock(const Vector<MatchedBlock, Pool::Style>& matches)
+{
+    for (const auto& match : matches) {
+        if (match.block->onlyPixelLengths)
+            return true;
+    }
+    return false;
+}
+
+bool isLinkElement(dom::Element* element)
+{
+    if (!dom::isHtml(element))
+        return false;
+    const u32 tag = dom::tagId(element);
+    return (tag == LXB_TAG_A || tag == LXB_TAG_AREA) && dom::hasAttribute(element, "href");
+}
+
 bool isEarlyProperty(PropertyId property)
 {
     switch (property) {
@@ -105,6 +146,10 @@ bool isEarlyProperty(PropertyId property)
     case PropertyId::FontFamily:
     case PropertyId::MathDepth:
     case PropertyId::FontSize:
+    case PropertyId::FontWeight:
+    case PropertyId::FontStretch:
+    case PropertyId::FontStyle:
+    case PropertyId::FontVariationSettings:
     case PropertyId::LineHeight:
     case PropertyId::Color:
     case PropertyId::WritingMode:
@@ -123,6 +168,10 @@ constexpr PropertyId kEarlyOrder[] = {
     PropertyId::FontFamily,
     PropertyId::MathDepth,
     PropertyId::FontSize,
+    PropertyId::FontWeight,
+    PropertyId::FontStretch,
+    PropertyId::FontStyle,
+    PropertyId::FontVariationSettings,
     PropertyId::LineHeight,
     PropertyId::Color,
 };
@@ -262,10 +311,24 @@ Keyword blockify(Keyword display)
 
 bool isFlexOrGrid(Keyword display)
 {
-    return display == Keyword::Flex || display == Keyword::InlineFlex || display == Keyword::Grid || display == Keyword::InlineGrid || display == Keyword::WebkitBox || display == Keyword::WebkitInlineBox;
+    return display == Keyword::Flex || display == Keyword::InlineFlex || display == Keyword::Grid || display == Keyword::InlineGrid;
 }
 
 }
+
+struct StyleResolver::ParsedDeclarations {
+    ParsedDeclarations()
+        : arena(Pool::Style, 512)
+    {
+    }
+
+    Arena arena;
+    css::DeclarationBlock block;
+    StringView text;
+    ParsedDeclarations* next { nullptr };
+    u32 used { 0 };
+    bool quirks { false };
+};
 
 struct StyleResolver::ResolveState {
     explicit ResolveState(const ComputedStyle& initial, const ComputedStyle* parent)
@@ -299,6 +362,7 @@ struct StyleResolver::ResolveState {
     float fontSize { 16 };
     float parentFontSize { 16 };
     float lineHeight { 19.2f };
+    bool normalLineHeight { true };
     u32 color { 0x000000ff };
     bool dark { false };
     float zoom { 1 };
@@ -306,6 +370,7 @@ struct StyleResolver::ResolveState {
     bool isRoot { false };
     bool customsResolved { false };
     bool reusesCustoms { false };
+    usize substitutedLength { 0 };
     const StringView* baseUrl { nullptr };
 };
 
@@ -368,18 +433,18 @@ bool AncestorFilter::mayContain(const u32 hashes[4]) const
     return true;
 }
 
-StyleResolver::StyleResolver(AtomTable& atoms)
-    : m_atoms(atoms)
+StyleResolver::StyleResolver(css::SheetStore& store)
+    : m_sheetStore(store)
+    , m_atoms(store.atoms())
     , m_cacheSweepThreshold(kMinimumCacheSweepThreshold)
+    , m_parsedDeclarationLimit(kMinimumParsedDeclarationLimit)
     , m_scratch(Pool::Style, 16 * 1024)
+    , m_registrationArena(Pool::Style, 16 * 1024)
 {
     m_slots = static_cast<CascadeSlot*>(memory::allocate(Pool::Style, sizeof(CascadeSlot) * css::kLonghandCount));
     memset(m_slots, 0, sizeof(CascadeSlot) * css::kLonghandCount);
-    css::StyleSheetParseOptions options { m_atoms };
-    options.origin = CascadeOrigin::UserAgent;
-    m_userAgent = css::parseStyleSheet(userAgentStyleSheet(), options);
-    options.quirks = true;
-    m_quirksSheet = css::parseStyleSheet(quirksStyleSheet(), options);
+    m_userAgent = store.acquire({ userAgentStyleSheet(), {}, CascadeOrigin::UserAgent });
+    m_quirksSheet = store.acquire({ quirksStyleSheet(), {}, CascadeOrigin::UserAgent, true });
     buildInitialStyle();
 }
 
@@ -387,10 +452,12 @@ StyleResolver::~StyleResolver()
 {
     m_generatedStyles.clear();
     m_matchedStyles.clear();
+    releaseParsedDeclarations();
     m_initial.reset();
+    m_canvasFont.reset();
     memory::deallocate(Pool::Style, m_slots, sizeof(CascadeSlot) * css::kLonghandCount);
-    css::destroyStyleSheet(m_userAgent);
-    css::destroyStyleSheet(m_quirksSheet);
+    m_sheetStore.release(m_userAgent);
+    m_sheetStore.release(m_quirksSheet);
 }
 
 void StyleResolver::releaseElementData(dom::ElementData& data, void*)
@@ -400,12 +467,6 @@ void StyleResolver::releaseElementData(dom::ElementData& data, void*)
         if (--style->refCount == 0)
             ComputedStyle::destroy(style);
         data.style = nullptr;
-    }
-    if (data.inlineStyle) {
-        InlineStyleCache* cache = static_cast<InlineStyleCache*>(data.inlineStyle);
-        destroyAt(cache);
-        memory::deallocate(Pool::Style, cache, sizeof(InlineStyleCache));
-        data.inlineStyle = nullptr;
     }
 }
 
@@ -417,8 +478,7 @@ void StyleResolver::buildInitialStyle()
 #undef MH_CREATE_GROUP
     ComputedStyle* style = createComputedStyle(groups);
     ConversionContext context { m_scratch };
-    context.viewportWidth = m_environment.viewportWidth;
-    context.viewportHeight = m_environment.viewportHeight;
+    context.setViewport(m_environment);
     for (u32 index = 1; index < css::kLonghandCount; ++index) {
         PropertyId property = static_cast<PropertyId>(index);
         const PropertyStorage& storage = kPropertyStorage[index];
@@ -480,6 +540,7 @@ void StyleResolver::buildInitialStyle()
     for (u32 index = 0; index < kStyleGroupCount; ++index)
         style->groups[index] = m_cache.internGroup(static_cast<StyleGroup>(index), style->groups[index]);
     m_initial = StyleRef::adopt(m_cache.internStyle(style));
+    m_canvasFont.reset();
 }
 
 void StyleResolver::setEnvironment(const css::MediaEnvironment& environment)
@@ -500,6 +561,15 @@ void StyleResolver::setQuirks(bool quirks)
         m_appendedSheets = kRebuildRules;
         m_replacesSheets = false;
     }
+}
+
+bool StyleResolver::setFontUnitSource(FontUnitSource* source)
+{
+    if (m_fontUnitSource == source)
+        return false;
+    m_fontUnitSource = source;
+    m_fontUnitGeneration = source->fontUnitGeneration() - 1;
+    return m_usesFontUnits;
 }
 
 void StyleResolver::setAuthorSheets(const SheetEntry* sheets, u32 count)
@@ -542,12 +612,66 @@ void StyleResolver::setAuthorSheets(const SheetEntry* sheets, u32 count)
     }
     m_authorSheets.clear();
     m_authorSheets.append(sheets, count);
+    m_authorScopesCurrent = false;
     m_dirty = true;
+}
+
+static constexpr u8 kStyleChangeDescendants = 8;
+static constexpr u8 kStyleChangeSlotted = 16;
+static constexpr u8 kStyleChangeBelow = kStyleChangeDescendants | kStyleChangeSlotted;
+
+static void markAncestors(dom::Node* node)
+{
+    for (dom::Node* ancestor = dom::shadowIncludingParent(node); ancestor; node = ancestor, ancestor = dom::shadowIncludingParent(ancestor)) {
+        auto* data = dom::isElement(ancestor) ? dom::data(dom::asElement(ancestor)) : nullptr;
+        if (!data)
+            continue;
+        const u8 below = data->shadowRoot && node->parent == ancestor ? kStyleChangeBelow : kStyleChangeDescendants;
+        if ((data->styleChange & below) == below)
+            break;
+        data->styleChange |= below;
+    }
+}
+
+static bool containsSlot(dom::Node* root)
+{
+    for (dom::Node* node = root; node; node = dom::nextInTree(root, node)) {
+        if (dom::isElement(node) && dom::isHtml(dom::asElement(node)) && dom::tagId(dom::asElement(node)) == LXB_TAG_SLOT)
+            return true;
+    }
+    return false;
+}
+
+static void markSlotted(dom::Element* host)
+{
+    auto* data = host ? dom::data(host) : nullptr;
+    if (!data || !data->shadowRoot)
+        return;
+    data->styleChange |= kStyleChangeBelow;
+    markAncestors(dom::asNode(host));
+}
+
+static void markSlotting(dom::Node* node)
+{
+    dom::Element* parent = dom::isElement(node->parent) ? dom::asElement(node->parent) : nullptr;
+    markSlotted(parent);
+    dom::Element* host = dom::shadowHost(dom::treeRoot(node));
+    if (host && host->node.first_child && containsSlot(node))
+        markSlotted(host);
+}
+
+static void markStyleChange(dom::Element* element, u8 change)
+{
+    auto* data = dom::data(element);
+    if (!data)
+        return;
+    data->styleChange |= change;
+    markAncestors(dom::asNode(element));
 }
 
 void StyleResolver::invalidateChangedRules()
 {
-    if (m_addedRules.everyElement)
+    if (m_addedRules.everyElement || (m_addedRules.cues && m_matchesCues))
         invalidateAll("universal-rule");
     if (m_addedRules.keyframes) {
         m_generatedStyles.clear();
@@ -561,6 +685,7 @@ void StyleResolver::rebuild()
     const u32 appended = m_appendedSheets;
     m_appendedSheets = kRebuildRules;
     m_dirty = false;
+    ++m_matchingVersion;
     m_matchedStyles.clear();
     m_customResolutions.clear();
     m_substitutedValues.clear();
@@ -680,6 +805,7 @@ bool StyleResolver::matchesContainer(const css::RuleCondition& rule, dom::Elemen
 
 bool StyleResolver::runtimeConditionsMatch(const RuleData& data, dom::Element* element, css::MatchContext& context)
 {
+    context.dependsOnSurroundings = true;
     const css::RuleCondition* scope = nullptr;
     for (const css::RuleCondition* current = data.condition; current; current = current->parent) {
         switch (current->type) {
@@ -699,14 +825,24 @@ bool StyleResolver::runtimeConditionsMatch(const RuleData& data, dom::Element* e
     }
     if (!scope)
         return css::matchesSelector(*data.selector, element, context);
+    const auto bounds = [&](const css::SelectorList& list, dom::Element* candidate) {
+        const css::PseudoElement saved = context.pseudoElement;
+        const css::InnerSubject inner = context.innerSubject;
+        context.pseudoElement = css::PseudoElement::None;
+        context.innerSubject = css::InnerSubject::None;
+        const bool matched = css::matchesSelectorList(list, candidate, context);
+        context.pseudoElement = saved;
+        context.innerSubject = inner;
+        return matched;
+    };
     for (dom::Element* candidate = element; candidate; candidate = dom::parentElement(candidate)) {
-        bool root = scope->scopeStart ? css::matchesSelectorList(*scope->scopeStart, candidate, context) : dom::parentElement(candidate) == nullptr;
+        bool root = scope->scopeStart ? bounds(*scope->scopeStart, candidate) : dom::parentElement(candidate) == nullptr;
         if (!root)
             continue;
         bool limited = false;
         if (scope->scopeEnd) {
             for (dom::Element* between = element; between && between != candidate; between = dom::parentElement(between)) {
-                if (css::matchesSelectorList(*scope->scopeEnd, between, context)) {
+                if (bounds(*scope->scopeEnd, between)) {
                     limited = true;
                     break;
                 }
@@ -724,26 +860,194 @@ bool StyleResolver::runtimeConditionsMatch(const RuleData& data, dom::Element* e
     return false;
 }
 
-void StyleResolver::collectFrom(const Vector<RuleData, Pool::Style>* rules, dom::Element* element, Vector<MatchedBlock, Pool::Style>& matches, css::MatchContext& context, dom::Node* treeScope)
+bool StyleResolver::matchesCue(const css::Selector& selector, dom::Element* element, dom::Element* root) const
+{
+    if (!selector.cueList)
+        return element == root;
+    css::MatchContext context { m_atoms };
+    context.cueRoot = root;
+    return css::matchesSelectorList(*selector.cueList, element, context);
+}
+
+void StyleResolver::collectCueRules(dom::Element* element, dom::Node* tree, Vector<MatchedBlock, Pool::Style>& matches)
+{
+    dom::Element* root = element;
+    while (root && !css::isCueRoot(root))
+        root = dom::parentElement(root);
+    if (!root)
+        return;
+    m_matchesCues = true;
+    const auto isCaptions = [](dom::Element* host) { return host && (dom::data(host)->shadowFlags & dom::kShadowCaptions); };
+    css::MatchContext context { m_atoms };
+    context.quirks = m_quirks;
+    context.pseudoElement = css::PseudoElement::Cue;
+    context.cueElement = element;
+    context.cueRoot = root;
+    const auto collect = [&](const RuleIndex& index, dom::Element* subject, const RuleScope& scope, bool authored) {
+        const usize first = matches.size();
+        collectFromIndex(index, subject, matches, context, scope);
+        for (usize position = first; position < matches.size(); ++position) {
+            matches[position].cue = true;
+            matches[position].scopeDepth = authored ? kHostScopeDepth : kElementScopeDepth;
+        }
+    };
+    const auto collectScoped = [&](dom::Element* subject, dom::Node* scope, bool authored) {
+        const ScopedSheets* sheets = scope ? m_rules.scopedSheets(scope) : nullptr;
+        if (!sheets)
+            return;
+        RuleScope rules = ruleScope(subject, scope, scope, context);
+        for (const ScopedSheet& sheet : *sheets) {
+            rules.firstPosition = sheet.firstPosition;
+            collect(sheet.rules->pseudo, subject, rules, authored);
+        }
+    };
+    dom::Element* host = dom::shadowHost(tree);
+    collectScoped(host, tree, false);
+    while (isCaptions(dom::shadowHost(dom::treeRoot(dom::asNode(host)))))
+        host = dom::shadowHost(dom::treeRoot(dom::asNode(host)));
+    dom::Node* outer = dom::treeRoot(dom::asNode(host));
+    dom::Node* scope = dom::shadowHost(outer) ? outer : nullptr;
+    collect(m_rules.pseudoRules(css::PseudoElement::Cue), host, ruleScope(host, scope, nullptr, context), true);
+    collectScoped(host, scope, true);
+}
+
+StyleResolver::RuleScope StyleResolver::ruleScope(dom::Element* element, dom::Node* elementScope, dom::Node* rulesScope, const css::MatchContext& context)
+{
+    RuleScope scope;
+    const bool inner = rulesScope && rulesScope == dom::shadowRoot(element);
+    scope.reachesElement = inner || rulesScope == elementScope;
+    scope.depth = inner ? kHostScopeDepth : kElementScopeDepth;
+    dom::Element* host = rulesScope ? dom::shadowHost(rulesScope) : nullptr;
+    scope.host = context.cueElement && host == element ? nullptr : host;
+    return scope;
+}
+
+bool StyleResolver::matchesInner(const css::Selector& selector, const css::MatchContext& context) const
+{
+    css::MatchContext argument { m_atoms };
+    argument.quirks = context.quirks;
+    argument.xmlDocument = context.xmlDocument;
+    argument.partHost = context.partHost;
+    return css::matchesSelectorList(*selector.innerList, context.innerElement, argument);
+}
+
+void StyleResolver::collectSlottedRules(dom::Element* element, Vector<MatchedBlock, Pool::Style>& matches, css::MatchContext& context)
+{
+    if (dom::isHtml(element) && dom::tagId(element) == LXB_TAG_SLOT && dom::shadowHost(dom::treeRoot(dom::asNode(element))))
+        return;
+    context.innerSubject = css::InnerSubject::Slotted;
+    context.innerElement = element;
+    u8 depth = kElementScopeDepth;
+    for (dom::Element* slot = dom::assignedSlot(dom::asNode(element)); slot; slot = dom::assignedSlot(dom::asNode(slot))) {
+        if (depth + 1 < kHostScopeDepth)
+            ++depth;
+        dom::Node* scope = dom::treeRoot(dom::asNode(slot));
+        const ScopedSheets* sheets = m_rules.scopedSheets(scope);
+        if (!sheets)
+            continue;
+        RuleScope rules = ruleScope(slot, scope, scope, context);
+        rules.depth = depth;
+        for (const ScopedSheet& sheet : *sheets) {
+            rules.firstPosition = sheet.firstPosition;
+            collectFromIndex(sheet.rules->slotted, slot, matches, context, rules);
+        }
+    }
+    context.innerSubject = css::InnerSubject::None;
+    context.innerElement = nullptr;
+}
+
+void StyleResolver::collectPartRules(dom::Element* element, dom::Node* treeScope, Vector<MatchedBlock, Pool::Style>& matches, css::MatchContext& context)
+{
+    if (!dom::hasAttribute(element, "part"))
+        return;
+    context.innerSubject = css::InnerSubject::Part;
+    context.innerElement = element;
+    u8 depth = kElementScopeDepth;
+    dom::Element* host = dom::shadowHost(treeScope);
+    const auto collectScope = [&](dom::Node* hostScope, dom::Node* scope) {
+        const ScopedSheets* sheets = m_rules.scopedSheets(scope);
+        if (!sheets)
+            return;
+        RuleScope rules = ruleScope(host, hostScope, scope, context);
+        rules.depth = depth;
+        for (const ScopedSheet& sheet : *sheets) {
+            rules.firstPosition = sheet.firstPosition;
+            collectFromIndex(sheet.rules->part, host, matches, context, rules);
+        }
+    };
+    while (host) {
+        context.partHost = host;
+        dom::Node* outer = dom::treeRoot(dom::asNode(host));
+        dom::Element* next = dom::shadowHost(outer);
+        dom::Node* hostScope = next ? outer : nullptr;
+        collectScope(hostScope, dom::shadowRoot(host));
+        if (depth > 1)
+            --depth;
+        if (next) {
+            collectScope(hostScope, outer);
+        } else {
+            RuleScope rules = ruleScope(host, nullptr, nullptr, context);
+            rules.depth = depth;
+            collectFromIndex(m_rules.partRules(), host, matches, context, rules);
+        }
+        if (!dom::hasAttribute(host, "exportparts"))
+            break;
+        host = next;
+    }
+    context.innerSubject = css::InnerSubject::None;
+    context.innerElement = nullptr;
+    context.partHost = nullptr;
+}
+
+void StyleResolver::collectFrom(const Vector<RuleData, Pool::Style>* rules, dom::Element* element, Vector<MatchedBlock, Pool::Style>& matches, css::MatchContext& context, const RuleScope& scope)
 {
     if (!rules)
         return;
-    dom::Node* inner = dom::shadowRoot(element);
     for (const RuleData& data : *rules) {
-        bool fromInnerScope = inner && inner == data.treeScope;
-        if (data.origin == CascadeOrigin::Author && data.treeScope != treeScope && !fromInnerScope)
+        if (data.pseudoElement != context.pseudoElement)
             continue;
-        context.shadowHost = dom::shadowHost(data.treeScope);
-        if (!context.shadowHost && m_filterActive && !m_filter.mayContain(data.ancestorHashes))
+        if (data.origin == CascadeOrigin::Author && !scope.reachesElement)
             continue;
-        bool matched = (data.flags & kRuleRuntimeCondition) ? runtimeConditionsMatch(data, element, context) : css::matchesSelector(*data.selector, element, context);
-        if (!matched)
+        if (!context.shadowHost && m_filterActive && !m_filter.mayContain(data.ancestorHashes) && !context.cueElement && !context.innerElement)
             continue;
-        matches.push(MatchedBlock { &data.rule->block, data.specificity, data.position, data.layerOrder, data.origin, kAttachmentRules, fromInnerScope });
+        const bool matched = (data.flags & kRuleRuntimeCondition) ? runtimeConditionsMatch(data, element, context)
+            : ((data.flags & kRuleMatchedByKey) && !context.xmlDocument && element != context.shadowHost) || css::matchesSelector(*data.selector, element, context);
+        if (!matched || (context.cueElement && !matchesCue(*data.selector, context.cueElement, context.cueRoot)))
+            continue;
+        if (context.innerElement && !matchesInner(*data.selector, context))
+            continue;
+        matches.push(MatchedBlock { &data.rule->block, data.specificity, scope.firstPosition + data.position, data.layerOrder, data.origin, kAttachmentRules, scope.depth });
     }
 }
 
-void StyleResolver::collectMatches(dom::Element* element, css::PseudoElement pseudo, Vector<MatchedBlock, Pool::Style>& matches)
+void StyleResolver::collectFromIndex(const RuleIndex& index, dom::Element* element, Vector<MatchedBlock, Pool::Style>& matches, css::MatchContext& context, const RuleScope& scope)
+{
+    if (index.isEmpty())
+        return;
+    context.shadowHost = scope.host;
+    const dom::ElementData* data = dom::data(element);
+    if (data->id)
+        collectFrom(index.idRules(data->id), element, matches, context, scope);
+    for (u32 position = 0; position < data->classCount; ++position)
+        collectFrom(index.classRules(data->classes[position]), element, matches, context, scope);
+    if (data->tag)
+        collectFrom(index.tagRules(data->tag), element, matches, context, scope);
+    if (element->first_attr) {
+        for (const auto& entry : index.attributeRules()) {
+            if (context.xmlDocument || dom::attributeNamed(element, m_atoms.string(entry.name)))
+                collectFrom(&entry.rules, element, matches, context, scope);
+        }
+    }
+    if (!index.linkRules().isEmpty() && isLinkElement(element))
+        collectFrom(&index.linkRules(), element, matches, context, scope);
+    if (data->state & index.states())
+        collectFrom(&index.stateRules(), element, matches, context, scope);
+    if (element->node.parent && element->node.parent->type == LXB_DOM_NODE_TYPE_DOCUMENT)
+        collectFrom(&index.rootRules(), element, matches, context, scope);
+    collectFrom(&index.universalRules(), element, matches, context, scope);
+}
+
+void StyleResolver::collectMatches(dom::Element* element, css::PseudoElement pseudo, Vector<MatchedBlock, Pool::Style>& matches, Kin kin)
 {
     const RuleIndex& index = pseudo == css::PseudoElement::None ? m_rules.elementRules() : m_rules.pseudoRules(pseudo);
     const dom::ElementData* data = dom::data(element);
@@ -751,80 +1055,167 @@ void StyleResolver::collectMatches(dom::Element* element, css::PseudoElement pse
     context.quirks = m_quirks;
     context.xmlDocument = element->node.owner_document->type == LXB_DOM_DOCUMENT_DTYPE_XML;
     context.pseudoElement = pseudo;
+    css::RelationalMatches unshared;
+    context.relational = m_filterActive ? &m_relationalMatches : &unshared;
+    context.siblings = m_filterActive ? &m_siblingMatches : nullptr;
     dom::Node* root = dom::treeRoot(dom::asNode(element));
     dom::Node* treeScope = dom::shadowHost(root) ? root : nullptr;
-    if (data->id)
-        collectFrom(index.idRules(data->id), element, matches, context, treeScope);
-    for (u32 position = 0; position < data->classCount; ++position)
-        collectFrom(index.classRules(data->classes[position]), element, matches, context, treeScope);
-    if (data->tag)
-        collectFrom(index.tagRules(data->tag), element, matches, context, treeScope);
-    collectFrom(&index.universalRules(), element, matches, context, treeScope);
-    if (pseudo != css::PseudoElement::None)
+    const bool captions = treeScope && (dom::data(dom::shadowHost(root))->shadowFlags & dom::kShadowCaptions);
+    if (captions)
+        kin = kUnknownKin;
+    const bool recalled = m_matchReuse.recall(kin, matches);
+    if (!recalled)
+        collectFromIndex(index, element, matches, context, ruleScope(element, treeScope, nullptr, context));
+    const auto collectScope = [&](dom::Node* scope) {
+        const ScopedSheets* sheets = scope ? m_rules.scopedSheets(scope) : nullptr;
+        if (!sheets)
+            return;
+        RuleScope rules = ruleScope(element, treeScope, scope, context);
+        for (const ScopedSheet& sheet : *sheets) {
+            rules.firstPosition = sheet.firstPosition;
+            collectFromIndex(pseudo == css::PseudoElement::None ? sheet.rules->element : sheet.rules->pseudo, element, matches, context, rules);
+        }
+    };
+    if (!recalled) {
+        if (!captions)
+            collectScope(treeScope);
+        if (m_rules.hasSlottedRules())
+            collectSlottedRules(element, matches, context);
+        if (treeScope && m_rules.hasPartRules())
+            collectPartRules(element, treeScope, matches, context);
+        collectScope(data->shadowRoot);
+        if (!context.dependsOnSurroundings)
+            m_matchReuse.remember(kin, matches);
+    }
+    if (captions && pseudo == css::PseudoElement::None)
+        collectCueRules(element, root, matches);
+    if (pseudo == css::PseudoElement::None) {
+        collectPresentationalHints(element, matches);
+        if (const css::DeclarationBlock* inlineBlock = inlineStyle(element))
+            matches.push(MatchedBlock { inlineBlock, 0, 0xffffffffu, kUnlayeredOrder, CascadeOrigin::Author, kAttachmentInline });
+    }
+    sortByPrecedence(matches);
+}
+
+const css::DeclarationBlock* StyleResolver::parsedDeclarations(StringView text, bool quirks)
+{
+    const u32 key = combineHash(hashBytes(text.data(), text.length()), quirks);
+    ParsedDeclarations** known = m_parsedDeclarations.find(key);
+    ParsedDeclarations* first = known ? *known : nullptr;
+    for (ParsedDeclarations* entry = first; entry; entry = entry->next) {
+        if (entry->quirks == quirks && entry->text == text) {
+            entry->used = m_documentGeneration;
+            return entry->block.count ? &entry->block : nullptr;
+        }
+    }
+    ParsedDeclarations* entry = constructAt<ParsedDeclarations>(memory::allocate(Pool::Style, sizeof(ParsedDeclarations)));
+    entry->text = StringView(entry->arena.copyString(text.data(), text.length()), text.length());
+    entry->quirks = quirks;
+    entry->used = m_documentGeneration;
+    entry->next = first;
+    css::StyleSheetParseOptions options { m_atoms };
+    options.quirks = quirks;
+    css::parseDeclarationList(entry->text, options, entry->arena, entry->block);
+    m_parsedDeclarations.set(key, entry);
+    ++m_parsedDeclarationCount;
+    return entry->block.count ? &entry->block : nullptr;
+}
+
+void StyleResolver::sweepParsedDeclarations()
+{
+    if (m_parsedDeclarationCount < m_parsedDeclarationLimit)
         return;
-    if (const css::DeclarationBlock* hints = presentationalHints(element))
-        matches.push(MatchedBlock { hints, 0, 0, 0, CascadeOrigin::Author, kAttachmentHints });
-    if (const css::DeclarationBlock* inlineBlock = inlineStyle(element))
-        matches.push(MatchedBlock { inlineBlock, 0, 0xffffffffu, kUnlayeredOrder, CascadeOrigin::Author, kAttachmentInline });
+    m_matchedStyles.clear();
+    HashMap<u32, ParsedDeclarations*, DefaultHash<u32>, Pool::Style> live;
+    m_parsedDeclarationCount = 0;
+    m_parsedDeclarations.forEach([&](u32 key, ParsedDeclarations* first) {
+        ParsedDeclarations* kept = nullptr;
+        for (ParsedDeclarations* entry = first; entry;) {
+            ParsedDeclarations* next = entry->next;
+            if (entry->used < m_parsedDeclarationSweep) {
+                destroyAt(entry);
+                memory::deallocate(Pool::Style, entry, sizeof(ParsedDeclarations));
+            } else {
+                entry->next = kept;
+                kept = entry;
+                ++m_parsedDeclarationCount;
+            }
+            entry = next;
+        }
+        if (kept)
+            live.set(key, kept);
+    });
+    m_parsedDeclarations = move(live);
+    m_parsedDeclarationSweep = m_documentGeneration;
+    const u32 doubled = m_parsedDeclarationCount * 2;
+    m_parsedDeclarationLimit = doubled > kMinimumParsedDeclarationLimit ? doubled : kMinimumParsedDeclarationLimit;
+}
+
+void StyleResolver::releaseParsedDeclarations()
+{
+    m_parsedDeclarations.forEach([](u32, ParsedDeclarations* first) {
+        for (ParsedDeclarations* entry = first; entry;) {
+            ParsedDeclarations* next = entry->next;
+            destroyAt(entry);
+            memory::deallocate(Pool::Style, entry, sizeof(ParsedDeclarations));
+            entry = next;
+        }
+    });
+    m_parsedDeclarations.clear();
+    m_parsedDeclarationCount = 0;
 }
 
 const css::DeclarationBlock* StyleResolver::inlineStyle(dom::Element* element)
 {
-    dom::ElementData* data = const_cast<dom::ElementData*>(dom::data(element));
-    StringView text = dom::attribute(element, "style");
-    InlineStyleCache* cache = static_cast<InlineStyleCache*>(data->inlineStyle);
-    if (text.isEmpty()) {
-        if (cache && cache->hasInline) {
-            cache->hasInline = false;
-            cache->inlineBlock = css::DeclarationBlock();
-        }
+    if (!element->first_attr)
         return nullptr;
-    }
-    u32 hash = hashBytes(text.data(), text.length());
-    if (!cache) {
-        cache = constructAt<InlineStyleCache>(memory::allocate(Pool::Style, sizeof(InlineStyleCache)));
-        data->inlineStyle = cache;
-    }
-    if (cache->hasInline && cache->inlineHash == hash && cache->inlineLength == text.length())
-        return cache->inlineBlock.count ? &cache->inlineBlock : nullptr;
-    css::StyleSheetParseOptions options { m_atoms };
-    options.quirks = m_quirks;
-    css::parseDeclarationList(text, options, cache->arena, cache->inlineBlock);
-    cache->inlineHash = hash;
-    cache->inlineLength = static_cast<u32>(text.length());
-    cache->hasInline = true;
-    return cache->inlineBlock.count ? &cache->inlineBlock : nullptr;
+    const StringView text = dom::attribute(element, "style");
+    return text.isEmpty() ? nullptr : parsedDeclarations(text, m_quirks);
 }
 
-const css::DeclarationBlock* StyleResolver::presentationalHints(dom::Element* element)
+void StyleResolver::collectPresentationalHints(dom::Element* element, Vector<MatchedBlock, Pool::Style>& matches)
 {
     m_hintText.clear();
-    buildPresentationalHints(element, m_hintText);
-    const StringView hints(m_hintText.data(), m_hintText.size());
-    dom::ElementData* data = const_cast<dom::ElementData*>(dom::data(element));
-    InlineStyleCache* cache = static_cast<InlineStyleCache*>(data->inlineStyle);
-    if (hints.isEmpty()) {
-        if (cache)
-            cache->hasHints = false;
-        return nullptr;
+    m_geometryHintText.clear();
+    buildPresentationalHints(element, m_hintText, m_geometryHintText);
+    const auto collect = [&](const Vector<char, Pool::Style>& text) {
+        const auto* hints = text.isEmpty() ? nullptr : parsedDeclarations(StringView(text.data(), text.size()), true);
+        if (hints)
+            matches.push(MatchedBlock { hints, 0, 0, 0, CascadeOrigin::Author, kAttachmentHints });
+    };
+    collect(m_hintText);
+    collect(m_geometryHintText);
+}
+
+static bool appliesToCue(PropertyId property)
+{
+    if (property >= PropertyId::TransitionProperty && property <= PropertyId::AnimationComposition)
+        return true;
+    if ((property >= PropertyId::Color && property <= PropertyId::BackgroundBlendMode) || (property >= PropertyId::OutlineWidth && property <= PropertyId::LineHeight))
+        return true;
+    switch (property) {
+    case PropertyId::Opacity:
+    case PropertyId::Visibility:
+    case PropertyId::WhiteSpaceCollapse:
+    case PropertyId::TextWrapMode:
+    case PropertyId::TextWrapStyle:
+    case PropertyId::TextShadow:
+    case PropertyId::TextDecorationLine:
+    case PropertyId::TextDecorationStyle:
+    case PropertyId::TextDecorationColor:
+    case PropertyId::TextDecorationThickness:
+    case PropertyId::TextCombineUpright:
+    case PropertyId::RubyPosition:
+        return true;
+    default:
+        return false;
     }
-    u32 hash = hashBytes(hints.data(), hints.length()) | 1;
-    if (!cache) {
-        cache = constructAt<InlineStyleCache>(memory::allocate(Pool::Style, sizeof(InlineStyleCache)));
-        data->inlineStyle = cache;
-    }
-    if (cache->hasHints && cache->hintHash == hash)
-        return cache->hintBlock.count ? &cache->hintBlock : nullptr;
-    css::StyleSheetParseOptions options { m_atoms };
-    options.quirks = true;
-    css::parseDeclarationList(hints, options, cache->arena, cache->hintBlock);
-    cache->hintHash = hash;
-    cache->hasHints = true;
-    return cache->hintBlock.count ? &cache->hintBlock : nullptr;
 }
 
 void StyleResolver::applyDeclaration(ResolveState& state, const css::Declaration& declaration, u32 match, const MatchedBlock& block)
 {
+    if (block.cue && !(declaration.flags & css::kDeclarationCustom) && !appliesToCue(declaration.property))
+        return;
     if (declaration.flags & css::kDeclarationCustom) {
         if (const u32* index = state.customSlotIndex.find(declaration.name)) {
             CustomSlot& slot = state.customSlots[*index];
@@ -867,17 +1258,17 @@ void StyleResolver::applyDeclaration(ResolveState& state, const css::Declaration
 
 void StyleResolver::cascade(ResolveState& state, const Vector<MatchedBlock, Pool::Style>& matches)
 {
-    Vector<u32, Pool::Style> order;
-    order.resize(matches.size());
-    for (usize index = 0; index < matches.size(); ++index)
-        order[index] = static_cast<u32>(index);
-    insertionSort(order, matches, lessThan);
+    Vector<u32, Pool::Style> importantOrder;
+    for (u32 index = 0; index < matches.size(); ++index) {
+        if (matches[index].block->hasImportant)
+            importantOrder.push(index);
+    }
+    insertionSort(importantOrder, matches, importantLessThan);
     CustomPropertyMap* inherited = state.parent ? state.parent->inheritedCustom : nullptr;
     Vector<const css::DeclarationBlock*, Pool::Style> customBlocks;
     bool reusable = true;
     u32 customKey = DefaultHash<CustomPropertyMap*>::hash(inherited);
-    for (u32 index : order) {
-        const auto& block = matches[index];
+    for (const MatchedBlock& block : matches) {
         if (!block.block->hasCustom)
             continue;
         reusable &= block.attachment == kAttachmentRules && !block.block->hasImportant;
@@ -891,7 +1282,7 @@ void StyleResolver::cascade(ResolveState& state, const Vector<MatchedBlock, Pool
     const auto mappingProperty = [known](const css::Declaration& declaration) {
         return declaration.flags & css::kDeclarationCustom ? !known : css::isFlowProperty(declaration.property);
     };
-    for (u32 index : order) {
+    for (u32 index = 0; index < matches.size(); ++index) {
         const auto& block = matches[index];
         if (!block.block->hasFlow && (known || !block.block->hasCustom))
             continue;
@@ -901,11 +1292,8 @@ void StyleResolver::cascade(ResolveState& state, const Vector<MatchedBlock, Pool
                 applyDeclaration(state, declaration, index, block);
         }
     }
-    insertionSort(order, matches, importantLessThan);
-    for (u32 index : order) {
+    for (u32 index : importantOrder) {
         const auto& block = matches[index];
-        if (!block.block->hasImportant)
-            continue;
         for (u32 item = 0; item < block.block->count; ++item) {
             const auto& declaration = block.block->items[item];
             if ((declaration.flags & css::kDeclarationImportant) && mappingProperty(declaration))
@@ -937,8 +1325,7 @@ void StyleResolver::cascade(ResolveState& state, const Vector<MatchedBlock, Pool
     if (state.builder.text().textOrientation == Keyword::Upright
         && (state.writingMode == Keyword::VerticalRl || state.writingMode == Keyword::VerticalLr))
         state.direction = Keyword::Ltr;
-    insertionSort(order, matches, lessThan);
-    for (u32 index : order) {
+    for (u32 index = 0; index < matches.size(); ++index) {
         const MatchedBlock& block = matches[index];
         for (u32 item = 0; item < block.block->count; ++item) {
             const css::Declaration& declaration = block.block->items[item];
@@ -946,11 +1333,8 @@ void StyleResolver::cascade(ResolveState& state, const Vector<MatchedBlock, Pool
                 applyDeclaration(state, declaration, index, block);
         }
     }
-    insertionSort(order, matches, importantLessThan);
-    for (u32 index : order) {
+    for (u32 index : importantOrder) {
         const MatchedBlock& block = matches[index];
-        if (!block.block->hasImportant)
-            continue;
         for (u32 item = 0; item < block.block->count; ++item) {
             const css::Declaration& declaration = block.block->items[item];
             if ((declaration.flags & css::kDeclarationImportant) && !(declaration.flags & css::kDeclarationCustom))
@@ -977,7 +1361,7 @@ bool StyleResolver::lookupVariable(ResolveState& state, Atom name, StringView& v
             return true;
         }
     }
-    if (const css::PropertyRule* registration = m_rules.registeredProperty(name)) {
+    if (const css::PropertyRule* registration = registeredProperty(name)) {
         if (registration->hasInitial) {
             value = registration->initial;
             return true;
@@ -1038,6 +1422,8 @@ bool StyleResolver::substitute(ResolveState& state, StringView text, Vector<char
             }
         }
         if (found) {
+            if (state.substitutedLength + output.size() + resolved.length() > kMaximumSubstitutedLength)
+                return false;
             output.append(resolved.data(), resolved.length());
         } else if (hasFallback) {
             if (!substitute(state, fallback, output, depth + 1))
@@ -1065,7 +1451,7 @@ bool StyleResolver::resolveCustom(ResolveState& state, u32 index, u32 depth)
     StringView text = custom.text;
     if (!mayContainSubstitution(text)) {
         custom.state = kCustomResolved;
-        return true;
+        return acceptRegisteredValue(state, custom);
     }
     custom.state = kCustomResolving;
     Vector<char, Pool::Style> output;
@@ -1075,10 +1461,52 @@ bool StyleResolver::resolveCustom(ResolveState& state, u32 index, u32 depth)
         updated.state = kCustomInvalid;
         return false;
     }
+    state.substitutedLength += output.size();
     char* copy = m_scratch.copyString(output.data(), output.size());
     updated.text = StringView(copy, output.size());
     updated.state = kCustomResolved;
-    return true;
+    return acceptRegisteredValue(state, updated);
+}
+
+bool StyleResolver::acceptRegisteredValue(ResolveState& state, CustomState& custom)
+{
+    const css::PropertyRule* registration = custom.registered ? registeredProperty(custom.name) : nullptr;
+    if (!registration || registration->syntax.universal() || css::matchesCustomSyntax(registration->syntax, custom.text, m_scratch))
+        return true;
+    const CustomPropertyMap* inherited = registration->inherits && state.parent ? state.parent->inheritedCustom : nullptr;
+    if (const TreeRef* value = inherited ? inherited->find(custom.name) : nullptr)
+        custom.text = value->value().text();
+    else if (registration->hasInitial)
+        custom.text = registration->initial;
+    else
+        custom.state = kCustomInvalid;
+    return custom.state == kCustomResolved;
+}
+
+const css::PropertyRule* StyleResolver::registeredProperty(Atom name) const
+{
+    const css::PropertyRule* const* registration = m_registrations.find(name);
+    return registration ? *registration : m_rules.registeredProperty(name);
+}
+
+StyleResolver::Registration StyleResolver::registerProperty(StringView name, StringView syntax, bool inherits, const StringView* initial)
+{
+    const auto copy = [&](StringView text) { return StringView(m_registrationArena.copyString(text.data(), text.length()), text.length()); };
+    if (!name.startsWith("--") || name.length() < 3)
+        return Registration::InvalidSyntax;
+    const Atom atom = m_atoms.intern(name);
+    if (m_registrations.find(atom))
+        return Registration::Duplicate;
+    css::PropertyRule rule { atom, {}, StringView(), inherits, initial != nullptr };
+    if (!css::parseCustomSyntax(syntax, m_registrationArena, rule.syntax) || (initial && !css::isIndependentValue(rule.syntax, *initial, m_registrationArena)))
+        return Registration::InvalidSyntax;
+    if (initial)
+        rule.initial = copy(initial->trimmedAsciiWhitespace());
+    css::PropertyRule* stored = m_registrationArena.makeArray<css::PropertyRule>(1);
+    *stored = rule;
+    m_registrations.set(atom, stored);
+    invalidateAll("registration");
+    return Registration::Accepted;
 }
 
 bool StyleResolver::CustomResolution::accepts(const CustomPropertyMap* parentMap, const Vector<const css::DeclarationBlock*, Pool::Style>& matched) const
@@ -1108,7 +1536,7 @@ void StyleResolver::resolveCustomProperties(ResolveState& state, const ComputedS
         StringView text = declaration.value.text();
         if (text.equalsIgnoringAsciiCase("inherit") || text.equalsIgnoringAsciiCase("unset") || text.equalsIgnoringAsciiCase("revert") || text.equalsIgnoringAsciiCase("revert-layer"))
             continue;
-        const css::PropertyRule* registration = m_rules.registeredProperty(slot.name);
+        const css::PropertyRule* registration = registeredProperty(slot.name);
         CustomState value { slot.name, text, kCustomUnresolved, registration ? registration->inherits : true, registration != nullptr };
         if (text.equalsIgnoringAsciiCase("initial")) {
             value.text = registration && registration->hasInitial ? registration->initial : StringView();
@@ -1132,34 +1560,26 @@ void StyleResolver::resolveCustomProperties(ResolveState& state, const ComputedS
         }
         order[position] = index;
     }
-    Vector<CustomProperty, Pool::Style> inheritedItems;
+    Vector<CustomProperty, Pool::Style> inheritedChanges;
     Vector<CustomProperty, Pool::Style> plainItems;
-    u32 parentIndex = 0;
     for (u32 index : order) {
         const CustomState& custom = state.customs[index];
-        while (inherited && parentIndex < inherited->count && inherited->items[parentIndex].name.id() < custom.name.id())
-            inheritedItems.push(inherited->items[parentIndex++]);
-        const CustomProperty* original = inherited && parentIndex < inherited->count && inherited->items[parentIndex].name == custom.name ? &inherited->items[parentIndex++] : nullptr;
-        if (custom.state != kCustomResolved)
-            continue;
-        StringView text = custom.text;
-        TreeRef value = original && original->value.value().text() == text ? original->value : makeTree(css::makeText(m_scratch, css::ValueKind::Unparsed, text));
-        CustomProperty property { custom.name, move(value) };
-        if (custom.inherits)
-            inheritedItems.push(property);
-        else
-            plainItems.push(property);
+        const TreeRef* original = inherited ? inherited->find(custom.name) : nullptr;
+        TreeRef value;
+        if (custom.state == kCustomResolved)
+            value = original && original->value().text() == custom.text ? *original : makeTree(css::makeText(m_scratch, css::ValueKind::Unparsed, custom.text));
+        if (!value.isNull() && !custom.inherits) {
+            plainItems.push(CustomProperty { custom.name, move(value) });
+            value = TreeRef();
+        }
+        inheritedChanges.push(CustomProperty { custom.name, move(value) });
     }
-    while (inherited && parentIndex < inherited->count)
-        inheritedItems.push(inherited->items[parentIndex++]);
-    auto createMap = [&](const Vector<CustomProperty, Pool::Style>& items) {
-        return items.isEmpty() ? Ref<CustomPropertyMap>()
-            : Ref<CustomPropertyMap>::adopt(m_cache.internCustom(CustomPropertyMap::create(items.data(), static_cast<u32>(items.size()))));
-    };
-    Ref<CustomPropertyMap> inheritedMap = createMap(inheritedItems);
-    Ref<CustomPropertyMap> plainMap = createMap(plainItems);
+    auto interned = [&](CustomPropertyMap* map) { return map ? Ref<CustomPropertyMap>::adopt(m_cache.internCustom(map)) : Ref<CustomPropertyMap>(); };
+    Ref<CustomPropertyMap> inheritedMap = interned(CustomPropertyMap::extend(inherited, inheritedChanges));
+    Ref<CustomPropertyMap> plainMap = interned(plainItems.isEmpty() ? nullptr : CustomPropertyMap::create(plainItems.data(), static_cast<u32>(plainItems.size())));
     state.builder.setCustom(inheritedMap.get(), plainMap.get());
     state.customsResolved = true;
+    state.substitutedLength = 0;
 }
 
 void StyleResolver::collectReusedCustomProperties(ResolveState& state)
@@ -1167,12 +1587,7 @@ void StyleResolver::collectReusedCustomProperties(ResolveState& state)
     if (!state.reusesCustoms)
         return;
     state.reusesCustoms = false;
-    Vector<u32, Pool::Style> order;
-    order.resize(state.matches.size());
-    for (usize index = 0; index < state.matches.size(); ++index)
-        order[index] = static_cast<u32>(index);
-    insertionSort(order, state.matches, lessThan);
-    for (u32 index : order) {
+    for (u32 index = 0; index < state.matches.size(); ++index) {
         const auto& block = state.matches[index];
         for (u32 item = 0; block.block->hasCustom && item < block.block->count; ++item) {
             if (block.block->items[item].flags & css::kDeclarationCustom)
@@ -1292,9 +1707,15 @@ void StyleResolver::applyValue(ResolveState& state, PropertyId property, const V
     context.parentFontSize = state.parentFontSize;
     context.rootFontSize = m_rootStyle && !state.isRoot ? m_rootStyle->fontSize() : 16 * state.zoom;
     context.lineHeight = state.lineHeight;
-    context.rootLineHeight = context.rootFontSize * 1.2f;
-    context.viewportWidth = m_environment.viewportWidth;
-    context.viewportHeight = m_environment.viewportHeight;
+    const Length* rootLineHeight = m_rootStyle && !state.isRoot ? &m_rootStyle->text().lineHeight : nullptr;
+    context.rootLineHeight = !rootLineHeight ? context.rootFontSize * 1.2f
+        : rootLineHeight->isNumber() ? rootLineHeight->value() * context.rootFontSize : rootLineHeight->value();
+    context.normalLineHeight = state.normalLineHeight;
+    context.rootNormalLineHeight = rootLineHeight ? !rootLineHeight->isNumber() && !rootLineHeight->isFixed() : state.normalLineHeight;
+    context.fonts = m_fontUnitSource;
+    context.font = property != PropertyId::FontSize ? &state.builder.font() : parent ? &parent->font() : &m_initial->font();
+    context.rootFont = m_rootStyle && !state.isRoot ? &m_rootStyle->font() : context.font;
+    context.setViewport(m_environment);
     context.zoom = state.zoom;
     context.currentColor = property == PropertyId::Color ? (parent ? parent->color() : 0x000000ff) : state.color;
     context.dark = state.dark;
@@ -1400,6 +1821,8 @@ void StyleResolver::applyValue(ResolveState& state, PropertyId property, const V
     }
     }
     state.flags |= context.flags;
+    m_usesFontUnits |= context.usedFontUnits;
+    m_usesDynamicHeight |= context.usedDynamicHeight;
 }
 
 void StyleResolver::computeProperty(ResolveState& state, PropertyId property, const ComputedStyle* parent)
@@ -1425,6 +1848,8 @@ void StyleResolver::computeProperty(ResolveState& state, PropertyId property, co
         wide = Keyword::Unset;
     if (wide == Keyword::Unset)
         wide = inherited ? Keyword::Inherit : Keyword::Initial;
+    if (wide == Keyword::Inherit && property == PropertyId::LineHeight && slot.match < state.matches.size() && state.matches[slot.match].cue)
+        wide = Keyword::Initial;
     if (wide == Keyword::Inherit) {
         if (!inherited)
             state.flags |= kStyleInheritsExplicitly;
@@ -1438,9 +1863,11 @@ void StyleResolver::computeProperty(ResolveState& state, PropertyId property, co
     case PropertyId::FontSize:
         state.fontSize = state.builder.font().fontSize;
         state.lineHeight = state.fontSize * 1.2f;
+        state.normalLineHeight = true;
         break;
     case PropertyId::LineHeight: {
         const Length& lineHeight = state.builder.text().lineHeight;
+        state.normalLineHeight = !lineHeight.isNumber() && !lineHeight.isFixed();
         if (lineHeight.isNumber())
             state.lineHeight = lineHeight.value() * state.fontSize;
         else if (lineHeight.isFixed())
@@ -1484,23 +1911,29 @@ void StyleResolver::adjust(ResolveState& state, dom::Element* element, const Com
     Keyword display = box.display;
     Keyword adjusted = display;
     bool outOfFlow = box.position == Keyword::Absolute || box.position == Keyword::Fixed;
-    bool gridParent = parent && (parent->display() == Keyword::Grid || parent->display() == Keyword::InlineGrid);
+    Keyword container = parent ? parent->display() : Keyword::Block;
     if (parent && parent->display() == Keyword::Contents && element) {
         for (dom::Element* ancestor = dom::parentElement(element); ancestor; ancestor = dom::parentElement(ancestor)) {
             const dom::ElementData* data = dom::data(ancestor);
             if (!data || !data->style) break;
             Keyword outer = static_cast<const ComputedStyle*>(data->style)->display();
             if (outer == Keyword::Contents) continue;
-            gridParent = outer == Keyword::Grid || outer == Keyword::InlineGrid;
+            container = outer;
             break;
         }
     }
+    if (element && dom::isHtml(element) && dom::tagId(element) == LXB_TAG_TABLE) {
+        const Keyword align = state.builder.text().textAlign;
+        if (align == Keyword::WebkitLeft || align == Keyword::WebkitRight || align == Keyword::WebkitCenter)
+            state.builder.mutableText().textAlign = Keyword::Start;
+    }
+    const bool gridParent = container == Keyword::Grid || container == Keyword::InlineGrid;
     if (display != Keyword::None) {
         if (state.isRoot) {
             adjusted = display == Keyword::Contents ? Keyword::Block : blockify(display);
         } else if (outOfFlow || box.floating != Keyword::None) {
             adjusted = blockify(display);
-        } else if ((gridParent || (parent && isFlexOrGrid(parent->display()))) && display != Keyword::Contents) {
+        } else if (isFlexOrGrid(container) && display != Keyword::Contents) {
             adjusted = blockify(display);
         }
     }
@@ -1510,8 +1943,18 @@ void StyleResolver::adjust(ResolveState& state, dom::Element* element, const Com
     }
     if ((outOfFlow || gridParent) && box.floating != Keyword::None)
         state.builder.mutableBox().floating = Keyword::None;
-    Keyword overflowX = box.overflowX;
-    Keyword overflowY = box.overflowY;
+    if (element && dom::isHtml(element) && dom::tagId(element) == LXB_TAG_TEXTAREA) {
+        StyleBoxData& area = state.builder.mutableBox();
+        if (area.overflowX == Keyword::Visible)
+            area.overflowX = Keyword::Auto;
+        if (area.overflowY == Keyword::Visible)
+            area.overflowY = Keyword::Auto;
+        const Keyword spaces = state.builder.text().whiteSpaceCollapse;
+        if (spaces == Keyword::Collapse || spaces == Keyword::PreserveBreaks)
+            state.builder.mutableText().whiteSpaceCollapse = Keyword::Preserve;
+    }
+    Keyword overflowX = state.builder.box().overflowX;
+    Keyword overflowY = state.builder.box().overflowY;
     auto scrollable = [](Keyword value) { return value != Keyword::Visible && value != Keyword::Clip; };
     if (scrollable(overflowX) != scrollable(overflowY)) {
         auto fix = [](Keyword value) { return value == Keyword::Visible ? Keyword::Auto : value == Keyword::Clip ? Keyword::Hidden : value; };
@@ -1527,8 +1970,6 @@ void StyleResolver::adjust(ResolveState& state, dom::Element* element, const Com
         if ((styles[index] == Keyword::None || styles[index] == Keyword::Hidden) && !widths[index]->isZero())
             needsFix = true;
     }
-    if ((border.outlineStyle == Keyword::None) && !border.outlineWidth.isZero())
-        needsFix = true;
     if (needsFix) {
         StyleBorderData& mutableBorder = state.builder.mutableBorder();
         Length zero = Length::fixed(0);
@@ -1540,13 +1981,11 @@ void StyleResolver::adjust(ResolveState& state, dom::Element* element, const Com
             mutableBorder.borderBottomWidth = zero;
         if (styles[3] == Keyword::None || styles[3] == Keyword::Hidden)
             mutableBorder.borderLeftWidth = zero;
-        if (mutableBorder.outlineStyle == Keyword::None)
-            mutableBorder.outlineWidth = zero;
     }
     const StyleLayoutData& layout = state.builder.layout();
     if ((layout.columnRuleStyle == Keyword::None || layout.columnRuleStyle == Keyword::Hidden) && !layout.columnRuleWidth.isZero())
         state.builder.mutableLayout().columnRuleWidth = Length::fixed(0);
-    if (element && dom::isHtml(element) && (dom::tagId(element) == LXB_TAG_A || dom::tagId(element) == LXB_TAG_AREA) && dom::hasAttribute(element, "href"))
+    if (element && isLinkElement(element))
         state.flags |= kStyleIsLink | kStyleInsideLink;
     if (parent && parent->has(kStyleInsideLink))
         state.flags |= kStyleInsideLink;
@@ -1590,6 +2029,51 @@ StyleRef StyleResolver::resolveCanvasFont(StringView font, const ComputedStyle* 
     StyleRef resolved = state.builder.finish(m_cache);
     m_scratch.reset();
     return resolved;
+}
+
+StyleRef StyleResolver::serializedCanvasFont(StringView font)
+{
+    if (m_canvasFont && StringView(m_canvasFontText.data(), m_canvasFontText.size()) == font)
+        return m_canvasFont;
+    m_canvasFont = resolveCanvasFont(font, nullptr);
+    m_canvasFontText.clear();
+    m_canvasFontText.append(font.data(), font.length());
+    return m_canvasFont;
+}
+
+bool StyleResolver::resolveAttributeLength(StringView text, const ComputedStyle& style, float& pixels)
+{
+    if (text.isEmpty() || text.length() > 2048)
+        return false;
+    Arena syntax(Pool::Style, 256);
+    css::TokenList tokens;
+    css::tokenize(text, syntax, tokens);
+    const css::TokenRange range { 0, static_cast<u32>(tokens.size()) };
+    css::ValueStream stream(tokens, text, range, syntax);
+    Value value;
+    if (css::consumeNumber(stream, value) && stream.atEnd()) {
+        ConversionContext numbers { syntax };
+        pixels = fmaxf(0, convertNumber(value, numbers)) * style.effectiveZoom;
+        return true;
+    }
+    css::PropertySink properties;
+    if (css::cssWideKeyword(tokens, range) != Keyword::Invalid
+        || !css::parseProperty(PropertyId::Width, tokens, text, range, false, { syntax, false }, properties)
+        || !properties.count || properties.items[0].flags)
+        return false;
+    ConversionContext context { syntax };
+    context.fontSize = style.fontSize();
+    context.rootFontSize = m_rootStyle ? m_rootStyle->fontSize() : 16;
+    context.setViewport(m_environment);
+    context.zoom = style.effectiveZoom;
+    context.fonts = m_fontUnitSource;
+    context.font = &style.font();
+    context.rootFont = m_rootStyle ? &m_rootStyle->font() : context.font;
+    const Length length = convertLength(properties.items[0].value, context);
+    if (!length.isFixed())
+        return false;
+    pixels = fmaxf(0, length.value());
+    return true;
 }
 
 void StyleResolver::updateAnimationTime(double time)
@@ -1720,6 +2204,7 @@ bool StyleResolver::wakeAnimations(dom::Element* element, double now)
 
 void StyleResolver::finishAnimationUpdate()
 {
+    m_mayHideTransitions = false;
     Vector<AnimationTarget, Pool::Style> removed;
     m_animationPlayers.forEach([&](const AnimationTarget& target, const AnimationPlayers& players) {
         if (players.generation == m_animationGeneration)
@@ -2004,41 +2489,106 @@ void StyleResolver::detachAnimation(const AnimationPlayer& player)
         detachPlayback(*playback, m_animationTime);
 }
 
+bool StyleResolver::usesNodes(const dom::DetachedTree& tree) const
+{
+    if (m_filterActive)
+        return true;
+    for (const auto& event : m_animationEvents) {
+        if (tree.contains(event.element))
+            return true;
+    }
+    bool used = false;
+    m_playback.forEach([&](u32, const AnimationPlayback& playback) {
+        used = used || tree.contains(playback.target) || tree.contains(playback.owner);
+    });
+    if (used)
+        return true;
+    if (!m_authorScopesCurrent) {
+        m_authorScopesCurrent = true;
+        m_authorScopes.clear();
+        for (const auto& entry : m_authorSheets) {
+            if (entry.treeScope)
+                m_authorScopes.set(entry.treeScope, true);
+        }
+    }
+    for (dom::Node* node : tree.nodes()) {
+        if (m_authorScopes.contains(node) || m_rules.hasScope(node) || (!m_addedRules.scopes.isEmpty() && m_addedRules.scopes.contains(node)))
+            return true;
+    }
+    return false;
+}
+
+void StyleResolver::forgetNodes(const dom::DetachedTree& tree)
+{
+    if (tree.contains(m_lastPass.widest))
+        m_lastPass.widest = nullptr;
+    double animationTime = m_animationTime;
+    for (dom::Node* node : tree.nodes()) {
+        auto* element = dom::isElement(node) ? dom::asElement(node) : nullptr;
+        auto* data = element ? dom::data(element) : nullptr;
+        if (!data)
+            continue;
+        if (data->animationTarget) {
+            data->animationTarget = false;
+            removeAnimationTargets(element, animationTime);
+        }
+        if (data->generatedStyle)
+            forgetGeneratedStyles(element);
+        if (!m_scriptAnimationTargets.isEmpty())
+            m_scriptAnimationTargets.remove(element);
+        if (!m_animatedBases.isEmpty())
+            m_animatedBases.remove(element);
+        if (!m_sizeContainers.isEmpty())
+            m_sizeContainers.remove(element);
+        if (!m_restyled.isEmpty())
+            m_restyled.remove(data);
+    }
+    for (usize index = m_generatedRestyles.size(); index-- > 0;) {
+        if (tree.containsData(m_generatedRestyles[index].owner))
+            m_generatedRestyles.remove(index);
+    }
+}
+
 void StyleResolver::removedAnimationSubtree(dom::Node* root, double now)
 {
-    if (m_animationPlayers.isEmpty() && m_transitionTargets.isEmpty())
+    if (!root || !hasAnimationTargets())
         return;
-    auto within = [root](const AnimationTarget& target) {
-        for (auto* node = dom::asNode(target.element); node; node = dom::shadowIncludingParent(node)) {
-            if (node == root)
-                return true;
+    for (auto* node = root; node; node = dom::nextInTree(root, node)) {
+        auto* data = dom::isElement(node) ? dom::data(dom::asElement(node)) : nullptr;
+        if (!data)
+            continue;
+        if (data->animationTarget) {
+            data->animationTarget = false;
+            removeAnimationTargets(dom::asElement(node), now);
         }
-        return false;
+        if (data->shadowRoot)
+            removedAnimationSubtree(data->shadowRoot, now);
+    }
+}
+
+void StyleResolver::removeAnimationTargets(dom::Element* element, double& now)
+{
+    const auto detach = [&](u32 animation) {
+        AnimationPlayback* playback = m_playback.find(animation);
+        if (!playback)
+            return;
+        if (isnan(now))
+            now = platform::monotonicMilliseconds();
+        detachPlayback(*playback, now);
     };
-    Vector<AnimationTarget, Pool::Style> removed;
-    m_animationPlayers.forEach([&](const AnimationTarget& target, const AnimationPlayers& players) {
-        if (!within(target))
-            return;
-        for (const auto& player : players.list) {
-            if (auto* playback = m_playback.find(player.id))
-                detachPlayback(*playback, now);
+    for (u8 pseudo = 0; pseudo <= static_cast<u8>(css::PseudoElement::Cue); ++pseudo) {
+        const AnimationTarget target { element, static_cast<css::PseudoElement>(pseudo) };
+        if (const auto* players = m_animationPlayers.find(target)) {
+            for (const auto& player : players->list)
+                detach(player.id);
+            m_animationPlayers.remove(target);
         }
-        removed.push(target);
-    });
-    for (const auto& target : removed)
-        m_animationPlayers.remove(target);
-    removed.clear();
-    m_transitionTargets.forEach([&](const AnimationTarget& target, const TransitionTarget& entry) {
-        if (!within(target))
-            return;
-        for (const auto& transition : entry.transitions) {
-            if (auto* playback = m_playback.find(transition.animation))
-                detachPlayback(*playback, now);
+        if (const auto* entry = m_transitionTargets.find(target)) {
+            for (const auto& transition : entry->transitions)
+                detach(transition.animation);
+            m_transitionTargets.remove(target);
         }
-        removed.push(target);
-    });
-    for (const auto& target : removed)
-        m_transitionTargets.remove(target);
+    }
 }
 
 void StyleResolver::animationsFor(dom::Node* root, bool subtree, Vector<u32, Pool::Script>& ids) const
@@ -2088,7 +2638,7 @@ bool StyleResolver::animationInfo(u32 id, double now, AnimationInfo& info) const
     info = { m_atoms.string(playback->name), playback->target, playback->timing, time,
         playback->startTime, playback->rate, playback->playState(now), playback->pseudo, playback->hasTimeline,
         playback->hasEffect, transition, progress, sample.applies ? sample.iteration : NAN, playback->replaceState,
-        playback->pendingEvents, playback->reportedFinished };
+        playback->pendingEvents, playback->reportedFinished, playback->retained };
     return true;
 }
 
@@ -2273,7 +2823,7 @@ static bool animatableProperty(PropertyId property)
 {
     const auto index = static_cast<u32>(property);
     return property != PropertyId::Invalid && index < css::kLonghandCount
-        && !(property >= PropertyId::AnimationName && property <= PropertyId::AnimationRangeEnd)
+        && !(property >= PropertyId::TransitionProperty && property <= PropertyId::AnimationRangeEnd)
         && property != PropertyId::Direction && property != PropertyId::UnicodeBidi
         && property != PropertyId::WritingMode && property != PropertyId::ContainerName && property != PropertyId::ContainerType
         && kPropertyStorage[index].group != StyleGroup::None;
@@ -2375,6 +2925,7 @@ void StyleResolver::interpolateTransition(const Transition& transition, const An
 
 void StyleResolver::applyTransitions(ResolveState& state, dom::Element* element, css::PseudoElement pseudo)
 {
+    state.builder.shareGroups(m_cache);
     const auto& rare = state.builder.rare();
     const auto* properties = rare.transitionProperty.get();
     const auto* durations = rare.transitionDuration.get();
@@ -2432,13 +2983,17 @@ void StyleResolver::applyTransitions(ResolveState& state, dom::Element* element,
     snapshot.snapshotGroups(state.builder);
     auto base = snapshot.finish(m_cache);
     auto& entry = existing ? *existing : *m_transitionTargets.add(target).value;
+    if (!existing && m_previousStyle && pseudo == css::PseudoElement::None)
+        entry.base = StyleRef::retain(const_cast<ComputedStyle*>(m_previousStyle));
+    dom::data(target.element)->animationTarget = true;
     const bool update = entry.generation != m_animationGeneration;
     entry.generation = m_animationGeneration;
     if (update && entry.base && entry.base.get() != base.get()) {
         for (u32 id = 1; id < css::kLonghandCount; ++id) {
             const auto property = static_cast<PropertyId>(id);
             const auto& storage = kPropertyStorage[id];
-            if (!animatableProperty(property) || css::propertyInfo(property).logical())
+            const auto group = static_cast<u32>(storage.group);
+            if (entry.base->groups[group] == base->groups[group] || !animatableProperty(property) || css::propertyInfo(property).logical())
                 continue;
             const auto* first = fieldOf(*entry.base, storage);
             const auto* last = fieldOf(*base, storage);
@@ -2481,8 +3036,17 @@ void StyleResolver::applyTransitions(ResolveState& state, dom::Element* element,
             }
             if (duration + delay <= 0)
                 continue;
-            if (!discrete && (storage.kind == StorageKind::Keyword && property != PropertyId::Visibility))
-                continue;
+            if (!discrete && property != PropertyId::Visibility) {
+                if (storage.kind == StorageKind::Keyword)
+                    continue;
+                void* trial = fieldOf(state.builder.mutableGroup(storage.group), storage);
+                const auto mark = m_scratch.mark();
+                const bool interpolable = interpolateAnimationProperty(property, storage.kind, trial, fieldOf(*from, storage), last, trial, 0.5, state.color, Keyword::Replace, m_scratch);
+                m_scratch.rewind(mark);
+                copyField(storage.kind, trial, last);
+                if (!interpolable)
+                    continue;
+            }
             const auto animation = ++m_nextAnimationId;
             const AnimationTiming timing { duration * shortening, delay < 0 ? delay * shortening : delay,
                 1, Keyword::Normal, Keyword::Backwards, false };
@@ -2592,6 +3156,7 @@ void StyleResolver::sampleKeyframes(ResolveState& state, const css::KeyframesRul
             keyframe.fontSize = state.fontSize;
             keyframe.parentFontSize = state.parentFontSize;
             keyframe.lineHeight = state.lineHeight;
+            keyframe.normalLineHeight = state.normalLineHeight;
             keyframe.writingMode = state.writingMode;
             keyframe.direction = state.direction;
             keyframe.containerWidth = state.containerWidth;
@@ -2660,6 +3225,7 @@ void StyleResolver::applyAnimations(ResolveState& state, dom::Element* element, 
     const auto length = names->kind == css::ValueKind::List ? names->count : 1;
 
     auto& entry = *m_animationPlayers.add(target, AnimationPlayers {}).value;
+    dom::data(target.element)->animationTarget = true;
     const bool update = entry.generation != m_animationGeneration;
     entry.generation = m_animationGeneration;
     for (auto& player : entry.list)
@@ -2887,15 +3453,22 @@ void StyleResolver::storeAnimatedBase(ResolveState& state, dom::Element* element
     base.style = snapshot.finish(m_cache);
     base.generation = m_animationGeneration;
     base.sampled = m_animationTime;
+    collectImportantProperties(state, base.important);
+    m_animatedBases.set(element, move(base));
+}
+
+void StyleResolver::collectImportantProperties(const ResolveState& state, Vector<PropertyId, Pool::Style>& important) const
+{
     for (const u16 index : state.touched) {
         if (m_slots[index].important)
-            base.important.push(static_cast<PropertyId>(index));
+            important.push(static_cast<PropertyId>(index));
     }
-    m_animatedBases.set(element, move(base));
 }
 
 void StyleResolver::applyAnimatedEffects(ResolveState& state, dom::Element* element, css::PseudoElement pseudo, const ComputedStyle* parent)
 {
+    if (!m_animationsEnabled)
+        return;
     applyAnimations(state, element, pseudo, parent);
     applyScriptAnimations(state, element, pseudo, parent);
     applyEffectStack(state, parent);
@@ -2926,6 +3499,7 @@ void StyleResolver::restoreAnimatedBase(ResolveState& state, dom::Element* eleme
     state.parentFontSize = parent ? parent->fontSize() : 16;
     const Length& lineHeight = style.text().lineHeight;
     state.lineHeight = lineHeight.isNumber() ? lineHeight.value() * state.fontSize : lineHeight.isFixed() ? lineHeight.value() : state.fontSize * 1.2f;
+    state.normalLineHeight = !lineHeight.isNumber() && !lineHeight.isFixed();
     state.color = style.color();
     state.zoom = style.effectiveZoom;
     state.dark = style.has(kStyleUsedDarkScheme);
@@ -3191,12 +3765,25 @@ void StyleResolver::applyEffectStack(ResolveState& state, const ComputedStyle* p
     }
 }
 
-bool StyleResolver::MatchedStyle::accepts(const ResolveState& state) const
+bool StyleResolver::MatchedStyle::accepts(const ResolveState& state, bool link) const
 {
-    if (parent.get() != state.parent || matches.size() != state.matches.size())
+    if (parent.get() != state.parent || matches.size() != state.matches.size() || (style && style->has(kStyleIsLink)) != link)
         return false;
     for (usize index = 0; index < matches.size(); ++index) {
-        if (matches[index] != state.matches[index])
+        if (!sameCascadePlace(matches[index], state.matches[index]))
+            return false;
+    }
+    return true;
+}
+
+bool StyleResolver::MatchedStyle::acceptsOtherPixels(const ResolveState& state, bool link) const
+{
+    if (parent.get() != state.parent || matches.size() != state.matches.size() || style->has(kStyleIsLink) != link)
+        return false;
+    for (usize index = 0; index < matches.size(); ++index) {
+        const auto& known = matches[index];
+        const auto& match = state.matches[index];
+        if (!sameCascadePriority(known, match) || (known.block != match.block && !samePixelProperties(*known.block, *match.block)))
             return false;
     }
     return true;
@@ -3206,12 +3793,143 @@ bool StyleResolver::canShareStyle(dom::Element* element, const ResolveState& sta
 {
     if (!state.parent || state.parent->display() == Keyword::Contents || !m_sizeContainers.isEmpty())
         return false;
-    if (dom::isHtml(element) && (dom::tagId(element) == LXB_TAG_A || dom::tagId(element) == LXB_TAG_AREA))
-        return false;
-    if (!state.matches.isEmpty() && state.matches.last().attachment != kAttachmentRules)
-        return false;
     const AnimationTarget target { element, css::PseudoElement::None };
-    return !m_animationPlayers.contains(target) && !m_transitionTargets.contains(target) && !m_scriptAnimationTargets.contains(element);
+    return !m_animationPlayers.contains(target) && !m_scriptAnimationTargets.contains(element);
+}
+
+bool StyleResolver::canSharePseudoStyle(dom::Element* element, css::PseudoElement pseudo, const ResolveState& state) const
+{
+    if (!m_sizeContainers.isEmpty() || state.parent->display() == Keyword::Contents)
+        return false;
+    const AnimationTarget target { element, pseudo };
+    return !m_animationPlayers.contains(target) && !m_scriptAnimationTargets.contains(element);
+}
+
+u32 StyleResolver::matchedStyleKey(const ComputedStyle& parent, css::PseudoElement pseudo, const Vector<MatchedBlock, Pool::Style>& matches, bool link) const
+{
+    u32 key = combineHash(parent.cachedHash, static_cast<u32>(pseudo) << 1 | link);
+    for (const auto& match : matches)
+        key = combineHash(key, DefaultHash<const css::DeclarationBlock*>::hash(match.block));
+    return key;
+}
+
+u32 StyleResolver::pixelVariantKey(const ComputedStyle& parent, const Vector<MatchedBlock, Pool::Style>& matches, bool link) const
+{
+    constexpr u32 variantSeed = 0x70783a76;
+    u32 key = combineHash(combineHash(variantSeed, parent.cachedHash), link);
+    for (const auto& match : matches) {
+        if (!match.block->onlyPixelLengths) {
+            key = combineHash(key, DefaultHash<const css::DeclarationBlock*>::hash(match.block));
+            continue;
+        }
+        for (u32 index = 0; index < match.block->count; ++index)
+            key = combineHash(key, static_cast<u32>(match.block->items[index].property));
+    }
+    return key;
+}
+
+bool StyleResolver::findPixelWinners(const ResolveState& state, PixelLengthWinners& winners) const
+{
+    for (u32 match = 0; match < state.matches.size(); ++match) {
+        const auto& block = *state.matches[match].block;
+        if (!block.onlyPixelLengths)
+            continue;
+        for (u32 item = 0; item < block.count; ++item) {
+            const auto property = physicalProperty(block.items[item].property, state.writingMode, state.direction);
+            const auto& slot = m_slots[static_cast<u32>(property)];
+            if (isEarlyProperty(property) || kPropertyStorage[static_cast<u32>(property)].kind != StorageKind::Length || slot.generation != m_generation)
+                return false;
+            if (slot.declaration == &block.items[item])
+                winners.push({ match, item, property });
+            else if ((slot.declaration->flags & css::kDeclarationPending) || slot.declaration->value.isKeyword(Keyword::Revert) || slot.declaration->value.isKeyword(Keyword::RevertLayer))
+                return false;
+        }
+    }
+    return !winners.isEmpty();
+}
+
+StyleRef StyleResolver::resolvePixelVariant(const MatchedStyle& known, ResolveState& state, dom::Element* element, const ComputedStyle& parent)
+{
+    AnimatedBase base;
+    base.style = known.style;
+    ResolveState variant(*base.style, nullptr);
+    restoreAnimatedBase(variant, element, &parent, base);
+    for (const auto& winner : known.pixelWinners)
+        applyValue(variant, winner.property, state.matches[winner.match].block->items[winner.item].value, &parent);
+    variant.builder.addFlags(variant.flags);
+    StyleRef style = variant.builder.finish(m_cache);
+    m_scratch.reset();
+    return style;
+}
+
+void StyleResolver::rememberPixelVariant(u32 key, const ComputedStyle& parent, dom::Element* element, const ResolveState& state, const StyleRef& style, PixelLengthWinners&& winners)
+{
+    if (m_transitionTargets.contains(AnimationTarget { element, css::PseudoElement::None }))
+        return;
+    if (m_matchedStyles.size() >= kMaximumMatchedStyles)
+        m_matchedStyles.clear();
+    Vector<MatchedBlock, Pool::Style> matches;
+    matches.append(state.matches.data(), state.matches.size());
+    m_matchedStyles.set(key, MatchedStyle { StyleRef::retain(const_cast<ComputedStyle*>(&parent)), move(matches), style, StyleRef(), {}, css::PseudoElement::None, move(winners) });
+}
+
+void StyleResolver::rememberMatchedStyle(u32 key, const ComputedStyle& parent, dom::Element* element, css::PseudoElement pseudo, ResolveState& state, const StyleRef& style)
+{
+    StyleRef settled = style;
+    StyleRef transitionBase;
+    if (const auto* target = m_transitionTargets.find(AnimationTarget { element, pseudo })) {
+        if (target->generation != m_animationGeneration || !style || style->display() == Keyword::None)
+            return;
+        transitionBase = target->base;
+        if (!target->transitions.isEmpty())
+            settled = styleBeforeTransitions(*transitionBase, *style);
+    }
+    if (m_matchedStyles.size() >= kMaximumMatchedStyles)
+        m_matchedStyles.clear();
+    Vector<PropertyId, Pool::Style> important;
+    collectImportantProperties(state, important);
+    m_matchedStyles.set(key, MatchedStyle { StyleRef::retain(const_cast<ComputedStyle*>(&parent)), move(state.matches), move(settled), move(transitionBase), move(important), pseudo, {} });
+}
+
+StyleRef StyleResolver::styleBeforeTransitions(const ComputedStyle& base, const ComputedStyle& sampled)
+{
+    StyleBuilder builder(base, nullptr);
+    builder.setCustom(sampled.inheritedCustom, sampled.plainCustom);
+    builder.setZoom(sampled.effectiveZoom);
+    builder.addFlags(sampled.flags);
+    return builder.finish(m_cache);
+}
+
+bool StyleResolver::settleTransitions(const MatchedStyle& matched, dom::Element* element, css::PseudoElement pseudo)
+{
+    const AnimationTarget target { element, pseudo };
+    TransitionTarget* existing = m_transitionTargets.find(target);
+    if (!matched.transitionBase)
+        return !existing;
+    if (!existing) {
+        if (m_previousStyle && pseudo == css::PseudoElement::None)
+            return false;
+        existing = m_transitionTargets.add(target).value;
+        existing->base = matched.transitionBase;
+        dom::data(element)->animationTarget = true;
+    } else if (!existing->transitions.isEmpty() || existing->base.get() != matched.transitionBase.get()) {
+        return false;
+    }
+    existing->generation = m_animationGeneration;
+    return true;
+}
+
+StyleRef StyleResolver::resolveTransitions(const MatchedStyle& matched, dom::Element* element, const ComputedStyle& parent, bool captureAnimatedBase)
+{
+    AnimatedBase base;
+    base.style = matched.style;
+    base.important.append(matched.important.data(), matched.important.size());
+    base.generation = m_animationGeneration;
+    base.sampled = m_animationTime;
+    StyleRef style = resolveAnimatedElement(element, &parent, base);
+    if (captureAnimatedBase)
+        m_animatedBases.set(element, move(base));
+    return style;
 }
 
 StyleRef StyleResolver::resolveElement(dom::Element* element, const ComputedStyle* parent, bool animate)
@@ -3219,7 +3937,7 @@ StyleRef StyleResolver::resolveElement(dom::Element* element, const ComputedStyl
     return resolveElement(element, parent, animate, false, false);
 }
 
-StyleRef StyleResolver::resolveElement(dom::Element* element, const ComputedStyle* parent, bool animate, bool share, bool captureAnimatedBase)
+StyleRef StyleResolver::resolveElement(dom::Element* element, const ComputedStyle* parent, bool animate, bool share, bool captureAnimatedBase, Kin kin)
 {
     if (m_dirty)
         rebuild();
@@ -3234,22 +3952,33 @@ StyleRef StyleResolver::resolveElement(dom::Element* element, const ComputedStyl
     if (parent) {
         const Length& lineHeight = parent->text().lineHeight;
         state.lineHeight = lineHeight.isNumber() ? lineHeight.value() * state.fontSize : lineHeight.isFixed() ? lineHeight.value() : state.fontSize * 1.2f;
+        state.normalLineHeight = !lineHeight.isNumber() && !lineHeight.isFixed();
         state.dark = usedDarkScheme(parent->text().colorScheme.get(), m_environment.colorScheme);
     }
     if (!m_sizeContainers.isEmpty())
         findContainerUnits(state, queryParent(element));
-    collectMatches(element, css::PseudoElement::None, state.matches);
+    collectMatches(element, css::PseudoElement::None, state.matches, kin);
     u32 key = 0;
+    u32 variantKey = 0;
     share = share && canShareStyle(element, state);
+    const bool sharesPixels = share && hasPixelBlock(state.matches);
     if (share) {
-        key = parent->cachedHash;
-        for (const auto& match : state.matches)
-            key = combineHash(key, match.position);
+        const bool link = isLinkElement(element);
+        key = matchedStyleKey(*parent, css::PseudoElement::None, state.matches, link);
         const auto* entry = m_matchedStyles.find(key);
-        if (entry && entry->accepts(state))
-            return entry->style;
+        if (entry && entry->pseudo == css::PseudoElement::None && entry->accepts(state, link))
+            return settleTransitions(*entry, element, css::PseudoElement::None) ? entry->style : resolveTransitions(*entry, element, *parent, captureAnimatedBase);
+        if (sharesPixels) {
+            variantKey = pixelVariantKey(*parent, state.matches, link);
+            const auto* variant = m_matchedStyles.find(variantKey);
+            if (variant && !variant->pixelWinners.isEmpty() && variant->acceptsOtherPixels(state, link)
+                && !m_transitionTargets.contains(AnimationTarget { element, css::PseudoElement::None }))
+                return resolvePixelVariant(*variant, state, element, *parent);
+        }
     }
     cascade(state, state.matches);
+    PixelLengthWinners pixelWinners;
+    const bool foundPixelWinners = sharesPixels && findPixelWinners(state, pixelWinners);
     computeProperties(state, parent);
     adjust(state, element, parent);
     if (captureAnimatedBase)
@@ -3260,9 +3989,9 @@ StyleRef StyleResolver::resolveElement(dom::Element* element, const ComputedStyl
     StyleRef style = state.builder.finish(m_cache);
     m_scratch.reset();
     if (share && !namesAnimation(style->rare().animationName) && canShareStyle(element, state)) {
-        if (m_matchedStyles.size() >= kMaximumMatchedStyles)
-            m_matchedStyles.clear();
-        m_matchedStyles.set(key, MatchedStyle { StyleRef::retain(const_cast<ComputedStyle*>(parent)), move(state.matches), style });
+        if (foundPixelWinners)
+            rememberPixelVariant(variantKey, *parent, element, state, style, move(pixelWinners));
+        rememberMatchedStyle(key, *parent, element, css::PseudoElement::None, state, style);
     }
     return style;
 }
@@ -3273,31 +4002,14 @@ StyleRef StyleResolver::resolvePseudoElement(dom::Element* element, css::PseudoE
         rebuild();
     if (!m_rules.hasPseudoRules(pseudo))
         return StyleRef();
-    ++m_generation;
-    ResolveState state(*m_initial, &elementStyle);
-    state.parent = &elementStyle;
-    state.fontSize = elementStyle.fontSize();
-    state.parentFontSize = state.fontSize;
-    state.color = elementStyle.color();
-    state.zoom = elementStyle.effectiveZoom;
-    bool inheritedFilter = m_filterActive;
-    if (!inheritedFilter) {
-        m_filter.clear();
-        for (dom::Element* ancestor = dom::parentElement(element); ancestor; ancestor = dom::parentElement(ancestor)) {
-            if (const dom::ElementData* data = dom::data(ancestor))
-                m_filter.push(*data, m_atoms);
-        }
-        m_filterActive = true;
-    }
-    findContainerUnits(state, element);
-    collectMatches(element, pseudo, state.matches);
-    m_filterActive = inheritedFilter;
-    if (state.matches.isEmpty())
+    Vector<MatchedBlock, Pool::Style> matches;
+    collectMatches(element, pseudo, matches);
+    if (matches.isEmpty())
         return StyleRef();
-    const bool requiresContent = generatedBox && (pseudo == css::PseudoElement::Before || pseudo == css::PseudoElement::After);
+    const bool requiresContent = generatedBox && (pseudo == css::PseudoElement::Before || pseudo == css::PseudoElement::After || pseudo == css::PseudoElement::Marker);
     if (requiresContent) {
         bool hasContent = false;
-        for (const auto& match : state.matches) {
+        for (const auto& match : matches) {
             if (match.block->hasContent) {
                 hasContent = true;
                 break;
@@ -3306,11 +4018,29 @@ StyleRef StyleResolver::resolvePseudoElement(dom::Element* element, css::PseudoE
         if (!hasContent)
             return StyleRef();
     }
+    ++m_generation;
+    ResolveState state(*m_initial, &elementStyle);
+    state.matches = move(matches);
+    state.parent = &elementStyle;
+    state.fontSize = elementStyle.fontSize();
+    state.parentFontSize = state.fontSize;
+    state.color = elementStyle.color();
+    state.zoom = elementStyle.effectiveZoom;
+    findContainerUnits(state, element);
+    const bool share = (generatedBox || pseudo == css::PseudoElement::Marker) && canSharePseudoStyle(element, pseudo, state);
+    const u32 key = share ? matchedStyleKey(elementStyle, pseudo, state.matches, false) : 0;
+    if (share) {
+        const auto* entry = m_matchedStyles.find(key);
+        if (entry && entry->pseudo == pseudo && entry->accepts(state, false) && settleTransitions(*entry, element, pseudo))
+            return entry->style;
+    }
     cascade(state, state.matches);
     if (requiresContent) {
         const CascadeSlot& content = m_slots[static_cast<u32>(PropertyId::Content)];
         if (content.generation != m_generation || (!(content.declaration->flags & css::kDeclarationPending) && (content.declaration->value.isKeyword(Keyword::None) || content.declaration->value.isKeyword(Keyword::Normal)))) {
             m_scratch.reset();
+            if (share)
+                rememberMatchedStyle(key, elementStyle, element, pseudo, state, StyleRef());
             return StyleRef();
         }
     }
@@ -3324,6 +4054,8 @@ StyleRef StyleResolver::resolvePseudoElement(dom::Element* element, css::PseudoE
     state.builder.addFlags(state.flags);
     StyleRef style = state.builder.finish(m_cache);
     m_scratch.reset();
+    if (share && !namesAnimation(style->rare().animationName) && canSharePseudoStyle(element, pseudo, state))
+        rememberMatchedStyle(key, elementStyle, element, pseudo, state, style);
     return style;
 }
 
@@ -3338,8 +4070,20 @@ StyleRef StyleResolver::generatedPseudoElement(dom::Element* element, css::Pseud
         }
     }
     StyleRef style = resolvePseudoElement(element, pseudo, elementStyle, true);
-    m_generatedStyles.set(target, style);
+    if (m_generatedStyles.tryGrow())
+        m_generatedStyles.set(target, style);
+    else
+        platform::reportShortage(0);
+    if (auto* data = dom::data(target.element))
+        data->generatedStyle = true;
     return style;
+}
+
+bool StyleResolver::hasGeneratedBoxes(dom::Element* element) const
+{
+    const auto* before = m_generatedStyles.find(AnimationTarget { element, css::PseudoElement::Before });
+    const auto* after = m_generatedStyles.find(AnimationTarget { element, css::PseudoElement::After });
+    return (before && *before) || (after && *after);
 }
 
 void StyleResolver::forgetGeneratedStyles(dom::Element* element)
@@ -3365,13 +4109,25 @@ static bool changesMarker(const ComputedStyle& previous, const ComputedStyle& ne
     if (next.display() != Keyword::ListItem || (&previous.text() == &next.text() && &previous.font() == &next.font()))
         return false;
     const Value* type = next.text().listStyleType.get();
-    return type && !type->isKeyword(Keyword::None);
+    const Value* image = next.text().listStyleImage.get();
+    return (type && !type->isKeyword(Keyword::None)) || (image && !image->isKeyword(Keyword::None));
 }
 
 bool StyleResolver::refreshGeneratedStyles(dom::Document& document, dom::Element* element, const ComputedStyle* previous, const ComputedStyle& next, bool animationTick)
 {
     if (previous && previous != &next && changesMarker(*previous, next))
         return false;
+    if (!animationTick && dom::isHtml(element) && dom::tagId(element) == LXB_TAG_TEXTAREA && previous
+        && (previous != &next ? affectsChildren(*previous, next) : m_rules.hasAuthorPseudoRules(css::PseudoElement::Placeholder)))
+        return false;
+    if (dom::isFileInput(element) && previous && (previous != &next || m_rules.hasAuthorPseudoRules(css::PseudoElement::FileSelectorButton)))
+        return false;
+    if (!animationTick && m_rules.hasAuthorPseudoRules(css::PseudoElement::Placeholder) && dom::hasAttribute(element, "placeholder")) {
+        document.noteLayoutChange(dom::asNode(element));
+        const auto* data = dom::data(element);
+        if (m_tracksRestyles && !m_restyled.contains(data))
+            m_restyled.set(data, StyleRef::retain(const_cast<ComputedStyle*>(&next)));
+    }
     const bool sameInheritance = animationTick && previous && !affectsChildren(*previous, next);
     StyleRef before;
     StyleRef currentBefore;
@@ -3442,7 +4198,7 @@ void StyleResolver::retainGeneratedAnimation(const AnimationTarget& target)
 void StyleResolver::noteAnimatedGeneratedLayout(dom::Document& document) const
 {
     auto note = [&](const AnimationTarget& target) {
-        if (target.element && target.pseudo != css::PseudoElement::None)
+        if (target.element && target.pseudo != css::PseudoElement::None && animatesGeneratedStyle(target))
             document.noteLayoutChange(dom::asNode(target.element));
     };
     m_animationPlayers.forEach([&](const AnimationTarget& target, const AnimationPlayers&) { note(target); });
@@ -3463,14 +4219,22 @@ void StyleResolver::refreshAnimatedGeneratedStyles(dom::Document& document)
         }
     };
     m_animationPlayers.forEach([&](const AnimationTarget& target, const AnimationPlayers&) { collect(target); });
-    m_transitionTargets.forEach([&](const AnimationTarget& target, const TransitionTarget&) { collect(target); });
+    m_transitionTargets.forEach([&](const AnimationTarget& target, TransitionTarget& transitions) {
+        if (target.pseudo == css::PseudoElement::None)
+            return;
+        const StyleRef* generated = m_mayHideTransitions ? nullptr : m_generatedStyles.find(target);
+        if (!generated || animatesGeneratedStyle(target))
+            collect(target);
+        else if (*generated && (*generated)->display() != Keyword::None)
+            transitions.generation = m_animationGeneration;
+    });
     m_playback.forEach([&](u32, const AnimationPlayback& playback) {
         if (playback.pseudo != css::PseudoElement::None && playback.affectsStyle())
             collect({ playback.target, playback.pseudo });
     });
     for (dom::Element* element : elements) {
         const auto* data = dom::data(element);
-        if (!data || !data->style || data->styleGeneration != m_documentGeneration)
+        if (!data || !data->style || !isRendered(document, element))
             continue;
         const auto& style = *static_cast<const ComputedStyle*>(data->style);
         if (style.display() == Keyword::None)
@@ -3495,6 +4259,14 @@ void StyleResolver::noteGeneratedRestyle(const dom::ElementData& data, css::Pseu
     m_generatedRestyles.push({ &data, pseudo, previous, next });
 }
 
+static bool isSvgDescription(const dom::Element* element)
+{
+    if (element->node.ns != LXB_NS_SVG)
+        return false;
+    const u32 tag = dom::tagId(element);
+    return tag == LXB_TAG_TITLE || tag == LXB_TAG_DESC;
+}
+
 static const ComputedStyle* storeElementStyle(dom::ElementData& data, StyleRef style, u32 generation)
 {
     StyleRef previous = StyleRef::adopt(static_cast<ComputedStyle*>(const_cast<void*>(data.style)));
@@ -3503,14 +4275,39 @@ static const ComputedStyle* storeElementStyle(dom::ElementData& data, StyleRef s
     return static_cast<const ComputedStyle*>(data.style);
 }
 
+const dom::Element* StyleResolver::nearestRendered(const dom::Document& document, dom::Element* element) const
+{
+    const dom::Element* nearest = nullptr;
+    const dom::Element* last = nullptr;
+    for (auto* candidate = element; candidate; candidate = queryParent(candidate)) {
+        last = candidate;
+        const auto* data = dom::data(candidate);
+        if (!data || !data->style || data->styleGeneration != m_renderedGeneration || (data->styleChange & ~kStyleChangeBelow))
+            nearest = nullptr;
+        else if (!nearest || static_cast<const ComputedStyle*>(data->style)->display() == Keyword::None)
+            nearest = candidate;
+    }
+    return last == document.documentElement() ? nearest : nullptr;
+}
+
+bool StyleResolver::isRendered(const dom::Document& document, dom::Element* element) const
+{
+    if (m_renderedGeneration == m_documentGeneration) {
+        const auto* data = dom::data(element);
+        return data && data->styleGeneration == m_documentGeneration;
+    }
+    return nearestRendered(document, element) == element;
+}
+
 const ComputedStyle* StyleResolver::resolveStyleForCSSOM(dom::Document& document, dom::Element* element)
 {
+    const dom::Element* rendered = m_renderedGeneration != m_documentGeneration ? nearestRendered(document, element) : nullptr;
     Vector<dom::Element*, Pool::Style> unresolved;
     const ComputedStyle* parent = nullptr;
     auto* root = document.documentElement();
     for (auto* candidate = element; candidate; candidate = queryParent(candidate)) {
         const auto* data = dom::data(candidate);
-        if (data && data->style && data->styleGeneration == m_documentGeneration) {
+        if (data && data->style && (data->styleGeneration == m_documentGeneration || candidate == rendered)) {
             parent = static_cast<const ComputedStyle*>(data->style);
             break;
         }
@@ -3521,18 +4318,13 @@ const ComputedStyle* StyleResolver::resolveStyleForCSSOM(dom::Document& document
     while (!unresolved.isEmpty()) {
         auto* candidate = unresolved.last();
         unresolved.pop();
+        dom::ElementData& data = *document.ensureData(candidate);
         auto style = resolveElement(candidate, parent, false);
         forgetGeneratedStyles(candidate);
         document.noteLayoutChange(dom::asNode(candidate));
-        parent = storeElementStyle(*document.ensureData(candidate), move(style), m_documentGeneration);
+        parent = storeElementStyle(data, move(style), m_documentGeneration);
     }
     return parent;
-}
-
-static void markStyleChange(dom::Element* element, u8 change)
-{
-    if (auto* data = dom::data(element))
-        data->styleChange |= change;
 }
 
 void StyleResolver::invalidatePlayback(const AnimationPlayback& playback)
@@ -3567,6 +4359,24 @@ void StyleResolver::invalidateParent(dom::Node* parent)
         markStyleChange(dom::asElement(parent), dom::kStyleChangeSelf);
 }
 
+void StyleResolver::invalidateEmptiness(dom::Node* parent, const dom::Node* changed)
+{
+    if (!parent || !dom::isElement(parent) || (!m_rules.emptyDependents().reach() && !m_rules.hasSiblingListSelectors()))
+        return;
+    for (const dom::Node* child = changed ? parent->first_child : nullptr; child; child = child->next) {
+        if (child == changed)
+            continue;
+        if (dom::isElement(child))
+            return;
+        if ((child->type == LXB_DOM_NODE_TYPE_TEXT || child->type == LXB_DOM_NODE_TYPE_CDATA_SECTION)
+            && reinterpret_cast<const lxb_dom_character_data_t*>(child)->data.length)
+            return;
+    }
+    markDependents(dom::asElement(parent), m_rules.emptyDependents());
+    if (m_rules.hasSiblingListSelectors())
+        invalidateSiblings(parent, true, true);
+}
+
 void StyleResolver::invalidateFormAncestors(dom::Node* node)
 {
     if (!m_rules.hasFormStateSelectors())
@@ -3577,51 +4387,168 @@ void StyleResolver::invalidateFormAncestors(dom::Node* node)
     }
 }
 
-bool StyleResolver::invalidateRelational(dom::Node* node)
+bool StyleResolver::invalidateRelational(dom::Node* node, const AffectedAnchors& affected)
 {
-    if (m_rules.hasRelationalSelectors()) {
+    if (affected.isEmpty())
+        return false;
+    if (m_rules.hasUntrackedRelationalSelectors()) {
         invalidateAll("relational");
         return true;
     }
-    if (m_rules.hasAncestorRelationalSelectors()) {
-        const bool preceding = m_rules.hasPrecedingRelationalSelectors();
-        for (dom::Node* current = node; current; current = current->parent) {
-            if (current != node)
-                invalidateRelationalAnchor(current);
-            for (dom::Node* sibling = preceding ? current->prev : nullptr; sibling; sibling = sibling->prev)
-                invalidateRelationalAnchor(sibling);
-        }
+    for (dom::Node* current = node; current; current = current->parent) {
+        if (current != node)
+            invalidateRelationalAnchor(current, affected, false);
+        for (dom::Node* sibling = affected.followedByArgument ? current->prev : nullptr; sibling; sibling = sibling->prev)
+            invalidateRelationalAnchor(sibling, affected, true);
     }
     return false;
 }
 
-void StyleResolver::invalidateRelationalAnchor(dom::Node* anchor)
+void StyleResolver::invalidateRelationalAnchor(dom::Node* node, const AffectedAnchors& affected, bool preceding)
 {
-    if (!dom::isElement(anchor))
+    const auto* data = dom::isElement(node) ? dom::data(dom::asElement(node)) : nullptr;
+    if (!data)
         return;
-    dom::Element* element = dom::asElement(anchor);
-    const auto* data = dom::data(element);
-    markStyleChange(element, dom::kStyleChangeSelf | (data ? m_rules.relationalAnchorChange(*data) : 0));
-    if (data && m_rules.affectsRelationalSiblings(*data))
-        invalidateSiblings(anchor, true, false);
+    const bool distinguishes = distinguishesSubjects(dom::asElement(node));
+    bool matched = false;
+    bool precedesSiblings = false;
+    u8 change = 0;
+    for (u32 index : affected.anchors) {
+        const RelationalAnchor& anchor = m_rules.relationalDependents().anchor(index);
+        if ((preceding && !anchor.followedByArgument) || (distinguishes && !anchor.accepts(*data)))
+            continue;
+        matched = true;
+        change |= anchor.change;
+        precedesSiblings |= anchor.precedesSiblings;
+    }
+    if (matched)
+        markStyleChange(dom::asElement(node), dom::kStyleChangeSelf | change);
+    if (precedesSiblings)
+        invalidateSiblings(node, true, false);
+}
+
+AffectedAnchors StyleResolver::anchorsAffectedByTree(dom::Node* root) const
+{
+    const auto& dependents = m_rules.relationalDependents();
+    if (m_quirks || root->owner_document->type == LXB_DOM_DOCUMENT_DTYPE_XML)
+        return dependents.affectedByAnything();
+    return dependents.affectedByTree(root, m_atoms);
 }
 
 void StyleResolver::invalidateElement(dom::Element* element)
 {
-    if (invalidateRelational(dom::asNode(element)))
+    invalidateElement(element, m_rules.relationalDependents().affectedByAnything());
+}
+
+void StyleResolver::invalidateElement(dom::Element* element, const AffectedAnchors& affected)
+{
+    ++m_matchingVersion;
+    if (invalidateRelational(dom::asNode(element), affected))
         return;
     markStyleChange(element, dom::kStyleChangeSubtree);
     const bool siblingList = m_rules.hasSiblingListSelectors();
     invalidateSiblings(dom::asNode(element), siblingList || m_rules.hasSiblingSelectors(), siblingList);
 }
 
-void StyleResolver::invalidateDependents(dom::Element* element, u8 dependents)
+bool StyleResolver::distinguishesSubjects(dom::Element* element) const
 {
-    if (invalidateRelational(dom::asNode(element)))
+    return !m_quirks && element->node.owner_document->type != LXB_DOM_DOCUMENT_DTYPE_XML;
+}
+
+bool StyleResolver::markMatchingDescendants(dom::Element* element, const ActiveDependents& dependents, u8 reach)
+{
+    Vector<dom::Node*, Pool::Style> parents;
+    dom::Node* parent = dom::asNode(element);
+    dom::Node* child = dom::firstRenderedChild(parent);
+    while (true) {
+        while (!child) {
+            if (parents.isEmpty())
+                return true;
+            child = dom::nextRenderedChild(parents.last(), parent);
+            parent = parents.takeLast();
+        }
+        if (++m_dependentVisits > kMaximumDependentVisits)
+            return false;
+        const dom::ElementData* data = dom::isElement(child) ? dom::data(dom::asElement(child)) : nullptr;
+        if (data && data->style && !(data->styleChange & dom::kStyleChangeSubtree)) {
+            if (dependents.reachOf(dom::asElement(child), *data) & reach)
+                markStyleChange(dom::asElement(child), dom::kStyleChangeSelf);
+            if (dom::Node* inner = dom::firstRenderedChild(child)) {
+                parents.push(parent);
+                parent = child;
+                child = inner;
+                continue;
+            }
+        }
+        child = dom::nextRenderedChild(parent, child);
+    }
+}
+
+void StyleResolver::markAffected(dom::Element* element, const ActiveDependents& dependents, u8 elementReach, u8 descendantReach)
+{
+    const dom::ElementData* data = dom::data(element);
+    if (!data || (data->styleChange & dom::kStyleChangeSubtree) || !(dependents.reach & (elementReach | descendantReach)))
         return;
-    markStyleChange(element, dependents & kDependentSubtree ? dom::kStyleChangeSubtree : dom::kStyleChangeSelf);
-    const bool siblingList = m_rules.hasSiblingListSelectors();
-    invalidateSiblings(dom::asNode(element), siblingList || (dependents & kDependentSiblings), siblingList);
+    if (dependents.reachOf(element, *data) & elementReach)
+        markStyleChange(element, dom::kStyleChangeSelf);
+    if (!(dependents.reach & descendantReach))
+        return;
+    if ((dependents.everyElementReach & descendantReach) || !markMatchingDescendants(element, dependents, descendantReach))
+        markStyleChange(element, dom::kStyleChangeSubtree);
+}
+
+void StyleResolver::markSiblingDependents(dom::Element* element, const ActiveDependents& dependents)
+{
+    u8 reach = kDependentAnySibling;
+    for (dom::Element* sibling = dom::nextElementSibling(element); sibling && (dependents.reach & reach); sibling = dom::nextElementSibling(sibling)) {
+        markAffected(sibling, dependents, reach, reach);
+        reach = kDependentSiblings;
+    }
+}
+
+static bool awaitsMarks(dom::Element* element)
+{
+    const dom::ElementData* data = dom::data(element);
+    return data && data->style && !(data->styleChange & dom::kStyleChangeSubtree);
+}
+
+void StyleResolver::markDependents(dom::Element* element, const SelectorDependents& dependents)
+{
+    const u8 reach = dependents.trackedReach();
+    const bool reachesElement = (reach & ~kDependentAnySibling) && awaitsMarks(element);
+    if (!reachesElement && !((reach & kDependentAnySibling) && dom::nextElementSibling(element)))
+        return;
+    const ActiveDependents active(dependents, element, distinguishesSubjects(element), m_atoms);
+    markAffected(element, active, kDependentSelf, kDependentSubtree);
+    if (active.reach & kDependentAnySibling)
+        markSiblingDependents(element, active);
+}
+
+void StyleResolver::markLanguageDependents(dom::Element* element)
+{
+    const SelectorDependents& dependents = m_rules.languageDependents();
+    if (!dependents.reach())
+        return;
+    const ActiveDependents active(dependents, nullptr, distinguishesSubjects(element), m_atoms);
+    markAffected(element, active, kDependentSelf, kDependentSelf | kDependentSubtree | kDependentAnySibling);
+    markSiblingDependents(element, active);
+}
+
+bool StyleResolver::invalidateSelf(dom::Element* element, const AffectedAnchors& affected)
+{
+    ++m_matchingVersion;
+    if (invalidateRelational(dom::asNode(element), affected))
+        return false;
+    markStyleChange(element, dom::kStyleChangeSelf);
+    if (m_rules.hasSiblingListSelectors())
+        invalidateSiblings(dom::asNode(element), true, true);
+    return true;
+}
+
+void StyleResolver::invalidateDependents(dom::Element* element, const SelectorDependents* dependents, const AffectedAnchors& affected)
+{
+    if (invalidateSelf(element, affected) && dependents)
+        markDependents(element, *dependents);
 }
 
 void StyleResolver::invalidateClasses(dom::Element* element, const Atom* previous, u32 previousCount)
@@ -3638,24 +4565,45 @@ void StyleResolver::invalidateClasses(dom::Element* element, const Atom* previou
         }
         return false;
     };
-    u8 dependents = m_rules.attributeDependents(m_atoms.find("class"));
+    const Atom classAttribute = m_atoms.find("class");
+    if (!invalidateSelf(element, m_rules.relationalDependents().affectedByClasses(*data, previous, previousCount, classAttribute)))
+        return;
+    const auto markClass = [&](Atom name) {
+        if (const SelectorDependents* dependents = m_rules.classDependents(name))
+            markDependents(element, *dependents);
+    };
+    if (const SelectorDependents* dependents = m_rules.attributeDependents(classAttribute))
+        markDependents(element, *dependents);
     for (u32 index = 0; index < previousCount; ++index) {
         if (!contains(data->classes, data->classCount, previous[index]))
-            dependents |= m_rules.classDependents(previous[index]);
+            markClass(previous[index]);
     }
     for (u32 index = 0; index < data->classCount; ++index) {
         if (!contains(previous, previousCount, data->classes[index]))
-            dependents |= m_rules.classDependents(data->classes[index]);
+            markClass(data->classes[index]);
     }
-    invalidateDependents(element, dependents);
+}
+
+static bool affectsEveryElement(StringView name)
+{
+    static const char* const names[] = {
+        "id", "class", "style", "lang", "xml:lang", "dir", "hidden", "slot", "part", "exportparts", "contenteditable", "disabled", "inert", "popover", "is",
+    };
+    for (const char* candidate : names) {
+        if (name == StringView::fromCString(candidate))
+            return true;
+    }
+    return false;
 }
 
 static bool affectsOnlyAttributeSelectors(dom::Element* element, StringView name)
 {
     if (name.startsWith("data-") || name.startsWith("aria-"))
         return true;
+    if (dom::isHtml(element) && dom::localName(element).find('-') != StringView::kNotFound)
+        return !affectsEveryElement(name);
     if (element->node.ns == LXB_NS_SVG)
-        return name != StringView("id") && name != StringView("class") && name != StringView("lang") && name != StringView("dir") && name != StringView("href");
+        return name != StringView("id") && name != StringView("class") && name != StringView("lang") && name != StringView("dir") && name != StringView("href") && name != StringView("part");
     static const char* const names[] = { "role", "src", "srcset", "sizes", "alt", "title", "tabindex", "loading", "decoding", "draggable" };
     for (const char* candidate : names) {
         if (name == StringView::fromCString(candidate))
@@ -3667,52 +4615,107 @@ static bool affectsOnlyAttributeSelectors(dom::Element* element, StringView name
 void StyleResolver::invalidateAttribute(dom::Element* element, StringView name)
 {
     const bool xml = element->node.owner_document->type == LXB_DOM_DOCUMENT_DTYPE_XML;
-    if (xml || m_rules.hasScopedRules() || !affectsOnlyAttributeSelectors(element, name)) {
+    const bool changesLanguage = name == StringView("dir") || name == StringView("lang");
+    const bool changesLink = name == StringView("href") && dom::isHtml(element) && (dom::tagId(element) == LXB_TAG_A || dom::tagId(element) == LXB_TAG_AREA);
+    if (xml || m_rules.hasScopedRules() || name == StringView("id") || name == StringView("class")) {
         invalidateElement(element);
         return;
     }
     const Atom atom = m_atoms.findAsciiLowercase(name);
-    invalidateDependents(element, atom ? m_rules.attributeDependents(atom) : 0);
+    const bool changesState = !affectsOnlyAttributeSelectors(element, name);
+    const AffectedAnchors affected = m_rules.relationalDependents().affectedByAttribute(atom, changesState || changesLanguage || changesLink);
+    if (changesState && !changesLanguage && !changesLink) {
+        invalidateElement(element, affected);
+        return;
+    }
+    invalidateDependents(element, atom ? m_rules.attributeDependents(atom) : nullptr, affected);
+    if (changesLanguage)
+        markLanguageDependents(element);
+    if (changesLink)
+        markDependents(element, m_rules.linkDependents());
 }
 
 void StyleResolver::invalidatePositionedSiblings(dom::Node* node)
 {
-    const bool siblingList = m_rules.hasSiblingListSelectors();
-    const bool following = siblingList || m_rules.hasSiblingSelectors() || m_rules.hasLeadingPositionSelectors();
-    const bool preceding = siblingList || m_rules.hasTrailingPositionSelectors();
-    invalidateSiblings(node, following, preceding);
-    if (!following && m_rules.hasFirstChildSelectors()) {
-        if (dom::Element* next = dom::nextElementSibling(dom::asElement(node)))
-            markStyleChange(next, dom::kStyleChangeSubtree);
+    if (m_rules.hasSiblingListSelectors()) {
+        invalidateSiblings(node, true, true);
+        return;
     }
-    if (!preceding && m_rules.hasLastChildSelectors()) {
-        if (dom::Element* previous = dom::previousElementSibling(dom::asElement(node)))
-            markStyleChange(previous, dom::kStyleChangeSubtree);
+    dom::Element* element = dom::asElement(node);
+    const bool distinguishes = distinguishesSubjects(element);
+    if (dom::Element* next = dom::nextElementSibling(element)) {
+        if (m_rules.hasSiblingSelectors())
+            markSiblingDependents(element, ActiveDependents(m_rules.siblingDependents(), element, distinguishes, m_atoms));
+        markDependents(next, m_rules.firstChildDependents());
+        if (m_rules.leadingPositionDependents().reach()) {
+            const ActiveDependents active(m_rules.leadingPositionDependents(), element, distinguishes, m_atoms);
+            for (dom::Element* sibling = active.reach ? next : nullptr; sibling; sibling = dom::nextElementSibling(sibling))
+                markAffected(sibling, active, kDependentSelf | kDependentAnySibling, kDependentSubtree | kDependentAnySibling);
+        }
+    }
+    if (dom::Element* previous = dom::previousElementSibling(element)) {
+        if (m_rules.lastChildDependents().reach() && awaitsMarks(previous))
+            markAffected(previous, ActiveDependents(m_rules.lastChildDependents(), previous, distinguishes, m_atoms), kDependentSelf, kDependentSubtree);
+        if (m_rules.trailingPositionDependents().reach()) {
+            const ActiveDependents active(m_rules.trailingPositionDependents(), element, distinguishes, m_atoms);
+            if (active.reach & kDependentAnySibling)
+                invalidateSiblings(node, true, true);
+            for (dom::Element* sibling = active.reach ? previous : nullptr; sibling; sibling = dom::previousElementSibling(sibling))
+                markAffected(sibling, active, kDependentSelf, kDependentSubtree);
+        }
     }
 }
 
 void StyleResolver::invalidateFormControl(dom::Element* element)
 {
-    invalidateElement(element);
-    for (dom::Node* ancestor = dom::asNode(element)->parent; ancestor; ancestor = ancestor->parent) {
-        if (dom::isElement(ancestor))
-            markStyleChange(dom::asElement(ancestor), dom::kStyleChangeSelf);
+    invalidateDependents(element, &m_rules.formControlDependents(), m_rules.relationalDependents().affectedByState());
+    markStyleChange(element, dom::kStyleChangeSubtree);
+    invalidateFormAncestors(dom::asNode(element));
+}
+
+void StyleResolver::invalidateCustomState(dom::Element* element)
+{
+    if (m_rules.hasScopedRules()) {
+        invalidateElement(element);
+        return;
     }
+    invalidateDependents(element, &m_rules.formControlDependents(), m_rules.relationalDependents().affectedByState());
+    markStyleChange(element, dom::kStyleChangeSubtree);
+}
+
+void StyleResolver::invalidateFocus(dom::Element* element)
+{
+    if (m_rules.hasScopedRules()) {
+        invalidateAll("focus");
+        return;
+    }
+    const SelectorDependents& focused = m_rules.focusDependents();
+    const SelectorDependents& within = m_rules.focusWithinDependents();
+    const AffectedAnchors affected = m_rules.relationalDependents().affectedByState();
+    if (focused.reach())
+        invalidateDependents(element, &focused, affected);
+    if (!within.reach())
+        return;
+    for (dom::Element* current = element; current; current = dom::parentElement(current))
+        invalidateDependents(current, &within, affected);
 }
 
 void StyleResolver::invalidateInlineStyle(dom::Element* element)
 {
     if (m_rules.hasStyleAttributeSelectors())
-        invalidateElement(element);
+        invalidateElement(element, m_rules.relationalDependents().affectedByAttribute(m_atoms.find("style"), false));
     else
         markStyleChange(element, dom::kStyleChangeSelf);
 }
 
 void StyleResolver::invalidateInsertion(dom::Node* node)
 {
-    if (invalidateRelational(node))
+    ++m_matchingVersion;
+    if (invalidateRelational(node, anchorsAffectedByTree(node)))
         return;
+    markSlotting(node);
     invalidateParent(node->parent);
+    invalidateEmptiness(node->parent, node);
     invalidateFormAncestors(node);
     if (!dom::isElement(node))
         return;
@@ -3720,11 +4723,34 @@ void StyleResolver::invalidateInsertion(dom::Node* node)
     invalidatePositionedSiblings(node);
 }
 
+void StyleResolver::invalidateInsertions(dom::Node* first, dom::Node* last)
+{
+    invalidateInsertion(first);
+    if (first == last)
+        return;
+    for (dom::Node* node = first->next; node != last; node = node->next) {
+        if (!dom::isElement(node))
+            continue;
+        if (invalidateRelational(node, anchorsAffectedByTree(node)))
+            return;
+        markStyleChange(dom::asElement(node), dom::kStyleChangeSubtree);
+    }
+    invalidateInsertion(last);
+}
+
+void StyleResolver::invalidateFilledElement(dom::Element* element)
+{
+    invalidateElement(element, m_rules.relationalDependents().affectedByState());
+}
+
 void StyleResolver::invalidateRemoval(dom::Node* node)
 {
-    if (invalidateRelational(node))
+    ++m_matchingVersion;
+    if (invalidateRelational(node, anchorsAffectedByTree(node)))
         return;
+    markSlotting(node);
     invalidateParent(node->parent);
+    invalidateEmptiness(node->parent, node);
     invalidateFormAncestors(node);
     if (dom::isElement(node))
         invalidatePositionedSiblings(node);
@@ -3732,12 +4758,21 @@ void StyleResolver::invalidateRemoval(dom::Node* node)
 
 void StyleResolver::invalidateChildren(dom::Node* parent)
 {
-    if (invalidateRelational(parent))
+    ++m_matchingVersion;
+    const AffectedAnchors affected = m_rules.relationalDependents().affectedByAnything();
+    if (invalidateRelational(parent, affected))
         return;
     if (parent->type == LXB_DOM_NODE_TYPE_DOCUMENT)
         invalidateAll("root");
-    else if (dom::isElement(parent))
-        invalidateRelationalAnchor(parent);
+    invalidateRelationalAnchor(parent, affected, false);
+    if (dom::isElement(parent)) {
+        markStyleChange(dom::asElement(parent), dom::kStyleChangeSelf);
+        markSlotted(dom::asElement(parent));
+        invalidateEmptiness(parent, nullptr);
+    }
+    dom::Element* host = dom::shadowHost(dom::treeRoot(parent));
+    if (host && host->node.first_child)
+        markSlotted(host);
     invalidateFormAncestors(parent);
 }
 
@@ -3750,6 +4785,27 @@ void StyleResolver::retainAnimationState(dom::Element* element)
         transitions->generation = m_animationGeneration;
     if (const auto* base = m_animatedBases.find(element); base && !(base->resting && base->generation == m_animationGeneration))
         m_animatedBases.remove(element);
+}
+
+void StyleResolver::hideTransitions(dom::Element* element)
+{
+    if (m_mayHideTransitions || m_transitionTargets.isEmpty())
+        return;
+    dom::Node* node = dom::asNode(element);
+    if (dom::shadowHost(dom::treeRoot(node)) && containsSlot(node))
+        m_mayHideTransitions = true;
+    else
+        removedAnimationSubtree(node, m_animationTime);
+}
+
+void StyleResolver::retainSkippedTransitions(const dom::Document& document)
+{
+    m_transitionTargets.forEach([&](const AnimationTarget& target, TransitionTarget& transitions) {
+        if (target.pseudo != css::PseudoElement::None || transitions.generation == m_animationGeneration)
+            return;
+        if (!m_mayHideTransitions || (isRendered(document, target.element) && static_cast<const ComputedStyle*>(dom::data(target.element)->style)->display() != Keyword::None))
+            transitions.generation = m_animationGeneration;
+    });
 }
 
 void StyleResolver::markAnimatedElement(dom::Element* element)
@@ -3804,9 +4860,18 @@ void StyleResolver::resolveDocument(dom::Document& document)
 {
     if (m_dirty)
         rebuild();
+    if (m_fontUnitSource && m_fontUnitGeneration != m_fontUnitSource->fontUnitGeneration()) {
+        m_fontUnitGeneration = m_fontUnitSource->fontUnitGeneration();
+        if (m_usesFontUnits) {
+            m_matchedStyles.clear();
+            invalidateAll("fonts");
+        }
+    }
     sweepStyleCache();
+    sweepParsedDeclarations();
     const bool all = m_recalcAll;
     m_recalcAll = false;
+    m_dependentVisits = 0;
     m_lastPass = { 0, 0, all, all ? m_recalcCause : "marks", nullptr, 0, 0 };
     const dom::Element* marked = nullptr;
     u32 markedAt = 0;
@@ -3821,6 +4886,12 @@ void StyleResolver::resolveDocument(dom::Document& document)
     const bool added = !all && !m_addedRules.isEmpty();
     document.setDataReleaser(releaseElementData, this);
     ++m_documentGeneration;
+    const bool skipsUnchanged = !all && !added && !m_hasSizeContainers
+        && m_animationPlayers.isEmpty();
+    if (!skipsUnchanged) {
+        m_renderedGeneration = m_documentGeneration;
+        m_mayHideTransitions = true;
+    }
     m_hasSizeContainers = false;
     dom::Element* root = document.documentElement();
     if (!root)
@@ -3839,6 +4910,9 @@ void StyleResolver::resolveDocument(dom::Document& document)
         dom::Element* element;
         const ComputedStyle* style;
         Scope scope;
+        bool visitsAll;
+        bool appears;
+        Kin kin;
     };
     Vector<Frame, Pool::Style> stack;
     m_filter.clear();
@@ -3847,39 +4921,56 @@ void StyleResolver::resolveDocument(dom::Document& document)
     dom::Element* element = root;
     const ComputedStyle* parentStyle = nullptr;
     Scope inherited = all ? Subtree : None;
+    bool visitsAll = !skipsUnchanged;
+    m_matchReuse.begin(m_rules, m_atoms);
+    Kin parentKin = m_matchReuse.distinct();
     auto nextElement = [](dom::Node* parent, dom::Node* child) -> dom::Element* {
         for (; child; child = dom::nextRenderedChild(parent, child)) {
-            if (dom::isElement(child))
+            if (dom::isElement(child) && !isSvgDescription(dom::asElement(child)))
                 return dom::asElement(child);
         }
         return nullptr;
     };
-    while (element) {
+    while (element && !platform::awaitsRelease()) {
         dom::ElementData* data = document.ensureData(element);
         const auto* previous = static_cast<const ComputedStyle*>(data->style);
         const u8 addedChange = added ? addedRulesChange(*data, previous, element == root) : 0;
-        const u8 change = data->styleChange | addedChange;
+        const bool descendantsChanged = data->styleChange & kStyleChangeDescendants;
+        const bool visitsBelow = visitsAll || (data->styleChange & kStyleChangeSlotted);
+        m_mayHideTransitions |= visitsBelow;
+        const u8 change = (data->styleChange & ~kStyleChangeBelow) | addedChange;
         m_lastPass.matchedAddedRules += addedChange != 0;
         data->styleChange = 0;
+        Kin kin = kUnknownKin;
         const ComputedStyle* raw = previous;
+        bool appears = false;
         Scope scope = inherited == Subtree ? Subtree : None;
         const bool dependsOnParent = inherited > Dependents || (inherited == Dependents && previous && previous->has(kStyleInheritsExplicitly));
         if (dependsOnParent || change || !previous) {
             if (inherited != Subtree && (change & dom::kStyleChangeSubtree))
                 noteMarked(element);
             const bool previouslyHidden = previous && previous->display() == Keyword::None;
-            StyleRef replaced = m_tracksRestyles ? StyleRef::retain(const_cast<ComputedStyle*>(previous)) : StyleRef();
+            StyleRef replaced = all ? StyleRef() : StyleRef::retain(const_cast<ComputedStyle*>(previous));
             const bool animationTick = change == dom::kStyleChangeAnimation && previous && !previouslyHidden && !dependsOnParent;
             if (!animationTick)
                 m_animatedBases.remove(element);
+            if (!animationTick)
+                kin = m_matchReuse.kinOf(element, stack.isEmpty() ? nullptr : dom::asNode(stack.last().element), parentKin);
+            appears = stack.isEmpty() ? !previous || previouslyHidden : stack.last().appears || !previous || previouslyHidden;
+            m_previousStyle = appears ? nullptr : previous;
             raw = storeElementStyle(*data, animationTick ? resolveAnimationTick(element, parentStyle)
-                : resolveElement(element, parentStyle, true, true, false), m_documentGeneration);
+                : resolveElement(element, parentStyle, true, true, false, kin), m_renderedGeneration);
+            m_previousStyle = nullptr;
+            if (previous && !previouslyHidden && raw->display() == Keyword::None)
+                hideTransitions(element);
             const StyleRef superseded = replaced;
+            const bool keepsBox = !all && data->box && previous && previous->display() == raw->display();
             noteRestyle(*data, move(replaced), raw);
             ++m_lastPass.resolved;
             if (raw != previous) {
                 ++m_lastPass.changed;
-                document.noteLayoutChange(dom::asNode(element));
+                if (!keepsBox)
+                    document.noteLayoutChange(dom::asNode(element));
             }
             if (!previous || (!m_tracksRestyles && raw->display() == Keyword::None)) {
                 forgetGeneratedStyles(element);
@@ -3894,7 +4985,7 @@ void StyleResolver::resolveDocument(dom::Document& document)
                 scope = affectsDescendants(*previous, *raw, element == root) ? Subtree
                     : affectsChildren(*previous, *raw) ? Children : Dependents;
         } else {
-            data->styleGeneration = m_documentGeneration;
+            data->styleGeneration = m_renderedGeneration;
             retainAnimationState(element);
         }
         m_hasSizeContainers |= raw->box().containerType == Keyword::Size || raw->box().containerType == Keyword::InlineSize;
@@ -3906,10 +4997,13 @@ void StyleResolver::resolveDocument(dom::Document& document)
             }
         }
         dom::Node* node = dom::asNode(element);
-        dom::Element* child = nextElement(node, dom::firstRenderedChild(node));
+        const bool unchangedBelow = !visitsBelow && scope == None && !descendantsChanged && data->layoutEpoch != document.layoutEpoch();
+        dom::Element* child = unchangedBelow ? nullptr : nextElement(node, dom::firstRenderedChild(node));
         if (child && raw->display() != Keyword::None) {
             m_filter.push(*data, m_atoms);
-            stack.push(Frame { element, raw, scope });
+            stack.push(Frame { element, raw, scope, visitsAll, appears, parentKin });
+            parentKin = kin ? kin : m_matchReuse.distinct();
+            visitsAll = visitsBelow;
             parentStyle = raw;
             inherited = scope;
             element = child;
@@ -3930,6 +5024,8 @@ void StyleResolver::resolveDocument(dom::Document& document)
             stack.pop();
             m_filter.pop(*dom::data(frame.element), m_atoms);
             element = frame.element;
+            visitsAll = frame.visitsAll;
+            parentKin = frame.kin;
             parentStyle = stack.isEmpty() ? nullptr : stack.last().style;
             inherited = stack.isEmpty() ? (all ? Subtree : None) : stack.last().scope;
             if (element == root) {
@@ -3939,15 +5035,21 @@ void StyleResolver::resolveDocument(dom::Document& document)
         }
     }
     noteMarked(nullptr);
+    m_matchReuse.end();
     m_filterActive = false;
+    m_relationalMatches.clear();
+    m_siblingMatches.clear();
     m_addedRules.clear();
+    if (skipsUnchanged)
+        retainSkippedTransitions(document);
     refreshAnimatedGeneratedStyles(document);
-    noteAnimatedGeneratedLayout(document);
+    if (!m_tracksRestyles)
+        noteAnimatedGeneratedLayout(document);
 }
 
 void StyleResolver::noteRestyle(const dom::ElementData& data, StyleRef previous, const ComputedStyle* next)
 {
-    if (!m_tracksRestyles || previous.get() == next)
+    if (previous.get() == next)
         return;
     if (!previous) {
         stopTrackingRestyles();
@@ -3960,7 +5062,6 @@ void StyleResolver::noteRestyle(const dom::ElementData& data, StyleRef previous,
 void StyleResolver::stopTrackingRestyles()
 {
     m_tracksRestyles = false;
-    m_restyled.clear();
     m_generatedRestyles.clear();
 }
 
@@ -4000,6 +5101,8 @@ bool StyleResolver::animatesMarkerOrBackdrop() const
 u8 StyleResolver::addedRulesChange(const dom::ElementData& data, const ComputedStyle* style, bool root) const
 {
     u8 change = m_addedRules.change(data);
+    if (data.shadowRoot && m_addedRules.scopes.contains(data.shadowRoot))
+        change |= dom::kStyleChangeSubtree;
     if (root && m_addedRules.root)
         change |= dom::kStyleChangeSelf;
     if (m_addedRules.keyframes && style && namesAnimation(style->rare().animationName))

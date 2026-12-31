@@ -246,7 +246,7 @@ bool consumeAlignment(ValueStream& stream, PropertyId property, Value& value)
     case PropertyId::AlignSelf:
     case PropertyId::JustifySelf: {
         bool self = property == PropertyId::AlignSelf || property == PropertyId::JustifySelf;
-        if (keyword == Keyword::Normal || keyword == Keyword::Stretch || (self && (keyword == Keyword::AnchorCenter || keyword == Keyword::Auto))) {
+        if (keyword == Keyword::Normal || keyword == Keyword::Stretch || (self && keyword == Keyword::Auto)) {
             stream.next();
             value = Value::keyword(keyword);
             return true;
@@ -292,8 +292,21 @@ bool consumeTrackList(ValueStream& stream, Value& value)
     }
     ValueBuilder<512> items;
     TrackListState state;
-    if (keyword == Keyword::Subgrid || keyword == Keyword::Masonry)
+    if (keyword == Keyword::Masonry)
         return false;
+    if (keyword == Keyword::Subgrid) {
+        stream.next();
+        items.add(Value::keyword(keyword));
+        while (true) {
+            Value item;
+            if (!consumeLineNamesInternal(stream, item) && !consumeRepeat(stream, true, state, item))
+                break;
+            if (!items.add(item))
+                return false;
+        }
+        value = items.count() == 1 ? items[0] : items.list(stream.arena(), ListSeparator::Space);
+        return true;
+    }
     u32 tracks = 0;
     bool previousNames = false;
     while (true) {

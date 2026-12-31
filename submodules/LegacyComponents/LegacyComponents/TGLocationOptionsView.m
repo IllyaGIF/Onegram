@@ -31,6 +31,8 @@
     self = [super initWithFrame:frame];
     if (self != nil)
     {
+        _showsMapModes = true;
+        
         _mapModeClipView = [[UIView alloc] init];
         _mapModeClipView.clipsToBounds = true;
         [self addSubview:_mapModeClipView];
@@ -141,11 +143,20 @@
     [_trackButton setLocationAvailable:available animated:animated];
 }
 
+- (void)setShowsMapModes:(bool)showsMapModes
+{
+    _showsMapModes = showsMapModes;
+    _mapModeButton.hidden = !showsMapModes;
+    _separatorView.hidden = !showsMapModes;
+    [self setNeedsLayout];
+}
+
 - (void)layoutSubviews
 {
-    _backgroundView.frame = CGRectMake(-5.0f, -5.0f, 45.0f + 10.0f, 90.0f + 5.0f + 6.0f);
+    CGFloat trackButtonOrigin = _showsMapModes ? 45.0f : 0.0f;
+    _backgroundView.frame = CGRectMake(-5.0f, -5.0f, 45.0f + 10.0f, trackButtonOrigin + 45.0f + 5.0f + 6.0f);
     _mapModeButton.frame = CGRectMake(0.0f, 0.0f, 45.0f, 45.0f);
-    _trackButton.frame = CGRectMake(0.0f, 45.0f, 45.0f, 45.0f);
+    _trackButton.frame = CGRectMake(0.0f, trackButtonOrigin, 45.0f, 45.0f);
     _separatorView.frame = CGRectMake(0.0f, 45.0f, 45.0f, TGScreenPixel);
 }
 

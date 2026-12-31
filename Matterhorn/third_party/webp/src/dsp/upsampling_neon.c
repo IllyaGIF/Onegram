@@ -281,10 +281,53 @@ WEBP_TSAN_IGNORE_FUNCTION void WebPInitUpsamplersNEON(void) {
 #endif   // WEBP_REDUCE_CSP
 }
 
+//------------------------------------------------------------------------------
+// YUV444 converters
+
+#define YUV444_FUNC(FUNC_NAME, FMT, CALL_C, XSTEP)                             \
+extern void CALL_C(const uint8_t* WEBP_RESTRICT y,                             \
+                   const uint8_t* WEBP_RESTRICT u,                             \
+                   const uint8_t* WEBP_RESTRICT v,                             \
+                   uint8_t* WEBP_RESTRICT dst, int len);                       \
+static void FUNC_NAME(const uint8_t* WEBP_RESTRICT luma,                       \
+                      const uint8_t* WEBP_RESTRICT blue,                       \
+                      const uint8_t* WEBP_RESTRICT red,                        \
+                      uint8_t* WEBP_RESTRICT dst, int len) {                   \
+  const int16x4_t coeff1 = vld1_s16(kCoeffs1);                                 \
+  const int16x8_t R_Rounder = vdupq_n_s16(-14234);                             \
+  const int16x8_t G_Rounder = vdupq_n_s16(8708);                               \
+  const int16x8_t B_Rounder = vdupq_n_s16(-17685);                             \
+  const int max_len = len & ~15;                                               \
+  uint8_t chroma[32];                                                          \
+  int pos;                                                                     \
+  for (pos = 0; pos < max_len; pos += 16) {                                    \
+    vst1q_u8(chroma, vld1q_u8(blue + pos));                                    \
+    vst1q_u8(chroma + 16, vld1q_u8(red + pos));                                \
+    CONVERT8(FMT, XSTEP, 16, luma, chroma, dst, pos);                          \
+  }                                                                            \
+  if (pos < len) {                                                             \
+    CALL_C(luma + pos, blue + pos, red + pos, dst + pos * XSTEP, len - pos);   \
+  }                                                                            \
+}
+
+YUV444_FUNC(Yuv444ToRgba_NEON, Rgba, WebPYuv444ToRgba_C, 4)
+YUV444_FUNC(Yuv444ToBgra_NEON, Bgra, WebPYuv444ToBgra_C, 4)
+
+extern WebPYUV444Converter WebPYUV444Converters[/* MODE_LAST */];
+extern void WebPInitYUV444ConvertersNEON(void);
+
+WEBP_TSAN_IGNORE_FUNCTION void WebPInitYUV444ConvertersNEON(void) {
+  WebPYUV444Converters[MODE_RGBA] = Yuv444ToRgba_NEON;
+  WebPYUV444Converters[MODE_BGRA] = Yuv444ToBgra_NEON;
+  WebPYUV444Converters[MODE_rgbA] = Yuv444ToRgba_NEON;
+  WebPYUV444Converters[MODE_bgrA] = Yuv444ToBgra_NEON;
+}
+
 #endif  // FANCY_UPSAMPLING
 
 #endif  // WEBP_USE_NEON
 
 #if !(defined(FANCY_UPSAMPLING) && defined(WEBP_USE_NEON))
 WEBP_DSP_INIT_STUB(WebPInitUpsamplersNEON)
+WEBP_DSP_INIT_STUB(WebPInitYUV444ConvertersNEON)
 #endif

@@ -148,9 +148,7 @@ static NSString *OGTextFallbackStorePath(void)
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^
     {
-        NSString *caches = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) objectAtIndex:0];
-        NSString *system = [[[UIDevice currentDevice] systemVersion] stringByReplacingOccurrencesOfString:@"." withString:@"_"];
-        path = [caches stringByAppendingPathComponent:[NSString stringWithFormat:@"OGTextFallback-%@.plist", system]];
+        path = OGPlatformBuildCachePath(@"OGTextFallback");
     });
     return path;
 }

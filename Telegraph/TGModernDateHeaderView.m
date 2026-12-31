@@ -7,6 +7,7 @@
 #import "TGPresentation.h"
 #import "TGMessagesStyle.h"
 #import "../OnegramPlatform/OGPlatformText.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 
 @interface TGModernDateHeaderView ()
 {
@@ -49,7 +50,7 @@
     
     UIImage *backgroundImage = presentation.images.chatSystemBackground;
     CGRect backgroundFrame = CGRectMake(textOrigin.x - 10, textOrigin.y - 2, textSize.width + 20, backgroundImage.size.height);
-    [backgroundImage drawInRect:backgroundFrame blendMode:kCGBlendModeCopy alpha:1.0f];
+    OGPlatformDrawStretchableImage(backgroundImage, backgroundFrame, kCGBlendModeCopy);
     
     CGContextSetFillColorWithColor(context, presentation.pallete.chatSystemTextColor.CGColor);
     [text drawAtPoint:textOrigin withFont:font];
@@ -76,8 +77,24 @@
         
         _date = INT_MIN;
         [self updateStyle];
+        
+        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
     }
     return self;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+{
+    CGRect titleFrame = _messagesStyle ? _dateLabel.frame : _backgroundImageView.frame;
+    if (_pressed == nil || !CGRectContainsPoint(CGRectInset(titleFrame, -8.0f, -6.0f), point))
+        return nil;
+    return [super hitTest:point withEvent:event];
+}
+
+- (void)tapped:(UITapGestureRecognizer *)recognizer
+{
+    if (recognizer.state == UIGestureRecognizerStateEnded && _pressed != nil)
+        _pressed(_date);
 }
 
 - (void)updateStyle

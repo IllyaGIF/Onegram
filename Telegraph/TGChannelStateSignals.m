@@ -414,7 +414,7 @@ static TGManagedChannelState *OGCompatResolveManagedChannelState(TGManagedChanne
         NSMutableArray *ptsUpdates = [[NSMutableArray alloc] init];
         NSMutableSet *skipMessageIds = [[NSMutableSet alloc] init];
         NSMutableSet *readContentsMessageIds = [[NSMutableSet alloc] init];
-        int32_t maxReadId = 0;
+        TGIncomingReadState *incomingReadState = nil;
         int32_t maxReadOutgoingId = 0;
         NSNumber *pinnedMessageId = nil;
         __block bool pinnedMessagesChanged = false;
@@ -429,7 +429,8 @@ static TGManagedChannelState *OGCompatResolveManagedChannelState(TGManagedChanne
             } else if ([update isKindOfClass:[TLUpdate$updateEditChannelMessage class]]) {
                 [ptsUpdates addObject:update];
             } else if ([update isKindOfClass:[TLUpdate$updateReadChannelInbox class]]) {
-                maxReadId = MAX(maxReadId, ((TLUpdate$updateReadChannelInbox *)update).max_id);
+                TLUpdate$updateReadChannelInbox *readInbox = (TLUpdate$updateReadChannelInbox *)update;
+                incomingReadState = [[[TGIncomingReadState alloc] initWithMaxReadMessageId:readInbox.max_id unreadCount:readInbox.still_unread_count] stateByMergingState:incomingReadState];
             } else if ([update isKindOfClass:[TLUpdate$updateReadChannelOutbox class]]) {
                 maxReadOutgoingId = MAX(maxReadOutgoingId, ((TLUpdate$updateReadChannelOutbox *)update).max_id);
                 [TGOnegramActivityLog recordOutgoingReadInPeerId:peerId maxMessageId:((TLUpdate$updateReadChannelOutbox *)update).max_id];
@@ -705,8 +706,8 @@ static TGManagedChannelState *OGCompatResolveManagedChannelState(TGManagedChanne
 
                         [TGApplyUpdatesActor notifyAboutIncomingMessageDescriptions:pendingNotificationDescriptions];
                         
-                        if (maxReadId != 0) {
-                            [TGDatabaseInstance() updateChannelRead:peerId maxReadId:maxReadId maxReadOutgoingId:0];
+                        if (incomingReadState != nil) {
+                            [TGDatabaseInstance() updateChannelRead:peerId incomingReadState:incomingReadState];
                         }
                         
                         if (maxReadOutgoingId != 0) {
@@ -724,7 +725,7 @@ static TGManagedChannelState *OGCompatResolveManagedChannelState(TGManagedChanne
                             [ActionStageInstance() dispatchResource:[NSString stringWithFormat:@"/tg/conversation/(%lld)/pinnedMessagesChanged", peerId] resource:@true];
                         
                         if (maxAvailableMessageId != 0) {
-                            [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(maxAvailableMessageId)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+                            [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(maxAvailableMessageId)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
                         }
                         
                         if (failed) {
@@ -763,8 +764,8 @@ static TGManagedChannelState *OGCompatResolveManagedChannelState(TGManagedChanne
 
                 [TGApplyUpdatesActor notifyAboutIncomingMessageDescriptions:pendingNotificationDescriptions];
                 
-                if (maxReadId != 0) {
-                    [TGDatabaseInstance() updateChannelRead:peerId maxReadId:maxReadId maxReadOutgoingId:0];
+                if (incomingReadState != nil) {
+                    [TGDatabaseInstance() updateChannelRead:peerId incomingReadState:incomingReadState];
                 }
                 
                 if (maxReadOutgoingId != 0) {
@@ -782,7 +783,7 @@ static TGManagedChannelState *OGCompatResolveManagedChannelState(TGManagedChanne
                     [ActionStageInstance() dispatchResource:[NSString stringWithFormat:@"/tg/conversation/(%lld)/pinnedMessagesChanged", peerId] resource:@true];
                 
                 if (maxAvailableMessageId != 0) {
-                    [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(maxAvailableMessageId)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+                    [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(maxAvailableMessageId)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
                 }
                 
                 if (failed) {

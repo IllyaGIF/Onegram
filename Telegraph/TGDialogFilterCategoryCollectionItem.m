@@ -4,6 +4,14 @@
 #import "TGDialogFilterIcons.h"
 #import "TGDialogFilterCategoryCollectionItemView.h"
 
+@interface TGDialogFilterCategoryCollectionItem ()
+{
+    NSString *_customTitle;
+    UIImage *_customIcon;
+}
+
+@end
+
 @implementation TGDialogFilterCategoryCollectionItem
 
 - (instancetype)initWithCategory:(int32_t)category
@@ -17,6 +25,23 @@
         self.selectable = true;
     }
     return self;
+}
+
+- (instancetype)initWithTitle:(NSString *)title icon:(UIImage *)icon iconName:(NSString *)iconName
+{
+    self = [self initWithCategory:0];
+    if (self != nil)
+    {
+        _customTitle = title;
+        _customIcon = icon;
+        _iconName = iconName;
+    }
+    return self;
+}
+
+- (NSString *)displayTitle
+{
+    return _customTitle ?: [TGDialogFilter titleForCategory:(TGDialogFilterCategory)_category];
 }
 
 - (Class)itemViewClass
@@ -33,7 +58,7 @@
 {
     [super bindView:view];
 
-    [view setTitle:[TGDialogFilter titleForCategory:(TGDialogFilterCategory)_category] icon:TGDialogFilterCategoryIcon(_category)];
+    [view setTitle:[self displayTitle] icon:_customIcon ?: TGDialogFilterCategoryIcon(_category)];
     [view setDisplayCheck:_displayCheck checkIsOn:_checkIsOn];
     [view setEnableEditing:_canDelete animated:false];
     view.deletePressed = _deletePressed;

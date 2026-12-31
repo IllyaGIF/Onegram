@@ -1,17 +1,16 @@
 #pragma once
 
 #include "base/compiler.h"
+#include "base/hash_map.h"
+#include "dom/element.h"
 #include "net/event_loop.h"
-#include "script/script_memory.h"
+#include "platform/thread.h"
 #include "script/script_profiler.h"
 
-#include <quickjs.h>
-
-namespace mh::platform {
-class Collator;
-class NumberFormatter;
-class DateFormatter;
-}
+#include "js/js.h"
+#include "script/intl_data.h"
+#include "script/style_declarations.h"
+#include "script/web_data.h"
 
 namespace mh::script {
 
@@ -19,15 +18,27 @@ class ScriptDocument;
 struct BroadcastRegistration;
 struct BroadcastDelivery;
 struct WindowMessage;
+struct LockRequest;
+enum class LockNotice : u8;
 struct WebStorageArea;
 
 enum class ScriptClass : u8 {
     Node,
+    FormNode,
+    SelectNode,
     BlobUrl,
     WindowProperties,
-    WindowIndices,
+    NodeCollection,
+    NodeList,
+    CanvasPath,
+    CanvasQueue,
+    TextDecoder,
+    Compression,
+    GraphicsContext,
     Count,
 };
+
+class NodeCollection;
 
 class ScriptRuntime {
 public:
@@ -39,8 +50,12 @@ public:
 
     bool initialize(const char* backingDirectory = nullptr, const char* profile = nullptr);
     const char* profile() const { return m_profile; }
-    JSRuntime* raw() const { return m_runtime; }
-    JSClassID classId(ScriptClass kind) const { return m_classes[static_cast<u32>(kind)]; }
+    js::Runtime* raw() const { return m_runtime; }
+    js::ClassId classId(ScriptClass kind) const { return m_classes[static_cast<u32>(kind)]; }
+
+    void installSharedKeys(js::Context* context, js::Value native);
+    js::Value keptWindow(u32 id) const;
+    void keepWindow(u32 id, js::Value window);
 
     void beginTask(u32 budgetMilliseconds);
     void endTask();
@@ -57,7 +72,10 @@ public:
         if (m_deadline)
             m_deadline += milliseconds;
     }
+    static u64 deviceMemory();
     void collectGarbage();
+    void scheduleClosedPages(net::EventLoop& loop);
+    void collectClosedPages();
     bool reserveWorker()
     {
         if (m_workerCount >= 8)
@@ -78,9 +96,17 @@ public:
         ++m_jobLayout.restyleCount;
         m_jobLayout.restyleTime += elapsed;
     }
-    u32 requestInterruption();
+    u32 requestInterruption(u32 session = 0);
+    using ExhaustionHandler = void (*)(void* opaque, u32 session);
+    void addExhaustionHandler(ExhaustionHandler handler, void* opaque) { m_exhaustionHandlers.push({ handler, opaque }); }
+    void removeExhaustionHandler(void* opaque);
+    u32 openSession();
+    void copySession(u32 source, u32 target);
+    void closeSession(u32 session);
+    bool clearSiteData();
+    void recoverFromExhaustion();
+    bool isExhausted() const { return m_exhausted; }
     void clearInterruption(u32 sequence);
-    usize mappedBytes() const { return m_memory.mappedBytes(); }
 
     static constexpr usize kThreadStackSize = 4u << 20;
     static constexpr usize kStackLimit = 3u << 20;
@@ -88,61 +114,59 @@ public:
 
 private:
     friend class ScriptDocument;
+    friend class NodeCollection;
     struct SessionStorage {
+        u32 session;
         Vector<char> origin;
         WebStorageArea* area;
     };
     Vector<ScriptDocument*, Pool::Script> m_windowDocuments;
+    Vector<NodeCollection*, Pool::Script> m_collections;
+    HashMap<dom::Node*, bool, DefaultHash<dom::Node*>, Pool::Script> m_heldRoots;
     Vector<WindowMessage*, Pool::Script> m_windowMessages;
     usize m_windowMessageBytes { 0 };
+    usize m_portPackets { 0 };
+    Vector<LockRequest*, Pool::Script> m_lockRequests;
+    net::EventLoop* m_closedPageLoop { nullptr };
+    net::TimerId m_closedPageTimer;
+    net::EventLoop* m_lockLoop { nullptr };
+    net::TimerId m_lockTimer;
+    u64 m_lockNotices { 0 };
+    u32 m_documentSerial { 0 };
     net::EventLoop* m_windowMessageLoop { nullptr };
     Vector<SessionStorage, Pool::Script> m_sessionStorage;
     Vector<ScriptDocument*, Pool::Script> m_storageDocuments;
     Vector<BroadcastRegistration*, Pool::Script> m_broadcastChannels;
     Vector<BroadcastDelivery*, Pool::Script> m_broadcastQueue;
-    struct CachedCollator {
-        Vector<char> key;
-        platform::Collator* collator;
-    };
-    Vector<CachedCollator, Pool::Script> m_collators;
-    struct CachedNumberFormatter {
-        Vector<char> key;
-        platform::NumberFormatter* formatter;
-    };
-    Vector<CachedNumberFormatter, Pool::Script> m_numberFormatters;
-    struct CachedDateFormatter {
-        Vector<char> key;
-        platform::DateFormatter* formatter;
-    };
-    Vector<CachedDateFormatter, Pool::Script> m_dateFormatters;
+    IntlCache m_intl;
     usize m_broadcastBytes { 0 };
     u32 m_nextBroadcastId { 1 };
     net::EventLoop* m_broadcastLoop { nullptr };
     net::TimerId m_broadcastTimer;
 
-    static int interruptHandler(JSRuntime* runtime, void* opaque);
-    static void prepareCollection(JSRuntime* runtime, void* opaque);
-    static void resumeMicrotasks(void* opaque);
+    static int interruptHandler(js::Runtime* runtime, void* opaque);
+    static void observeCollection(js::Runtime* runtime, js::CollectionStage stage, void* opaque);
     void drainMicrotasks();
     void beginInterruptibleTask(net::EventLoop& loop);
-    bool interruptionRequested() const;
+    bool interruptionRequested(u32 session);
+    bool runningScriptInterrupted();
     void runCollection(bool reclaimMappings);
+    StyleValueCache& styleValues();
 
-    JSContext* m_windowProxyContext { nullptr };
-    JSValue m_windowProxyFactory { JS_UNDEFINED };
+    js::Context* m_windowProxyContext { nullptr };
+    js::Global m_windowProxyFactory;
+    js::Global m_sharedKeys[kSharedKeyCount];
     ScriptDocument* m_proxyCaller { nullptr };
-    JSRuntime* m_runtime { nullptr };
+    js::Runtime* m_runtime { nullptr };
     const char* m_profile { nullptr };
 #if defined(__APPLE__)
     u8 m_scriptCacheKey[32] {};
     bool m_hasScriptCacheKey { false };
 #endif
     u32 m_workerCount { 0 };
-    ScriptMemory m_memory;
     ScriptProfiler m_profiler;
-    JSClassID m_classes[static_cast<u32>(ScriptClass::Count)] {};
+    js::ClassId m_classes[static_cast<u32>(ScriptClass::Count)] {};
     net::EventLoop* m_microtaskLoop { nullptr };
-    net::TimerId m_microtaskTimer;
     net::EventLoop* m_frameLoop { nullptr };
     u64 m_nextFrameCheck { 0 };
     u64 m_frameTime { 0 };
@@ -152,11 +176,10 @@ private:
     u32 m_depth { 0 };
     u32 m_taskSequence { 0 };
     u32 m_terminationNesting { 0 };
+    u32 m_nativeCalls { 0 };
+    bool m_callerHoldsNoNodes { false };
+    bool m_startingDocument { false };
     u64 m_nextOpaqueOrigin { 0 };
-    u32 m_collectionCount { 0 };
-    usize m_lastCollectionSize { 0 };
-    u64 m_lastCollectionTime { 0 };
-    u64 m_nextJitReport { 0 };
     struct JobLayout {
         u64 fullTime { 0 };
         u64 restyleTime { 0 };
@@ -166,8 +189,32 @@ private:
     JobLayout m_jobLayout;
     bool m_measuringJob { false };
     bool m_groupingWrappers { false };
+    struct Interruption {
+        u32 sequence;
+        u32 session;
+        u64 time;
+    };
+    platform::Mutex m_interruptionMutex;
+    Vector<Interruption, Pool::Script> m_interruptions;
+    u32 m_interruptionCount { 0 };
     u32 m_interruptionSequence { 0 };
-    u32 m_requestedInterruption { 0 };
+    u64 m_taskStart { 0 };
+    struct ExhaustionEntry {
+        ExhaustionHandler handler;
+        void* opaque;
+    };
+    Vector<ExhaustionEntry> m_exhaustionHandlers;
+    u32 m_exhaustedSession { 0 };
+    u32 m_nextSession { 1 };
+    bool m_exhausted { false };
+    StyleValueCache* m_styleValues { nullptr };
+    js::Global m_realmKey;
+    struct KeptWindow {
+        u32 id;
+        js::Weak object;
+    };
+    bool m_windowsLeft { false };
+    Vector<KeptWindow*, Pool::Script> m_keptWindows;
 };
 
 }

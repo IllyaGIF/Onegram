@@ -1,6 +1,9 @@
 #import "../OnegramRuntime/OGStartupDiagnostics.h"
+#import "TGUnreadReactionsTracker.h"
 #import "TLDraftMessage$draftMessage.h"
 #import "TGUpdateStateRequestBuilder.h"
+#import "TGPrivacySignals.h"
+#import "TGSessionReviews.h"
 #import "TGDialogListRequestBuilder.h"
 #import "../OnegramRuntime/OGRuntime.h"
 
@@ -83,6 +86,7 @@
 #import "TGFeedPosition.h"
 #import "TGScheduledMessages.h"
 #import "TLUpdate$updateNewScheduledMessage.h"
+#import "TLUpdate$updateUserEmojiStatus.h"
 #import "TLUpdate$updateDeleteScheduledMessages.h"
 #import "../OnegramPlatform/OGPlatformDispatch.h"
 
@@ -306,6 +310,11 @@ static void OGCompatStoreReactionUpdates(NSArray *reactionUpdates)
 {
     if (reactionUpdates.count == 0)
         return;
+
+    NSMutableSet *peerIds = [[NSMutableSet alloc] init];
+    for (TLUpdate$updateMessageReactionsSummary *reaction in reactionUpdates)
+        [peerIds addObject:@(TGPeerIdFromTelegraphPeer(reaction.peer))];
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGMessageReactionsDidUpdateNotification object:nil userInfo:@{@"peerIds": peerIds}];
 
     [TGDatabaseInstance() dispatchOnDatabaseThread:^
     {
@@ -820,6 +829,8 @@ static bool _initialUpdatesScheduled = false;
 
         [ActionStageInstance() requestActor:@"/tg/service/updateConfig/(background)" options:nil flags:0 watcher:TGTelegraphInstance];
 
+        [TGPrivacySignals migrateLocalPeerToPeerMode];
+
         [TGTelegraphInstance.disposeOnLogout add:[[TGCallSignals serverCallsConfig] startWithNext:^(NSString *next) {
             [TGCallSession applyCallsConfig:next];
         }]];
@@ -889,7 +900,7 @@ static bool _initialUpdatesScheduled = false;
     std::map<int64_t, std::pair<int64_t, NSData *> > cachedKeys;
     std::map<int64_t, int64_t> cachedParticipantIds;
 
-    std::map<int64_t, int32_t> maxInboxReadMessageIdByPeerId;
+    NSMutableDictionary *incomingReadStates = [[NSMutableDictionary alloc] init];
     std::map<int64_t, int32_t> maxOutboxReadMessageIdByPeerId;
     std::set<int> deleteMessageIds;
     std::map<int64_t, std::pair<int32_t, int32_t> > maxReadDateInEncryptedConversation;
@@ -936,10 +947,10 @@ static bool _initialUpdatesScheduled = false;
         {
             TLUpdate$updateReadHistoryInbox *concreteUpdate = (TLUpdate$updateReadHistoryInbox *)update;
 
-            int64_t peerId = TGPeerIdFromTelegraphPeer(concreteUpdate.peer);
+            NSNumber *nPeerId = @(TGPeerIdFromTelegraphPeer(concreteUpdate.peer));
 
-            auto it = maxInboxReadMessageIdByPeerId.find(peerId);
-            maxInboxReadMessageIdByPeerId[peerId] = it == maxInboxReadMessageIdByPeerId.end() ? concreteUpdate.max_id : MAX(it->second, concreteUpdate.max_id);
+            TGIncomingReadState *readState = [[TGIncomingReadState alloc] initWithMaxReadMessageId:concreteUpdate.max_id unreadCount:concreteUpdate.still_unread_count];
+            incomingReadStates[nPeerId] = [readState stateByMergingState:incomingReadStates[nPeerId]];
         }
         else if ([update isKindOfClass:[TLUpdate$updateReadHistoryOutbox class]])
         {
@@ -1317,6 +1328,19 @@ static bool _initialUpdatesScheduled = false;
                 }
             }
         }
+        else if ([update isKindOfClass:[TLUpdate$updateUserEmojiStatus class]])
+        {
+            TLUpdate$updateUserEmojiStatus *statusUpdate = (TLUpdate$updateUserEmojiStatus *)update;
+
+            TGUser *user = [[[TGDatabase instance] loadUser:statusUpdate.user_id] copy];
+            if (user != nil)
+            {
+                user.emojiStatusId = statusUpdate.documentId;
+                user.emojiStatusCollectibleId = statusUpdate.collectibleId;
+                user.emojiStatusUntil = statusUpdate.until;
+                [TGUserDataRequestBuilder executeUserObjectsUpdate:[NSArray arrayWithObject:user]];
+            }
+        }
         else if ([update isKindOfClass:[TLUpdate$updateUserPhone class]])
         {
             TLUpdate$updateUserPhone *userPhoneUpdate = (TLUpdate$updateUserPhone *)update;
@@ -1576,6 +1600,15 @@ static bool _initialUpdatesScheduled = false;
         }
         else if ([update isKindOfClass:[TLUpdate$updatePrivacy class]])
         {
+            [TGPrivacySignals invalidateFromServer];
+        }
+        else if ([update isKindOfClass:[TLUpdate$updateNewAuthorization class]])
+        {
+            TLUpdate$updateNewAuthorization *newAuthorization = (TLUpdate$updateNewAuthorization *)update;
+            if (newAuthorization.flags & (1 << 0))
+                [TGSessionReviews addReviewWithSessionHash:newAuthorization.n_hash device:newAuthorization.device location:newAuthorization.location date:newAuthorization.date];
+            else
+                [TGSessionReviews removeReviewWithSessionHash:newAuthorization.n_hash];
         }
         else if ([update isKindOfClass:[TLUpdate$updateServiceNotificationMeta class]])
         {
@@ -2126,12 +2159,6 @@ static bool _initialUpdatesScheduled = false;
         if (encryptedUnparsedActionsByPeerId.count != 0)
             [TGModernSendSecretMessageActor enqueueIncomingEncryptedMessagesByPeerId:encryptedUnparsedActionsByPeerId];
 
-        NSMutableDictionary *maxIncomingReadIds = [[NSMutableDictionary alloc] init];
-        for (auto it : maxInboxReadMessageIdByPeerId)
-        {
-            maxIncomingReadIds[@(it.first)] = @(it.second);
-        }
-
         NSMutableDictionary *maxOutgoingReadIds = [[NSMutableDictionary alloc] init];
         for (auto it : maxOutboxReadMessageIdByPeerId)
         {
@@ -2171,7 +2198,7 @@ static bool _initialUpdatesScheduled = false;
             [TGDatabaseInstance() updateWebpages:updatedWebpages];
             [ActionStageInstance() dispatchResource:@"/webpages" resource:updatedWebpages];
         }
-        [TGDatabaseInstance() transactionAddMessages:addedMessages notifyAddedMessages:true removeMessages:removalsByPeerId updateMessages:messageUpdates updatePeerDrafts:draftUpdates removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:chatItems applyMaxIncomingReadIds:maxIncomingReadIds applyMaxOutgoingReadIds:maxOutgoingReadIds applyMaxOutgoingReadDates:outgoingReadDates applyUnreadMarks:unreadMarkUpdates readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:removedBasicGroupPeerIds.count == 0 ? nil : removedBasicGroupPeerIds.allObjects updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+        [TGDatabaseInstance() transactionAddMessages:addedMessages notifyAddedMessages:true removeMessages:removalsByPeerId updateMessages:messageUpdates updatePeerDrafts:draftUpdates removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:chatItems applyIncomingReadStates:incomingReadStates applyMaxOutgoingReadIds:maxOutgoingReadIds applyMaxOutgoingReadDates:outgoingReadDates applyUnreadMarks:unreadMarkUpdates readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:removedBasicGroupPeerIds.count == 0 ? nil : removedBasicGroupPeerIds.allObjects updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
         [TGDatabaseInstance() setConversationsArchiveState:archiveStateByPeerId];
         OGCompatStoreReactionUpdates(reactionUpdates);
 

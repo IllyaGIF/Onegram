@@ -34,6 +34,7 @@ bool parseSingleByteRange(StringView value, bool allowWhitespace, ByteRange& ran
 bool isCorsSafelistedMethod(HttpMethod method);
 bool isCorsSafelistedHeader(StringView name, StringView value);
 bool isForbiddenRequestHeader(StringView name);
+bool isTokenList(StringView value);
 bool headerTokenContains(StringView value, StringView token, bool ignoreCase = true);
 bool corsResponseAllowed(const HeaderList& headers, StringView origin, bool credentials);
 bool corsHeaderExposed(StringView name, const HeaderList& headers, bool credentials);

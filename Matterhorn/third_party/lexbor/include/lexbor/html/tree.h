@@ -34,6 +34,10 @@ typedef lxb_dom_element_t *
 (*lxb_html_tree_element_f)(lxb_html_tree_t *tree, lxb_dom_element_t *element,
                          lxb_html_token_t *token, bool attributes_done, void *ctx);
 
+typedef void
+(*lxb_html_tree_move_f)(lxb_html_tree_t *tree, lxb_dom_node_t *node,
+                        bool inserted, void *ctx);
+
 typedef struct {
     lexbor_array_obj_t *text_list;
     bool               have_non_ws;
@@ -65,6 +69,7 @@ struct lxb_html_tree {
     lxb_html_tree_append_attr_f    before_append_attr;
     lxb_html_tree_element_f        element_hook;
     void                          *element_hook_ctx;
+    lxb_html_tree_move_f           move_hook;
 
     lxb_status_t                   status;
 

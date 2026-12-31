@@ -10,6 +10,7 @@ Item {
     property bool reversed: false
     property bool repeatOn: false
     property bool repeatOne: false
+    property bool playOnce: false
     property bool modesVisible: true
     property real userScale: 1
 
@@ -18,9 +19,17 @@ Item {
     signal playClicked()
     signal nextClicked()
     signal repeatClicked()
+    signal modesHeld()
 
-    readonly property real factor: Math.min(userScale, (width - 16) / (modesVisible ? 312 : 232))
-    implicitHeight: Math.round(88 * factor)
+    property bool resizing: false
+    readonly property real targetFactor: Math.min(userScale, (width - 16) / (modesVisible ? 312 : 232))
+    property real factor: targetFactor
+    implicitHeight: Math.round(88 * targetFactor)
+
+    Behavior on factor {
+        enabled: root.resizing
+        NumberAnimation { duration: 380; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0, 0, 1, 1, 1] }
+    }
 
     property Item pressedButton: null
 
@@ -57,7 +66,9 @@ Item {
         activeBackgroundColor: root.scheme.secondaryContainer
         activeForegroundColor: root.scheme.on_secondary_container
         onPressedChanged: root.pressChanged(shuffleButton)
+        holdable: true
         onClicked: root.shuffleClicked()
+        onHeld: root.modesHeld()
     }
 
     PlayerMorphButton {
@@ -119,6 +130,8 @@ Item {
         targetWidth: 48
         baseHeight: 48
         iconStroke: Icons.repeat
+        altStroke: Icons.once
+        altOn: root.playOnce
         iconSize: 22
         radiusLeft: root.repeatOn ? 14 : 24
         activeOn: root.repeatOn
@@ -131,6 +144,8 @@ Item {
         badgeBackground: root.scheme.primary
         badgeForeground: root.scheme.on_primary
         onPressedChanged: root.pressChanged(repeatButton)
+        holdable: true
         onClicked: root.repeatClicked()
+        onHeld: root.modesHeld()
     }
 }

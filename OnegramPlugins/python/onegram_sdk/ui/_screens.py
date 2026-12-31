@@ -1,7 +1,7 @@
 from onegram_sdk import _core
 
 
-def _present(description):
+def _present(description, link_alias=None):
     from onegram import settings_ui
     from onegram.native import native_views
     plugin_id = description['plugin']
@@ -14,19 +14,19 @@ def _present(description):
         if record is None or not record.loaded:
             settings_ui.close_page(page_id)
             return
-        settings.present(description)
+        settings.present(description, link_alias=link_alias)
 
     native_views.post(show, system=True)
     return description
 
 
-def open_settings(plugin_id=None):
+def open_settings(plugin_id=None, link_alias=None):
     record = _core.current_plugin()
     identifier = record.id if plugin_id is None else str(plugin_id)
 
     def prepare():
         from onegram import settings_ui
-        return _present(settings_ui.open_page(identifier))
+        return _present(settings_ui.open_page(identifier), link_alias)
 
     return _core.run_in_background(prepare)
 

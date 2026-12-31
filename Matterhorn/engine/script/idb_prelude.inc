@@ -87,16 +87,29 @@ const idbWrite = (revision, snapshot) => {
         throw idbError(status === 2 ? "QuotaExceededError" : "UnknownError", "IndexedDB commit failed.");
 };
 
+const readDate = Date.prototype.getTime;
+const isDate = value => {
+    if (value instanceof Date)
+        return true;
+    if (value === null || typeof value !== "object")
+        return false;
+    try {
+        readDate.call(value);
+        return true;
+    } catch {
+        return false;
+    }
+};
 const idbKey = (key, parents = new Set()) => {
     if (typeof key === "number" && !Number.isNaN(key))
         return key === 0 ? 0 : key;
     if (typeof key === "string")
         return key;
-    if (key instanceof Date && !Number.isNaN(key.getTime()))
+    if (isDate(key) && !Number.isNaN(key.getTime()))
         return new Date(key.getTime());
-    if (key instanceof ArrayBuffer || ArrayBuffer.isView(key)) {
+    if (mh.isBuffer(key) || ArrayBuffer.isView(key)) {
         try {
-            return (key instanceof ArrayBuffer ? new Uint8Array(key) : new Uint8Array(key.buffer, key.byteOffset, key.byteLength)).slice().buffer;
+            return (mh.isBuffer(key) ? new Uint8Array(key) : new Uint8Array(key.buffer, key.byteOffset, key.byteLength)).slice().buffer;
         } catch {}
     }
     if (Array.isArray(key) && !parents.has(key)) {
@@ -107,7 +120,7 @@ const idbKey = (key, parents = new Set()) => {
     }
     throw idbError("DataError", "Invalid IndexedDB key.");
 };
-const idbKeyType = key => typeof key === "number" ? 0 : key instanceof Date ? 1 : typeof key === "string" ? 2 : key instanceof ArrayBuffer ? 3 : 4;
+const idbKeyType = key => typeof key === "number" ? 0 : isDate(key) ? 1 : typeof key === "string" ? 2 : mh.isBuffer(key) ? 3 : 4;
 const idbCompare = (first, second) => {
     const a = idbKeyType(first), b = idbKeyType(second);
     if (a !== b)
@@ -216,7 +229,7 @@ const idbTransformValue = (root, special) => {
             return value;
         if (seen.has(value))
             return seen.get(value);
-        const replacement = special(value);
+        const replacement = special(value, visit);
         if (replacement !== undefined) {
             seen.set(value, replacement);
             return replacement;
@@ -235,7 +248,7 @@ const idbTransformValue = (root, special) => {
                 result.add(visit(v));
             return result;
         }
-        if (value instanceof ArrayBuffer || ArrayBuffer.isView(value) || value instanceof Date || value instanceof RegExp || value instanceof Error)
+        if (mh.isBuffer(value) || ArrayBuffer.isView(value) || isDate(value) || value instanceof RegExp || value instanceof Error)
             return value;
         const result = Array.isArray(value) ? new Array(value.length) : {};
         seen.set(value, result);
@@ -246,8 +259,14 @@ const idbTransformValue = (root, special) => {
     return visit(root);
 };
 const idbPack = value => {
-    const blobs = [];
-    const root = idbTransformValue(value, entry => {
+    const blobs = [], platform = [];
+    const root = idbTransformValue(value, (entry, visit) => {
+        const description = describePlatform(entry);
+        if (description) {
+            const marker = {};
+            platform.push([marker, description.map(visit)]);
+            return marker;
+        }
         if (!blobState.has(entry))
             return undefined;
         const marker = {};
@@ -255,13 +274,14 @@ const idbPack = value => {
         blobs.push([marker, data.parts, data.type, fileState.has(entry) ? [entry.name, entry.lastModified] : null]);
         return marker;
     });
-    return [root, blobs];
+    return [root, blobs, platform];
 };
 const idbUnpack = packed => {
-    if (!packed[1].length)
+    if (!packed[1].length && !packed[2]?.length)
         return cloneStructured(packed[0]);
+    const platform = new Map(packed[2]);
     const blobs = new Map(packed[1].map(([marker, parts, type, file]) => [marker, file ? new File(parts, file[0], { type, lastModified: file[1] }) : new Blob(parts, { type })]));
-    return cloneStructured(idbTransformValue(packed[0], entry => blobs.get(entry)));
+    return cloneStructured(idbTransformValue(packed[0], (entry, visit) => blobs.get(entry) ?? (platform.has(entry) ? revivePlatform(platform.get(entry).map(visit)) : undefined)));
 };
 const idbList = values => {
     const list = values.slice().sort();
@@ -1131,17 +1151,7 @@ const indexedDB = new IDBFactory(idbToken);
 
 for (const [type, names] of [[IDBRequest, ["success", "error"]], [IDBOpenDBRequest, ["upgradeneeded", "blocked"]], [IDBTransaction, ["complete", "abort", "error"]], [IDBDatabase, ["versionchange", "abort", "error", "close"]]]) {
     for (const name of names) {
-        getter(type.prototype, "on" + name, function () { return handlers.get(this)?.get(name) || null; }, function (value) {
-            let map = handlers.get(this);
-            if (!map) {
-                map = new Map();
-                handlers.set(this, map);
-            }
-            if (typeof value === "function")
-                map.set(name, value);
-            else
-                map.delete(name);
-        });
+        getter(type.prototype, "on" + name, function () { return handlers.get(this)?.get(name) || null; }, function (value) { setHandler(this, name, value); });
     }
 }
 )js"

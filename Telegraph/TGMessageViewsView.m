@@ -51,7 +51,7 @@ static TGMessageViewsVerticalMetrics TGMessageViewsViewVerticalMetrics(UIImage *
     return (TGMessageViewsVerticalMetrics){ascent, ascent + descent};
 }
 
-static void TGMessageViewsViewDraw(CGContextRef context, CGRect frame, NSString *text, UIColor *color, UIImage *image, CGFloat iconSlotWidth)
+static void TGMessageViewsViewDraw(CGContextRef context, CGRect frame, NSString *text, UIColor *color, UIImage *image, CGFloat iconSlotWidth, bool drawsIcon)
 {
     CTLineRef line = TGMessageViewsViewCreateLine(text);
     if (line == NULL)
@@ -68,7 +68,7 @@ static void TGMessageViewsViewDraw(CGContextRef context, CGRect frame, NSString 
     CGContextSetTextMatrix(context, CGAffineTransformIdentity);
     CFRelease(line);
 
-    if (image != nil)
+    if (drawsIcon && image != nil)
     {
         CGSize iconSize = TGMessageViewsIconSize(image);
         CGFloat capHeight = CTFontGetCapHeight([TGModernDateViewModel dateFont]);
@@ -79,7 +79,48 @@ static void TGMessageViewsViewDraw(CGContextRef context, CGRect frame, NSString 
 
 static void TGMessageViewsViewDrawOperation(CGContextRef context, TGModernDrawingOperation *operation)
 {
-    TGMessageViewsViewDraw(context, operation.rect, operation.object, operation.color, operation.secondaryObject, operation.value);
+    TGMessageViewsViewDraw(context, operation.rect, operation.object, operation.color, operation.secondaryObject, operation.value, true);
+}
+
+static CGSize TGMessageForwardsIconSize(void)
+{
+    return CGSizeMake(TGMessageFontMetric(10.0f), TGMessageFontMetric(8.0f));
+}
+
+static CGFloat TGMessageForwardsIconSlotWidth(void)
+{
+    return CGCeil(TGMessageForwardsIconSize().width) + TGMessageFontMetric(3.0f);
+}
+
+static void TGMessageForwardsDraw(CGContextRef context, CGRect frame, NSString *text, UIColor *color, UIImage *viewsImage)
+{
+    TGMessageViewsViewDraw(context, frame, text, color, viewsImage, 0.0f, false);
+
+    CGSize iconSize = TGMessageForwardsIconSize();
+    CGFloat baselineY = CGRectGetMinY(frame) + TGMessageViewsViewVerticalMetrics(viewsImage).baselineOffset;
+    CGFloat iconY = TGRetinaFloor(baselineY - (CTFontGetCapHeight([TGModernDateViewModel dateFont]) + iconSize.height) / 2.0f);
+    CGFloat scaleX = iconSize.width / 10.0f;
+    CGFloat scaleY = iconSize.height / 8.0f;
+
+    CGContextSaveGState(context);
+    CGContextTranslateCTM(context, CGRectGetMinX(frame), iconY);
+    CGContextScaleCTM(context, scaleX, scaleY);
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextBeginPath(context);
+    CGContextMoveToPoint(context, 6.0f, 0.0f);
+    CGContextAddLineToPoint(context, 10.0f, 3.5f);
+    CGContextAddLineToPoint(context, 6.0f, 7.0f);
+    CGContextAddLineToPoint(context, 6.0f, 5.0f);
+    CGContextAddCurveToPoint(context, 3.5f, 5.0f, 1.5f, 5.8f, 0.0f, 8.0f);
+    CGContextAddCurveToPoint(context, 0.4f, 4.6f, 2.4f, 2.3f, 6.0f, 2.0f);
+    CGContextClosePath(context);
+    CGContextFillPath(context);
+    CGContextRestoreGState(context);
+}
+
+static void TGMessageForwardsDrawOperation(CGContextRef context, TGModernDrawingOperation *operation)
+{
+    TGMessageForwardsDraw(context, operation.rect, operation.object, operation.color, operation.secondaryObject);
 }
 
 @implementation TGMessageViewsView
@@ -148,7 +189,7 @@ static void TGMessageViewsViewDrawOperation(CGContextRef context, TGModernDrawin
     return [[NSString alloc] initWithFormat:@"%lld%@", rounded / 10, suffix];
 }
 
-+ (CGSize)sizeForCount:(int32_t)count type:(TGMessageViewsViewType)type presentation:(TGPresentation *)presentation {
++ (CGSize)sizeForViewCount:(int32_t)count type:(TGMessageViewsViewType)type presentation:(TGPresentation *)presentation {
     CTLineRef line = TGMessageViewsViewCreateLine([self stringForCount:MAX(1, count)]);
     if (line == NULL)
         return CGSizeZero;
@@ -160,18 +201,46 @@ static void TGMessageViewsViewDrawOperation(CGContextRef context, TGModernDrawin
     return size;
 }
 
++ (CGFloat)widthForForwardCount:(int32_t)forwardCount {
+    if (forwardCount <= 0)
+        return 0.0f;
+    CTLineRef line = TGMessageViewsViewCreateLine([self stringForCount:forwardCount]);
+    if (line == NULL)
+        return 0.0f;
+    CGFloat textWidth = CGCeil((CGFloat)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
+    CFRelease(line);
+    return textWidth + TGMessageForwardsIconSlotWidth();
+}
+
++ (CGSize)sizeForCount:(int32_t)count forwardCount:(int32_t)forwardCount type:(TGMessageViewsViewType)type presentation:(TGPresentation *)presentation {
+    CGSize size = [self sizeForViewCount:count type:type presentation:presentation];
+    CGFloat forwardsWidth = [self widthForForwardCount:forwardCount];
+    if (forwardsWidth > FLT_EPSILON)
+        size.width += forwardsWidth + TGMessageFontMetric(6.0f);
+    return size;
+}
+
++ (CGRect)forwardsFrameInFrame:(CGRect)frame forwardCount:(int32_t)forwardCount {
+    return CGRectMake(frame.origin.x, frame.origin.y, [self widthForForwardCount:forwardCount], frame.size.height);
+}
+
 + (CGFloat)baselineOffsetForType:(TGMessageViewsViewType)type presentation:(TGPresentation *)presentation {
     return TGMessageViewsViewVerticalMetrics([self iconImageForType:type presentation:presentation]).baselineOffset;
 }
 
-+ (void)drawInContext:(CGContextRef)context frame:(CGRect)frame type:(TGMessageViewsViewType)type count:(int32_t)count presentation:(TGPresentation *)presentation {
++ (void)drawInContext:(CGContextRef)context frame:(CGRect)frame type:(TGMessageViewsViewType)type count:(int32_t)count forwardCount:(int32_t)forwardCount presentation:(TGPresentation *)presentation {
     UIImage *image = [self iconImageForType:type presentation:presentation];
-    TGMessageViewsViewDraw(context, frame, [self stringForCount:MAX(1, count)], [self textColorForType:type presentation:presentation], image, [self iconSlotWidthForImage:image]);
+    UIColor *color = [self textColorForType:type presentation:presentation];
+    TGMessageViewsViewDraw(context, frame, [self stringForCount:MAX(1, count)], color, image, [self iconSlotWidthForImage:image], true);
+    if (forwardCount > 0)
+        TGMessageForwardsDraw(context, [self forwardsFrameInFrame:frame forwardCount:forwardCount], [self stringForCount:forwardCount], color, image);
 }
 
-+ (void)recordDrawing:(TGModernDrawingRecording *)recording frame:(CGRect)frame type:(TGMessageViewsViewType)type count:(int32_t)count presentation:(TGPresentation *)presentation {
++ (void)recordDrawing:(TGModernDrawingRecording *)recording frame:(CGRect)frame type:(TGMessageViewsViewType)type count:(int32_t)count forwardCount:(int32_t)forwardCount presentation:(TGPresentation *)presentation {
     UIImage *image = [self iconImageForType:type presentation:presentation];
     [recording addOperationWithFunction:&TGMessageViewsViewDrawOperation rect:frame object:[self stringForCount:MAX(1, count)] secondaryObject:image color:[self textColorForType:type presentation:presentation] size:CGSizeZero value:[self iconSlotWidthForImage:image] flags:0];
+    if (forwardCount > 0)
+        [recording addOperationWithFunction:&TGMessageForwardsDrawOperation rect:[self forwardsFrameInFrame:frame forwardCount:forwardCount] object:[self stringForCount:forwardCount] secondaryObject:image color:[self textColorForType:type presentation:presentation] size:CGSizeZero value:0.0f flags:0];
 }
 
 - (void)setPresentation:(TGPresentation *)presentation {
@@ -195,10 +264,17 @@ static void TGMessageViewsViewDrawOperation(CGContextRef context, TGModernDrawin
     [self setNeedsDisplay];
 }
 
+- (void)setForwardCount:(int32_t)forwardCount {
+    if (_forwardCount == forwardCount)
+        return;
+    _forwardCount = forwardCount;
+    [self setNeedsDisplay];
+}
+
 - (void)drawRect:(CGRect)__unused rect {
     if (_presentation == nil)
         return;
-    [TGMessageViewsView drawInContext:UIGraphicsGetCurrentContext() frame:self.bounds type:_type count:_count presentation:_presentation];
+    [TGMessageViewsView drawInContext:UIGraphicsGetCurrentContext() frame:self.bounds type:_type count:_count forwardCount:_forwardCount presentation:_presentation];
 }
 
 @end

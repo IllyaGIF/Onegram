@@ -83,7 +83,7 @@ typedef enum
         }
         else
         {
-            self.dimView.backgroundColor = UIColorRGBA(0x000000, 0.2f);
+            self.dimView.backgroundColor = UIColorRGBA(0x000000, TGIsPad() ? 0.5f : 0.2f);
         }
     }
     return self;
@@ -214,6 +214,8 @@ typedef enum
 {
     CGSize referenceSize = [_context fullscreenBounds].size;
     CGFloat minSide = MIN(referenceSize.width, referenceSize.height);
+    if (TGIsPad())
+        minSide = MIN(minSide, 414.0f);
     _mainSheetView.menuWidth = minSide;
     _actionsSheetView.menuWidth = minSide;
     

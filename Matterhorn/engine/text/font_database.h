@@ -59,6 +59,7 @@ public:
     const FamilyEntry* findFamily(StringView name) const;
     const FamilyEntry* genericFamily(GenericFamily generic) const;
     const FaceEntry* findLocal(StringView name) const;
+    StringView postscriptName(const FontFace& face) const;
     u32 matchFace(const FamilyEntry& family, const FontRequest& request) const;
     u32 fallbackFace(u32 code, Script script, bool emoji, const FontRequest& request);
     Ref<FontFace> loadFace(u32 face);

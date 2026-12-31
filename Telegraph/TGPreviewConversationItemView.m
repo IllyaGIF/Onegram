@@ -1,4 +1,8 @@
 #import "TGPreviewConversationItemView.h"
+#import <QuartzCore/QuartzCore.h>
+#import "TGPresentation.h"
+
+static const CGFloat TGPreviewConversationMaterialCornerRadius = 20.0f;
 
 @interface TGPreviewConversationItemView ()
 {
@@ -14,10 +18,22 @@
     if (self != nil)
     {
         _controller = controller;
-        self.userInteractionEnabled = false;
+        _controller.view.userInteractionEnabled = false;
         [self addSubview:_controller.view];
+        if ([TGPresentation materialStyle])
+        {
+            self.clipsToBounds = true;
+            self.layer.cornerRadius = TGPreviewConversationMaterialCornerRadius;
+        }
+        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(viewTapped:)]];
     }
     return self;
+}
+
+- (void)viewTapped:(UITapGestureRecognizer *)recognizer
+{
+    if (recognizer.state == UIGestureRecognizerStateRecognized && self.pressed != nil)
+        self.pressed();
 }
 
 - (CGFloat)preferredHeightForWidth:(CGFloat)__unused width screenHeight:(CGFloat)screenHeight

@@ -160,7 +160,7 @@ ViewportGeometry resolveViewport(const ViewportDescription& description, const S
     geometry.layoutWidth = viewportLayoutWidth(description, screen);
     float fitWidth = contentWidth > geometry.layoutWidth ? contentWidth : geometry.layoutWidth;
     float fit = screen.width / fitWidth;
-    geometry.minimumScale = description.minimumScale > 0 ? description.minimumScale : fit;
+    geometry.minimumScale = description.minimumScale > fit ? description.minimumScale : fit;
     geometry.maximumScale = description.maximumScale > 0 ? description.maximumScale : 5;
     if (geometry.maximumScale < geometry.minimumScale)
         geometry.maximumScale = geometry.minimumScale;

@@ -9,6 +9,8 @@
 #import "../OnegramUI/Core/OGSettingsAppearance.h"
 #import "../OnegramUI/Lists/OGSettingsCell.h"
 
+static const CGFloat TGCollectionItemViewFocusHighlightAlpha = 0.2f;
+
 @interface TGCollectionItemView ()
 {
     UIImageView *_classicBackgroundImageView;
@@ -20,6 +22,8 @@
 @end
 
 static const CGFloat TGCollectionItemViewCurrentHorizontalInset = 16.0f;
+static const CGFloat TGCollectionItemViewPadCardMaximumWidth = 674.0f;
+static const CGFloat TGCollectionItemViewPadGroupedMinimumContainerWidth = 400.0f;
 static const CGFloat TGCollectionItemViewCurrentCornerRadius = 26.0f;
 static const CGFloat TGCollectionItemViewCurrentSeparatorRightInset = 16.0f;
 
@@ -77,6 +81,20 @@ CGFloat TGCollectionItemViewGroupedWidth(CGFloat containerWidth)
     if (![TGPresentation currentStyle] && ![TGPresentation materialStyle])
         return containerWidth;
     return MAX(0.0f, containerWidth - TGCollectionItemViewCurrentHorizontalInset * 2.0f);
+}
+
+CGFloat TGCollectionItemViewPadSideMargin(CGFloat containerWidth)
+{
+    if (!TGIsPad())
+        return 0.0f;
+    if ([TGPresentation currentStyle] || [TGPresentation materialStyle])
+        return MAX(0.0f, CGFloor((containerWidth - TGCollectionItemViewPadCardMaximumWidth) / 2.0f) - TGCollectionItemViewCurrentHorizontalInset);
+    if ([TGPresentation classicThemeStyle] && containerWidth > TGCollectionItemViewPadGroupedMinimumContainerWidth)
+    {
+        CGFloat margin = CGFloor(MAX(31.0f, MIN(45.0f, containerWidth * 0.06f)));
+        return MAX(0.0f, margin - [TGCollectionItemView classicIOS6DefaultHorizontalInset]);
+    }
+    return 0.0f;
 }
 
 UIEdgeInsets TGCollectionItemViewTelegramContentInset(UIEdgeInsets safeAreaInset)
@@ -449,6 +467,28 @@ static void adjustSelectedBackgroundViewFrame(CGSize viewSize, int positionMask,
         
         [self adjustOrdering];
     }
+}
+
+- (void)playFocusHighlight
+{
+    UIView *highlightView = [[UIView alloc] initWithFrame:[self classicIOS6GroupedFrame]];
+    highlightView.userInteractionEnabled = false;
+    highlightView.backgroundColor = _presentation.pallete.collectionMenuAccentColor;
+    highlightView.alpha = 0.0f;
+    [self insertSubview:highlightView aboveSubview:self.contentView];
+    [UIView animateWithDuration:0.25 animations:^
+    {
+        highlightView.alpha = TGCollectionItemViewFocusHighlightAlpha;
+    } completion:^(__unused BOOL finished)
+    {
+        [UIView animateWithDuration:0.6 delay:0.7 options:UIViewAnimationOptionAllowUserInteraction animations:^
+        {
+            highlightView.alpha = 0.0f;
+        } completion:^(__unused BOOL completed)
+        {
+            [highlightView removeFromSuperview];
+        }];
+    }];
 }
 
 - (void)adjustOrdering

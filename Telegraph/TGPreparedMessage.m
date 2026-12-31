@@ -45,6 +45,12 @@
         properties[@"onegramEffect"] = [[TGMessageEffectContentProperty alloc] initWithEffectId:_effectId];
         message.contentProperties = properties;
     }
+    if (_hasMediaSpoiler)
+    {
+        NSMutableDictionary *properties = message.contentProperties != nil ? [message.contentProperties mutableCopy] : [[NSMutableDictionary alloc] init];
+        properties[TGMessageMediaSpoilerContentPropertyKey] = [[TGMessageMediaSpoilerContentProperty alloc] init];
+        message.contentProperties = properties;
+    }
     if (_sendOptions != nil)
     {
         NSMutableDictionary *properties = message.contentProperties != nil ? [message.contentProperties mutableCopy] : [[NSMutableDictionary alloc] init];

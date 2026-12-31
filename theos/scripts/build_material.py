@@ -141,6 +141,22 @@ def cmake_build(cmake, source, build, options, jobs, install=True):
         run([cmake, '--install', build])
 
 
+def cross_options(llvm, toolchain, sdk, arch, deployment):
+    return ['-DCMAKE_TOOLCHAIN_FILE=' + str(TOOLCHAIN_FILE), '-DONEGRAM_LLVM_ROOT=' + str(llvm),
+            '-DONEGRAM_IOS_TOOLCHAIN=' + str(toolchain), '-DONEGRAM_IOS_SDK=' + str(sdk),
+            '-DONEGRAM_IOS_ARCH=' + arch, '-DONEGRAM_IOS_DEPLOYMENT_TARGET=' + deployment]
+
+
+def build_cxx_runtime(cmake, cross, namespace, build, runtime, jobs):
+    cmake_build(cmake, LLVM_SOURCES / 'runtimes', build, cross + [
+        '-DCMAKE_INSTALL_PREFIX=' + str(runtime), '-DLLVM_INCLUDE_TESTS=OFF',
+        '-DLLVM_ENABLE_RUNTIMES=libcxx;libcxxabi',
+        '-DLIBCXX_ENABLE_SHARED=OFF', '-DLIBCXXABI_ENABLE_SHARED=OFF', '-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON',
+        '-DLIBCXX_ENABLE_FILESYSTEM=OFF', '-DLIBCXX_ABI_NAMESPACE=' + namespace, '-DLIBCXX_INCLUDE_TESTS=OFF',
+        '-DLIBCXX_INCLUDE_BENCHMARKS=OFF', '-DLIBCXXABI_INCLUDE_TESTS=OFF', '-DLIBCXX_INCLUDE_DOCS=OFF',
+        '-DLIBCXXABI_USE_LLVM_UNWINDER=OFF', '-DLIBCXX_HARDENING_MODE=none'], jobs)
+
+
 def prepare_llvm(output):
     machine = os.uname().machine
     if sys.platform != 'linux' or machine not in LLVM_ARCHIVES:
@@ -237,22 +253,14 @@ def main():
     runtime = output / 'runtime'
     qt_ios = output / 'qt-ios'
     build = output / 'build'
-    cross = ['-DCMAKE_TOOLCHAIN_FILE=' + str(TOOLCHAIN_FILE), '-DONEGRAM_LLVM_ROOT=' + str(llvm),
-             '-DONEGRAM_IOS_TOOLCHAIN=' + str(ios_tools), '-DONEGRAM_IOS_SDK=' + str(sdk),
-             '-DONEGRAM_IOS_ARCH=' + args.arch, '-DONEGRAM_IOS_DEPLOYMENT_TARGET=' + args.deployment]
+    cross = cross_options(llvm, ios_tools, sdk, args.arch, args.deployment)
     llvm_key = Stage(tools, 'llvm', []).stamp.read_text().strip()
 
     stage = Stage(output, 'runtime', [llvm_key, cross[2:], source_state(LLVM_SOURCES, MATERIAL / 'Runtime',
                                                                         TOOLCHAIN_FILE)])
     if not stage.current():
         report('building the C++ runtime')
-        cmake_build(cmake, LLVM_SOURCES / 'runtimes', build / 'runtimes', cross + [
-            '-DCMAKE_INSTALL_PREFIX=' + str(runtime), '-DLLVM_INCLUDE_TESTS=OFF',
-            '-DLLVM_ENABLE_RUNTIMES=libcxx;libcxxabi',
-            '-DLIBCXX_ENABLE_SHARED=OFF', '-DLIBCXXABI_ENABLE_SHARED=OFF', '-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON',
-            '-DLIBCXX_ENABLE_FILESYSTEM=OFF', '-DLIBCXX_ABI_NAMESPACE=__og', '-DLIBCXX_INCLUDE_TESTS=OFF',
-            '-DLIBCXX_INCLUDE_BENCHMARKS=OFF', '-DLIBCXXABI_INCLUDE_TESTS=OFF', '-DLIBCXX_INCLUDE_DOCS=OFF',
-            '-DLIBCXXABI_USE_LLVM_UNWINDER=OFF', '-DLIBCXX_HARDENING_MODE=none'], args.jobs)
+        build_cxx_runtime(cmake, cross, '__og', build / 'runtimes', runtime, args.jobs)
         cmake_build(cmake, MATERIAL / 'Runtime', build / 'builtins', cross + [
             '-DCMAKE_INSTALL_PREFIX=' + str(runtime), '-DONEGRAM_LLVM_SOURCE_DIR=' + str(LLVM_SOURCES)], args.jobs)
         stage.done()

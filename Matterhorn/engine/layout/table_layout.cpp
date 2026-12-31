@@ -14,6 +14,7 @@ struct TableColumn {
     Length width;
     bool constrained { false };
     bool collapsed { false };
+    float percent { -1 };
     Box* box { nullptr };
     Box* section { nullptr };
 };
@@ -87,7 +88,7 @@ void addColumns(TableGrid& grid, Box& box, const Length& inherited, bool groupCo
     const auto count = span(box, "span", 1000, false);
     const bool group = box.computed().display() == Keyword::TableColumnGroup;
     for (usize index = 0; index < count; ++index)
-        grid.columns.push({ {}, {}, width, !isAutoSize(width), collapsed, group ? nullptr : &box, group ? &box : section });
+        grid.columns.push({ {}, {}, width, !isAutoSize(width), collapsed, -1, group ? nullptr : &box, group ? &box : section });
 }
 
 void addSection(TableGrid& grid, Box* section, Box* first, Box* end)
@@ -410,55 +411,325 @@ void buildBorderSegments(TableBox& table, const TableGrid& grid, const GridBorde
     }
 }
 
-void expandColumnSpan(TableGrid& grid, usize start, usize count, LayoutUnit total, bool minimum)
+using TrackSizes = Vector<LayoutUnit, Pool::Layout>;
+
+struct CellWidths {
+    LayoutUnit minimum;
+    LayoutUnit maximum;
+    float percent { -1 };
+    bool constrained { false };
+};
+
+constexpr LayoutUnit kUnboundedTableWidth = LayoutUnit(1000000);
+
+template<typename Weight>
+void spreadSpace(TrackSizes& sizes, LayoutUnit space, Weight weight)
 {
-    auto member = minimum ? &TableColumn::minimum : &TableColumn::maximum;
-    LayoutUnit delta = total - grid.horizontalSpacing * static_cast<i32>(count - 1);
-    for (usize index = start; index < start + count; ++index)
-        delta -= grid.columns[index].*member;
-    if (delta <= LayoutUnit())
+    double total = 0;
+    usize last = 0;
+    for (usize index = 0; index < sizes.size(); ++index) {
+        if (const double share = weight(index); share > 0) {
+            total += share;
+            last = index;
+        }
+    }
+    if (!(total > 0))
         return;
-    for (usize offset = 0; offset < count; ++offset) {
-        const auto share = delta / static_cast<i32>(count - offset);
-        grid.columns[start + offset].*member += share;
-        delta -= share;
+    LayoutUnit rest = space;
+    for (usize index = 0; index < sizes.size(); ++index) {
+        const double share = weight(index);
+        if (!(share > 0))
+            continue;
+        const auto addition = index == last ? rest : LayoutUnit::fromRaw(static_cast<i32>(space.raw() * (share / total)));
+        sizes[index] += addition;
+        rest -= addition;
     }
 }
 
-void measureColumns(TableGrid& grid, LayoutContext& context, LayoutUnit available, bool fixed)
+TrackSizes distributeWidth(const TableColumn* columns, usize count, LayoutUnit target)
+{
+    TrackSizes minimum, percentage, specified, maximum;
+    LayoutUnit totals[4];
+    LayoutUnit fixedTotal, autoMaximum, constrainedMaximum;
+    float percentTotal = 0;
+    usize automatic = 0;
+    for (usize index = 0; index < count; ++index) {
+        const auto& column = columns[index];
+        const auto largest = maxUnit(column.minimum, column.maximum);
+        minimum.push(column.minimum);
+        if (column.percent >= 0) {
+            const auto size = maxUnit(column.minimum, target.mulFloat(column.percent / 100));
+            percentage.push(size);
+            specified.push(size);
+            maximum.push(size);
+            fixedTotal += size;
+            percentTotal += column.percent;
+        } else {
+            percentage.push(column.minimum);
+            specified.push(column.constrained ? largest : column.minimum);
+            maximum.push(largest);
+            if (column.constrained) {
+                fixedTotal += largest;
+                constrainedMaximum += column.maximum;
+            } else {
+                autoMaximum += column.maximum;
+                ++automatic;
+            }
+        }
+        totals[0] += minimum.last();
+        totals[1] += percentage.last();
+        totals[2] += specified.last();
+        totals[3] += maximum.last();
+    }
+    if (target <= totals[0])
+        return minimum;
+    const TrackSizes* guesses[] { &minimum, &percentage, &specified, &maximum };
+    for (usize step = 1; step < 4; ++step) {
+        if (target > totals[step])
+            continue;
+        TrackSizes sizes;
+        for (const auto size : *guesses[step - 1])
+            sizes.push(size);
+        spreadSpace(sizes, target - totals[step - 1], [&](usize index) { return ((*guesses[step])[index] - (*guesses[step - 1])[index]).toFloat(); });
+        return sizes;
+    }
+    const auto space = target - totals[3];
+    if (automatic && autoMaximum > LayoutUnit()) {
+        TrackSizes sizes;
+        bool fits = true;
+        for (usize index = 0; index < count; ++index)
+            sizes.push(columns[index].percent >= 0 || columns[index].constrained ? maximum[index] : LayoutUnit());
+        const auto weight = [&](usize index) { return columns[index].percent >= 0 || columns[index].constrained ? 0.f : columns[index].maximum.toFloat(); };
+        spreadSpace(sizes, target - fixedTotal, weight);
+        for (usize index = 0; index < count; ++index)
+            fits = fits && sizes[index] >= columns[index].minimum;
+        if (fits)
+            return sizes;
+        spreadSpace(maximum, space, weight);
+    } else if (automatic) {
+        spreadSpace(maximum, space, [&](usize index) { return columns[index].percent < 0 && !columns[index].constrained ? 1.f : 0.f; });
+    } else if (constrainedMaximum > LayoutUnit()) {
+        spreadSpace(maximum, space, [&](usize index) { return columns[index].percent < 0 && columns[index].constrained ? columns[index].maximum.toFloat() : 0.f; });
+    } else if (percentTotal > 0) {
+        spreadSpace(maximum, space, [&](usize index) { return columns[index].percent; });
+    } else {
+        spreadSpace(maximum, space, [](usize) { return 1.f; });
+    }
+    return maximum;
+}
+
+void expandColumnSpan(TableGrid& grid, const TableCell& cell, const CellWidths& width)
+{
+    auto* columns = grid.columns.data() + cell.column;
+    const auto spacing = grid.horizontalSpacing * static_cast<i32>(cell.columns - 1);
+    if (width.percent >= 0) {
+        float rest = width.percent;
+        LayoutUnit weights;
+        usize open = 0;
+        for (usize index = 0; index < cell.columns; ++index) {
+            if (columns[index].percent >= 0) {
+                rest -= columns[index].percent;
+            } else {
+                weights += columns[index].maximum;
+                ++open;
+            }
+        }
+        if (rest > 0) {
+            for (usize index = 0; index < cell.columns; ++index) {
+                if (columns[index].percent < 0)
+                    columns[index].percent = weights > LayoutUnit() ? rest * columns[index].maximum.toFloat() / weights.toFloat() : rest / open;
+            }
+        }
+    }
+    const auto minimum = distributeWidth(columns, cell.columns, maxUnit({}, width.minimum - spacing));
+    const auto maximum = distributeWidth(columns, cell.columns, maxUnit({}, width.maximum - spacing));
+    for (usize index = 0; index < cell.columns; ++index) {
+        columns[index].minimum = maxUnit(columns[index].minimum, minimum[index]);
+        columns[index].maximum = maxUnit(columns[index].maximum, maximum[index]);
+    }
+}
+
+bool usesFixedLayout(const Box& box)
+{
+    const auto& style = box.computed().box();
+    return style.tableLayout == Keyword::Fixed && !style.width.isAuto() && !style.width.isKeyword(Keyword::MaxContent);
+}
+
+CellWidths measureCell(Box& box, LayoutContext& context, bool fixed)
+{
+    const auto& style = box.computed().box();
+    const auto content = contentIntrinsicSizes(box, context);
+    resolveBorderAndPadding(box, {});
+    CellWidths result { content.minimum, content.maximum };
+    const auto limit = [&](const Length& length, LayoutUnit& width) {
+        if (isAutoSize(length) || length.isKeyword() || length.hasPercent())
+            return false;
+        width = specifiedToBorderBox(box, maxUnit({}, resolveLength(length, {})), true);
+        return true;
+    };
+    LayoutUnit width;
+    if (limit(style.minWidth, width))
+        result.minimum = maxUnit(result.minimum, width);
+    const bool hasWidth = limit(style.width, width);
+    if (fixed)
+        result.minimum = hasWidth ? width : borderPaddingWidth(box);
+    if (hasWidth) {
+        result.constrained = true;
+        result.maximum = width;
+    }
+    result.maximum = maxUnit(result.minimum, result.maximum);
+    if (limit(style.maxWidth, width)) {
+        result.minimum = minUnit(result.minimum, width);
+        result.maximum = minUnit(result.maximum, width);
+    }
+    if (style.width.isPercent())
+        result.percent = maxUnit({}, LayoutUnit::fromFloat(style.width.percentValue())).toFloat();
+    return result;
+}
+
+void measureColumns(TableGrid& grid, LayoutContext& context, bool fixed)
 {
     for (auto& column : grid.columns) {
-        if (column.constrained && (!column.width.hasPercent() || !available.isIndefinite()))
+        if (!column.constrained)
+            continue;
+        if (column.width.isPercent())
+            column.percent = column.width.percentValue();
+        else if (!column.width.hasPercent())
+            column.maximum = resolveLength(column.width, {});
+        column.constrained = !column.width.hasPercent();
+    }
+    Vector<const TableCell*, Pool::Layout> spans;
+    for (const auto& cell : grid.cells) {
+        if (cell.columns > 1) {
+            usize at = spans.size();
+            spans.push(&cell);
+            for (; at && spans[at - 1]->columns > cell.columns; --at)
+                spans[at] = spans[at - 1];
+            spans[at] = &cell;
+            continue;
+        }
+        const auto width = measureCell(*cell.box, context, fixed);
+        auto& column = grid.columns[cell.column];
+        column.minimum = maxUnit(column.minimum, width.minimum);
+        if (width.constrained && !column.constrained) {
+            column.constrained = true;
+            column.maximum = maxUnit(column.maximum, width.maximum);
+        } else {
+            column.maximum = maxUnit(column.maximum, width.maximum);
+        }
+        column.percent = fmaxf(column.percent, width.percent);
+    }
+    for (const auto* cell : spans)
+        expandColumnSpan(grid, *cell, measureCell(*cell->box, context, fixed));
+    float remaining = 100;
+    for (auto& column : grid.columns) {
+        if (column.percent < 0)
+            continue;
+        column.percent = fminf(column.percent, remaining);
+        remaining -= column.percent;
+    }
+}
+
+void measureFixedColumns(TableGrid& grid, LayoutContext& context, LayoutUnit available)
+{
+    for (auto& column : grid.columns) {
+        if (column.constrained)
             column.minimum = column.maximum = resolveLength(column.width, available);
     }
     for (const auto& cell : grid.cells) {
-        if (fixed && cell.row)
+        if (cell.row)
             break;
         auto& box = *cell.box;
-        if (fixed && isAutoSize(box.computed().box().width))
+        const Length& specified = box.computed().box().width;
+        if (isAutoSize(specified) || (specified.hasPercent() && !specified.isPercent()))
             continue;
-        auto width = fixed ? IntrinsicSizes {} : intrinsicSizes(box, context);
         resolveBorderAndPadding(box, available);
-        LayoutUnit specified;
-        if (resolveBorderBoxWidth(box, available, specified)) {
-            width.minimum = maxUnit(width.minimum, specified);
-            width.maximum = maxUnit(width.maximum, specified);
+        LayoutUnit width;
+        if (!resolveBorderBoxWidth(box, context, available, width))
+            continue;
+        LayoutUnit rest = box.computed().box().width.hasPercent() ? width : width - grid.horizontalSpacing * static_cast<i32>(cell.columns - 1);
+        usize open = 0;
+        for (usize index = cell.column; index < cell.column + cell.columns; ++index) {
+            if (grid.columns[index].constrained)
+                rest -= grid.columns[index].maximum;
+            else
+                ++open;
         }
-        if (cell.columns == 1) {
-            auto& column = grid.columns[cell.column];
-            if (fixed && column.constrained)
+        for (usize index = cell.column; index < cell.column + cell.columns; ++index) {
+            auto& column = grid.columns[index];
+            if (column.constrained)
                 continue;
-            column.minimum = maxUnit(column.minimum, width.minimum);
-            column.maximum = maxUnit(column.maximum, width.maximum);
-            column.constrained |= fixed;
-        }
-        if (cell.columns > 1) {
-            expandColumnSpan(grid, cell.column, cell.columns, width.minimum, true);
-            expandColumnSpan(grid, cell.column, cell.columns, width.maximum, false);
+            const auto share = maxUnit({}, rest / static_cast<i32>(open--));
+            column.minimum = column.maximum = share;
+            column.constrained = true;
+            column.width = box.computed().box().width;
+            rest -= share;
         }
     }
-    for (auto& column : grid.columns)
-        column.maximum = maxUnit(column.maximum, column.minimum);
+}
+
+LayoutUnit cellContentHeight(const Box& cell)
+{
+    auto bottom = cell.border.top + cell.padding.top;
+    if (cell.childrenInline()) {
+        if (const auto* content = asBlock(&cell)->inlineContent) {
+            for (const auto& fragment : content->fragments) {
+                if (fragment.type == FragmentType::Line)
+                    bottom = maxUnit(bottom, fragment.y + fragment.height);
+            }
+            for (const auto& item : content->items) {
+                if (item.type == InlineItemType::Floating)
+                    bottom = maxUnit(bottom, item.box->y + item.box->height + item.box->margin.bottom);
+            }
+        }
+    } else {
+        for (const auto* child = cell.firstChild; child; child = child->next) {
+            if (!child->isOutOfFlow())
+                bottom = maxUnit(bottom, positionInFlow(*child) + child->height + child->margin.bottom);
+        }
+    }
+    return bottom + cell.border.bottom + cell.padding.bottom;
+}
+
+LayoutUnit cellBaseline(Box& cell)
+{
+    const auto baseline = firstLineBaseline(cell);
+    return baseline.isIndefinite() ? cell.height - cell.border.bottom - cell.padding.bottom : baseline;
+}
+
+template<typename Matches>
+bool hasContent(const Box& cell, Matches matches)
+{
+    if (cell.childrenInline()) {
+        const auto* content = asBlock(&cell)->inlineContent;
+        if (!content)
+            return false;
+        for (const auto& item : content->items) {
+            if ((item.type == InlineItemType::Atomic || item.type == InlineItemType::BlockInInline) && matches(*item.box))
+                return true;
+        }
+        return false;
+    }
+    for (const auto* child = cell.firstChild; child; child = child->next) {
+        if (child->isInFlow() && matches(*child))
+            return true;
+    }
+    return false;
+}
+
+bool hasPercentHeight(const Box& box)
+{
+    return box.computed().box().height.hasPercent();
+}
+
+bool scrollsPercentHeight(const Box& box)
+{
+    return hasPercentHeight(box) && isScrollContainer(box);
+}
+
+bool hasFixedHeight(const Box& cell)
+{
+    return isDefiniteHeight(cell.computed().box().height, LayoutUnit::indefinite());
 }
 
 LayoutUnit spacingWidth(const TableGrid& grid)
@@ -466,39 +737,47 @@ LayoutUnit spacingWidth(const TableGrid& grid)
     return grid.columns.isEmpty() ? LayoutUnit() : grid.horizontalSpacing * static_cast<i32>(grid.columns.size() + 1);
 }
 
-Vector<LayoutUnit, Pool::Layout> distributeColumns(const TableGrid& grid, LayoutUnit width, bool fixed)
+TrackSizes distributeFixedColumns(const TableGrid& grid, LayoutUnit width)
 {
-    Vector<LayoutUnit, Pool::Layout> sizes;
+    TrackSizes sizes;
     LayoutUnit space = width;
-    LayoutUnit growth;
     usize flexible = 0;
+    LayoutUnit percentTotal;
     for (const auto& column : grid.columns) {
-        sizes.push(column.minimum);
-        space -= column.minimum;
-        growth += column.maximum - column.minimum;
-        if (!fixed || !column.constrained)
-            ++flexible;
+        sizes.push(column.maximum);
+        space -= column.maximum;
+        flexible += !column.constrained;
+        if (column.constrained && column.width.hasPercent())
+            percentTotal += column.maximum;
+    }
+    if (space < LayoutUnit() && percentTotal > LayoutUnit()) {
+        LayoutUnit left = maxUnit({}, percentTotal + space);
+        float weight = percentTotal.toFloat();
+        for (usize index = 0; index < sizes.size(); ++index) {
+            if (!grid.columns[index].constrained || !grid.columns[index].width.hasPercent())
+                continue;
+            const float own = sizes[index].toFloat();
+            const LayoutUnit share = weight > 0 ? LayoutUnit::fromFloat(left.toFloat() * own / weight) : LayoutUnit();
+            weight -= own;
+            left -= share;
+            sizes[index] = share;
+        }
+        return sizes;
     }
     if (space <= LayoutUnit())
         return sizes;
-    if (!fixed && growth > LayoutUnit()) {
-        const float ratio = minUnit(space, growth).toFloat() / growth.toFloat();
-        for (usize index = 0; index < sizes.size(); ++index) {
-            const auto increment = minUnit(space, (grid.columns[index].maximum - grid.columns[index].minimum).mulFloat(ratio));
-            sizes[index] += increment;
-            space -= increment;
+    if (flexible || space == width) {
+        spreadSpace(sizes, space, [&](usize index) { return flexible && grid.columns[index].constrained ? 0.f : 1.f; });
+        return sizes;
+    }
+    const bool percent = [&] {
+        for (const auto& column : grid.columns) {
+            if (!column.width.hasPercent())
+                return false;
         }
-    }
-    const bool distributeToAll = !flexible;
-    if (distributeToAll)
-        flexible = sizes.size();
-    for (usize index = 0; index < sizes.size(); ++index) {
-        if (fixed && grid.columns[index].constrained && !distributeToAll)
-            continue;
-        const auto share = space / static_cast<i32>(flexible--);
-        sizes[index] += share;
-        space -= share;
-    }
+        return true;
+    }();
+    spreadSpace(sizes, space, [&](usize index) { return percent || !grid.columns[index].width.hasPercent() ? grid.columns[index].maximum.toFloat() : 0.f; });
     return sizes;
 }
 
@@ -509,12 +788,28 @@ IntrinsicSizes tableIntrinsicSizes(Box& box, LayoutContext& context)
     auto grid = buildGrid(box);
     if (box.computed().text().borderCollapse == Keyword::Collapse && !grid.rows.isEmpty() && !grid.columns.isEmpty())
         resolveCollapsedBorders(box, grid);
-    measureColumns(grid, context, LayoutUnit::indefinite(), false);
-    IntrinsicSizes sizes { spacingWidth(grid), spacingWidth(grid) };
+    measureColumns(grid, context, usesFixedLayout(box));
+    LayoutUnit minimum, maximum, percentMaximum, rest;
+    float percent = 0;
     for (const auto& column : grid.columns) {
-        sizes.minimum += column.minimum;
-        sizes.maximum += column.maximum;
+        const auto largest = maxUnit(column.minimum, column.maximum);
+        minimum += column.minimum;
+        maximum += largest;
+        if (column.percent > 0) {
+            percent += column.percent;
+            percentMaximum = maxUnit(percentMaximum, minUnit(kUnboundedTableWidth, LayoutUnit::fromFloat(fminf(largest.toFloat() * 100 / column.percent, 1000000))));
+        } else {
+            rest += largest;
+        }
     }
+    const bool ignoresPercent = box.parent && box.parent->kind == BoxKind::Flex;
+    if (ignoresPercent)
+        percentMaximum = {};
+    else if (percent >= 100 && rest > LayoutUnit())
+        percentMaximum = kUnboundedTableWidth;
+    else if (percent > 0 && percent < 100)
+        percentMaximum = maxUnit(percentMaximum, LayoutUnit::fromFloat(fminf(rest.toFloat() * 100 / (100 - percent), 1000000)));
+    IntrinsicSizes sizes { spacingWidth(grid) + minimum, spacingWidth(grid) + maxUnit(maximum, percentMaximum) };
     for (auto* child = box.firstChild; child; child = child->next) {
         if (child->kind != BoxKind::TableCaption)
             continue;
@@ -525,15 +820,37 @@ IntrinsicSizes tableIntrinsicSizes(Box& box, LayoutContext& context)
     return sizes;
 }
 
+static void queuePositionedParts(Box& part, LayoutUnit x, LayoutUnit y, LayoutContext& context)
+{
+    for (Box* child = part.firstChild; child; child = child->next) {
+        if (child->isOutOfFlow()) {
+            child->staticX = x;
+            child->staticY = y;
+            queueOutOfFlow(*child, context);
+        } else if (child->kind == BoxKind::TableCell) {
+            x = child->x + child->width;
+        } else {
+            if (child->kind == BoxKind::TableRow || child->kind == BoxKind::TableSection)
+                queuePositionedParts(*child, LayoutUnit(), LayoutUnit(), context);
+            if (child->kind != BoxKind::TableColumn)
+                y = child->y + child->height;
+        }
+    }
+}
+
 void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, LayoutUnit fixedHeight)
 {
     auto grid = buildGrid(box);
     const bool collapsed = box.computed().text().borderCollapse == Keyword::Collapse && !grid.rows.isEmpty() && !grid.columns.isEmpty();
     auto borders = collapsed ? resolveCollapsedBorders(box, grid) : GridBorders();
-    const bool fixed = box.computed().box().tableLayout == Keyword::Fixed && !isAutoSize(box.computed().box().width);
+    const bool fixed = usesFixedLayout(box);
     const auto spacing = spacingWidth(grid);
-    measureColumns(grid, context, maxUnit({}, box.contentWidth() - spacing), fixed);
-    auto widths = distributeColumns(grid, box.contentWidth() - spacing, fixed);
+    const auto columnSpace = maxUnit({}, box.contentWidth() - spacing);
+    if (fixed)
+        measureFixedColumns(grid, context, columnSpace);
+    else
+        measureColumns(grid, context, false);
+    auto widths = fixed ? distributeFixedColumns(grid, columnSpace) : distributeWidth(grid.columns.data(), grid.columns.size(), columnSpace);
     Vector<LayoutUnit, Pool::Layout> offsets;
     LayoutUnit inlineEnd = widths.isEmpty() ? LayoutUnit() : grid.horizontalSpacing;
     offsets.push(inlineEnd);
@@ -567,6 +884,13 @@ void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, 
         }
     };
     captions(false);
+    LayoutUnit minimumHeight = fixedHeight;
+    if (minimumHeight.isIndefinite()) {
+        resolveBorderBoxHeight(box, containingHeight, minimumHeight);
+        const LayoutUnit least = clampBorderBoxHeight(box, LayoutUnit(), containingHeight);
+        if (context.measuredContent != &box && least > borderPaddingHeight(box))
+            minimumHeight = maxUnit(minimumHeight, least);
+    }
     for (auto& row : grid.rows) {
         resolveBorderAndPadding(*row.box, gridWidth);
         resolveBorderBoxHeight(*row.box, LayoutUnit::indefinite(), row.height);
@@ -574,25 +898,12 @@ void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, 
     for (auto& cell : grid.cells) {
         const auto width = offsets[cell.column + cell.columns] - offsets[cell.column] - grid.horizontalSpacing;
         resolveBorderAndPadding(*cell.box, fullGridWidth);
-        layoutWithSize(*cell.box, context, width, LayoutUnit::indefinite(), LayoutUnit::indefinite());
-        auto contentBottom = cell.box->border.top + cell.box->padding.top;
-        if (cell.box->childrenInline()) {
-            if (const auto* content = asBlock(cell.box)->inlineContent) {
-                for (const auto& fragment : content->fragments) {
-                    if (fragment.type == FragmentType::Line)
-                        contentBottom = maxUnit(contentBottom, fragment.y + fragment.height);
-                }
-            }
-        } else {
-            for (const auto* child = cell.box->firstChild; child; child = child->next) {
-                if (child->isInFlow())
-                    contentBottom = maxUnit(contentBottom, child->y + child->height + child->margin.bottom);
-            }
-        }
-        cell.naturalHeight = contentBottom + cell.box->border.bottom + cell.box->padding.bottom;
-        cell.baseline = firstLineBaseline(*cell.box);
-        if (cell.baseline.isIndefinite())
-            cell.baseline = cell.box->height - cell.box->border.bottom - cell.box->padding.bottom;
+        const bool scrolls = !minimumHeight.isIndefinite() && !hasFixedHeight(*cell.box) && hasContent(*cell.box, scrollsPercentHeight);
+        layoutWithSize(*cell.box, context, width, scrolls ? borderPaddingHeight(*cell.box) : LayoutUnit::indefinite(), LayoutUnit::indefinite());
+        cell.naturalHeight = cellContentHeight(*cell.box);
+        if (scrolls)
+            cell.box->height = cell.naturalHeight;
+        cell.baseline = cellBaseline(*cell.box);
         const auto align = cell.box->computed().box().verticalAlign.keywordValue();
         if (align != Keyword::Top && align != Keyword::Middle && align != Keyword::Bottom) {
             auto& row = grid.rows[cell.row];
@@ -617,9 +928,29 @@ void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, 
             remaining -= addition;
         }
     }
-    LayoutUnit minimumHeight = fixedHeight;
-    if (minimumHeight.isIndefinite())
-        resolveBorderBoxHeight(box, containingHeight, minimumHeight);
+    for (const auto& entry : grid.sections) {
+        LayoutUnit height;
+        if (!entry.rows || !resolveBorderBoxHeight(*entry.box, LayoutUnit::indefinite(), height))
+            continue;
+        TrackSizes heights;
+        height -= grid.verticalSpacing * static_cast<i32>(entry.rows - 1);
+        for (usize index = entry.firstRow; index < entry.firstRow + entry.rows; ++index) {
+            heights.push(grid.rows[index].height);
+            height -= grid.rows[index].height;
+        }
+        if (height <= LayoutUnit())
+            continue;
+        const bool empty = [&] {
+            for (const auto size : heights) {
+                if (size > LayoutUnit())
+                    return false;
+            }
+            return true;
+        }();
+        spreadSpace(heights, height, [&](usize index) { return empty ? 1.f : grid.rows[entry.firstRow + index].height.toFloat(); });
+        for (usize index = 0; index < entry.rows; ++index)
+            grid.rows[entry.firstRow + index].height = heights[index];
+    }
     LayoutUnit rowsHeight = grid.verticalSpacing * static_cast<i32>(grid.rows.size() + 1);
     LayoutUnit distributable;
     for (const auto& row : grid.rows) {
@@ -669,14 +1000,27 @@ void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, 
         if (!row.collapsed)
             cursor += row.height + grid.verticalSpacing;
     }
+    const bool withoutRows = grid.rows.isEmpty();
+    const auto isBody = [](const Box& part) { return part.computed().display() == Keyword::TableRowGroup; };
+    i32 bodies = 0;
+    if (withoutRows) {
+        free = maxUnit({}, free - grid.verticalSpacing);
+        for (const auto& entry : grid.sections)
+            bodies += isBody(*entry.box);
+    }
     for (const auto& entry : grid.sections) {
         if (entry.rows)
             continue;
         auto& empty = *entry.box;
-        empty.x = contentX + grid.horizontalSpacing;
+        empty.x = contentX + (withoutRows ? LayoutUnit() : grid.horizontalSpacing);
         empty.y = entry.firstRow < grid.rows.size() ? grid.rows[entry.firstRow].position : cursor;
-        empty.width = {};
+        empty.width = withoutRows ? LayoutUnit() : maxUnit({}, gridWidth - grid.horizontalSpacing * 2);
         empty.height = {};
+        if (withoutRows && isBody(empty)) {
+            empty.height = free / bodies--;
+            free -= empty.height;
+            cursor += empty.height;
+        }
     }
     const auto columnTop = grid.rows.isEmpty() ? cursor : grid.rows.first().position;
     const auto columnBottom = grid.rows.isEmpty() ? cursor : grid.rows.last().position + grid.rows.last().height;
@@ -712,6 +1056,11 @@ void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, 
         part.x = box.computed().rightToLeft() ? gridWidth - right - grid.horizontalSpacing : left - grid.horizontalSpacing;
         part.y = {};
         part.height = maxUnit({}, last.position + last.height - first.position - (last.collapsed ? grid.verticalSpacing : LayoutUnit()));
+        if ((!minimumHeight.isIndefinite() || hasFixedHeight(part)) && hasContent(part, hasPercentHeight)) {
+            layoutWithSize(part, context, fullWidth, part.height, LayoutUnit::indefinite());
+            cell.naturalHeight = cellContentHeight(part);
+            cell.baseline = cellBaseline(part);
+        }
         const bool noColumns = visibleOffsets[cell.column] == visibleOffsets[cell.column + cell.columns] && fullWidth.raw();
         bool noRows = first.collapsed;
         for (usize index = 1; noRows && index < cell.rows; ++index)
@@ -730,26 +1079,15 @@ void layoutTable(Box& box, LayoutContext& context, LayoutUnit containingHeight, 
             shift = extra / 2;
         else if (align != Keyword::Top)
             shift = maxUnit({}, first.baseline - cell.baseline);
-        if (shift > LayoutUnit()) {
-            if (part.childrenInline()) {
-                if (auto* content = asBlock(&part)->inlineContent) {
-                    for (auto& fragment : content->fragments)
-                        fragment.y += shift;
-                    for (auto& ellipsis : content->ellipses)
-                        ellipsis.y += shift;
-                }
-            }
-            for (auto* child = part.firstChild; child; child = child->next) {
-                child->y += shift;
-                child->staticY += shift;
-            }
-        }
+        if (shift > LayoutUnit())
+            shiftContents(part, shift);
         part.baseline = cell.baseline + shift;
     }
     if (collapsed)
         buildBorderSegments(static_cast<TableBox&>(box), grid, borders, visibleOffsets, contentX);
     captions(true);
     box.height = maxUnit(minimumHeight - collapsedHeight, cursor + box.border.bottom + box.padding.bottom);
+    queuePositionedParts(box, box.border.left + box.padding.left, box.border.top + box.padding.top, context);
     layoutOutOfFlowDescendants(box, context);
 }
 

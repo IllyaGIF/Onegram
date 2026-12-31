@@ -41,20 +41,48 @@ static void TGEnsureTransferPolicy(void)
 }
 @end
 
+typedef enum
+{
+    TGTransferBoostOff = 0,
+    TGTransferBoostFast,
+    TGTransferBoostUltra
+} TGTransferBoost;
+
+static const int TGTransferBoostPartSize = 512 * 1024;
+
+static TGTransferBoost TGTransferBoostForDirection(bool upload)
+{
+    if (upload && ![TGOnegramSettings boolForKey:TGOnegramSettingMediaFasterUploads])
+        return TGTransferBoostOff;
+    return (TGTransferBoost)[TGOnegramSettings integerForKey:TGOnegramSettingMediaFasterTransfers];
+}
+
+static int TGTransferBoostRequiredLevel(TGTransferBoost boost)
+{
+    return boost == TGTransferBoostUltra ? 1 : 3;
+}
+
+static int TGTransferBoostRequestCount(TGTransferBoost boost, bool upload)
+{
+    if (boost == TGTransferBoostUltra)
+        return upload ? 8 : 16;
+    return upload ? 6 : 10;
+}
+
 @implementation TGNetworkTypeManager
 
 + (OGTransferParameters)transferParametersForUpload:(bool)upload
 {
     TGEnsureTransferPolicy();
-    bool faster = [TGOnegramSettings boolForKey:TGOnegramSettingMediaFasterTransfers];
+    TGTransferBoost boost = TGTransferBoostForDirection(upload);
     OSSpinLockLock(&TGTransferPolicyLock);
     OGTransferParameters parameters = OGTransferPolicyParameters(&TGCurrentTransferPolicy, upload, CACurrentMediaTime());
-    bool boost = faster && TGCurrentTransferPolicy.networkClass >= 3 && !TGCurrentTransferPolicy.constrained && TGCurrentTransferPolicy.directions[upload ? 1 : 0].level >= 3;
+    bool boostApplies = boost != TGTransferBoostOff && TGCurrentTransferPolicy.networkClass >= 3 && !TGCurrentTransferPolicy.constrained && TGCurrentTransferPolicy.directions[upload ? 1 : 0].level >= TGTransferBoostRequiredLevel(boost);
     OSSpinLockUnlock(&TGTransferPolicyLock);
-    if (boost)
+    if (boostApplies)
     {
-        parameters.partSize = 524288;
-        parameters.maximumRequests = upload ? 6 : 10;
+        parameters.partSize = TGTransferBoostPartSize;
+        parameters.maximumRequests = TGTransferBoostRequestCount(boost, upload);
         parameters.maximumInFlightBytes = (int64_t)parameters.partSize * parameters.maximumRequests;
     }
     return parameters;

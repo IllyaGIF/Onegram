@@ -61,6 +61,14 @@
 #import "TGMessagesBubbleView.h"
 #import "TGMessagesTypingIndicatorView.h"
 #import "TGMessagesActionMenu.h"
+#import "TGMaterialDesign.h"
+#import "../OnegramUI/Material/OGMaterialGlyphs.h"
+#import "../OnegramUI/Material/OGMaterialHeaderBackdrop.h"
+#if ONEGRAM_MATERIAL
+#import "TGMaterialBundle.h"
+#import "TGMaterialPersonalColors.h"
+#endif
+#import "../OnegramUI/Material/OGMaterialRipple.h"
 #import "TGMessagesNavigationButton.h"
 #import "TGModernConversationViewLayout.h"
 
@@ -79,6 +87,8 @@
 #import "../submodules/LegacyComponents/LegacyComponents/TGObserverProxy.h"
 #import "TGCustomActionSheet.h"
 #import "TGCreatePollController.h"
+#import "TGArticleDocument.h"
+#import "TGArticleEditorController.h"
 #import "TGPollAddOptionController.h"
 #import "TGActionSheet.h"
 
@@ -104,6 +114,8 @@
 #import "TLChatFull$channelFull.h"
 #import "TGChatReactionSettings.h"
 #import "TGMessageReactionsLayout.h"
+#import "TGMessageReactions.h"
+#import "TGReactionFlightView.h"
 #import "TGMessageReactionGlyphView.h"
 #import "TGCustomEmojiSignals.h"
 #import "TGCustomEmojiPickerController.h"
@@ -146,42 +158,6 @@ static NSString *OGMessageKey(int64_t peerId, int32_t mid)
     return [[NSString alloc] initWithFormat:@"%lld:%d", peerId, mid];
 }
 
-static NSString *const OGReactionSummaryPropertyKey = @"ios6ReactionSummary";
-
-static NSArray *OGCachedAvailableReactionEmojis = nil;
-
-static TGMessageReactionDigestContentProperty *OGReactionSummaryProperty(TGMessage *message)
-{
-    id value = message.contentProperties[OGReactionSummaryPropertyKey];
-    return [value isKindOfClass:[TGMessageReactionDigestContentProperty class]] ? value : nil;
-}
-
-static NSString *OGMessageChosenReactionValue(TGMessage *message)
-{
-    return OGReactionSummaryProperty(message).chosenReaction;
-}
-
-static NSArray *OGMessageChosenReactions(TGMessage *message)
-{
-    return [TGMessageReactionItem chosenReactionsFromValue:OGMessageChosenReactionValue(message)];
-}
-
-static NSArray *OGRegularReactions(NSArray *reactions)
-{
-    NSMutableArray *regularReactions = [[NSMutableArray alloc] initWithCapacity:reactions.count];
-    for (NSString *reaction in reactions)
-    {
-        if (![TGMessageReactionItem isPaidReaction:reaction])
-            [regularReactions addObject:reaction];
-    }
-    return regularReactions;
-}
-
-static bool OGMessageHasOwnReaction(TGMessage *message)
-{
-    return OGRegularReactions(OGMessageChosenReactions(message)).count != 0;
-}
-
 static bool OGGroupHasOwnReaction(NSArray *items, int64_t groupedId)
 {
     for (TGMessageModernConversationItem *groupItem in items)
@@ -190,320 +166,6 @@ static bool OGGroupHasOwnReaction(NSArray *items, int64_t groupedId)
             return true;
     }
     return false;
-}
-
-static NSString *OGMessageDisplayedReactionSummary(TGMessage *message)
-{
-    id value = message.contentProperties[OGReactionSummaryPropertyKey];
-    if ([value isKindOfClass:[NSString class]])
-        return value;
-    return OGReactionSummaryProperty(message).summary;
-}
-
-static void OGStoreReactionSummary(TGMessage *message, NSString *summary, NSString *chosenReactionValue)
-{
-    NSMutableDictionary *updated = [message.contentProperties mutableCopy] ?: [[NSMutableDictionary alloc] init];
-    [updated removeObjectForKey:OGReactionSummaryPropertyKey];
-    if (summary.length != 0)
-    {
-        TGMessageReactionDigestContentProperty *digest = [[TGMessageReactionDigestContentProperty alloc] initWithSummaryText:summary selectedReaction:chosenReactionValue];
-        [updated setObject:digest forKey:OGReactionSummaryPropertyKey];
-    }
-    message.contentProperties = updated;
-}
-
-static NSString *OGReactionKey(NSString *reaction)
-{
-    if (reaction.length == 0)
-        return nil;
-    NSCharacterSet *variationSelectors = [NSCharacterSet characterSetWithCharactersInString:@"\uFE0E\uFE0F"];
-    return [[reaction componentsSeparatedByCharactersInSet:variationSelectors] componentsJoinedByString:@""];
-}
-
-static NSUInteger OGReactionIndexInList(NSArray *reactions, NSString *reaction)
-{
-    NSString *key = OGReactionKey(reaction);
-    if (key.length == 0)
-        return NSNotFound;
-    for (NSUInteger index = 0; index < reactions.count; index++)
-    {
-        if ([OGReactionKey(reactions[index]) isEqualToString:key])
-            return index;
-    }
-    return NSNotFound;
-}
-
-static NSMutableDictionary *OGReactionTallyEntry(NSArray *tally, NSString *key)
-{
-    for (NSMutableDictionary *entry in tally)
-    {
-        if ([entry[@"key"] isEqualToString:key])
-            return entry;
-    }
-    return nil;
-}
-
-static NSString *OGReactionSummaryByApplying(NSString *summary, NSArray *previousReactions, NSArray *updatedReactions)
-{
-    NSMutableArray *tally = [[NSMutableArray alloc] init];
-
-    for (NSString *part in [summary componentsSeparatedByString:@"  "])
-    {
-        NSMutableArray *words = [[part componentsSeparatedByString:@" "] mutableCopy];
-        NSInteger count = 1;
-        if (words.count > 1)
-        {
-            count = MAX(1, [[words lastObject] integerValue]);
-            [words removeLastObject];
-        }
-        NSString *emoji = [words componentsJoinedByString:@" "];
-        NSString *key = OGReactionKey(emoji);
-        if (key.length == 0)
-            continue;
-
-        NSMutableDictionary *entry = OGReactionTallyEntry(tally, key);
-        if (entry == nil)
-            [tally addObject:[@{ @"key": key, @"emoji": emoji, @"count": @(count) } mutableCopy]];
-        else
-            entry[@"count"] = @(MAX([entry[@"count"] integerValue], count));
-    }
-
-    for (NSString *previousReaction in previousReactions)
-    {
-        if (OGReactionIndexInList(updatedReactions, previousReaction) != NSNotFound)
-            continue;
-        NSMutableDictionary *previousEntry = OGReactionTallyEntry(tally, OGReactionKey(previousReaction));
-        NSInteger previousCount = [previousEntry[@"count"] integerValue];
-        if (previousCount > 1)
-            previousEntry[@"count"] = @(previousCount - 1);
-        else if (previousEntry != nil)
-            [tally removeObject:previousEntry];
-    }
-
-    for (NSString *updatedReaction in updatedReactions)
-    {
-        if (OGReactionIndexInList(previousReactions, updatedReaction) != NSNotFound)
-            continue;
-        NSString *updatedKey = OGReactionKey(updatedReaction);
-        if (updatedKey.length == 0)
-            continue;
-        NSMutableDictionary *updatedEntry = OGReactionTallyEntry(tally, updatedKey);
-        if (updatedEntry == nil)
-        {
-            updatedEntry = [@{ @"key": updatedKey, @"count": @0 } mutableCopy];
-            [tally addObject:updatedEntry];
-        }
-        updatedEntry[@"emoji"] = updatedReaction;
-        updatedEntry[@"count"] = @([updatedEntry[@"count"] integerValue] + 1);
-    }
-
-    NSMutableArray *parts = [[NSMutableArray alloc] init];
-    for (NSDictionary *entry in tally)
-    {
-        NSString *emoji = entry[@"emoji"];
-        int count = [entry[@"count"] intValue];
-        if (emoji.length != 0 && count > 0)
-            [parts addObject:[NSString stringWithFormat:@"%@ %d", emoji, count]];
-    }
-    return [parts componentsJoinedByString:@"  "];
-}
-
-static bool OGCurrentUserHasPremium(void)
-{
-    int64_t userId = TGTelegraphInstance.clientUserId;
-    return userId != 0 && [TGDatabaseInstance() loadUser:userId].hasPremium;
-}
-
-static NSUInteger OGReactionUserLimit(void)
-{
-    NSDictionary *configuration = [TGAppConfiguration currentConfiguration];
-    double limit = OGCurrentUserHasPremium() ? TGAppConfigurationDouble(configuration, @"reactions_user_max_premium", 3.0) : TGAppConfigurationDouble(configuration, @"reactions_user_max_default", 1.0);
-    return (NSUInteger)MAX(1.0, limit);
-}
-
-static NSArray *OGReactionsByToggling(NSArray *chosenReactions, NSString *reaction, NSUInteger limit)
-{
-    NSMutableArray *updatedReactions = [OGRegularReactions(chosenReactions) mutableCopy];
-    NSUInteger existingIndex = OGReactionIndexInList(updatedReactions, reaction);
-    if (existingIndex != NSNotFound)
-    {
-        [updatedReactions removeObjectAtIndex:existingIndex];
-        return updatedReactions;
-    }
-    [updatedReactions addObject:reaction];
-    while (updatedReactions.count > MAX((NSUInteger)1, limit))
-        [updatedReactions removeObjectAtIndex:0];
-    return updatedReactions;
-}
-
-static NSArray *OGRegularReactionsInSummary(NSString *summary)
-{
-    NSMutableArray *reactions = [[NSMutableArray alloc] init];
-    for (TGMessageReactionItem *item in [TGMessageReactionItem itemsWithSummary:summary chosenReaction:nil])
-    {
-        if (!item.paid)
-            [reactions addObject:item.reaction];
-    }
-    return reactions;
-}
-
-@interface OGReactionPolicy : NSObject
-
-@property (nonatomic, strong, readonly) TGChatReactionSettings *settings;
-@property (nonatomic, strong, readonly) NSArray *catalog;
-
-- (instancetype)initWithSettings:(TGChatReactionSettings *)settings catalog:(NSArray *)catalog;
-
-- (bool)disabled;
-- (NSArray *)reactions;
-- (NSArray *)reactionsForMessage:(TGMessage *)message;
-- (bool)allowsCustomReactionsForMessage:(TGMessage *)message;
-
-@end
-
-@implementation OGReactionPolicy
-
-- (instancetype)initWithSettings:(TGChatReactionSettings *)settings catalog:(NSArray *)catalog
-{
-    self = [super init];
-    if (self != nil)
-    {
-        _settings = settings;
-        _catalog = [catalog copy] ?: @[];
-    }
-    return self;
-}
-
-- (bool)disabled
-{
-    return _settings.mode == TGChatReactionModeNone;
-}
-
-- (NSArray *)reactions
-{
-    switch (_settings.mode)
-    {
-        case TGChatReactionModeAll:
-            return _catalog;
-        case TGChatReactionModeSome:
-        {
-            NSMutableArray *reactions = [[NSMutableArray alloc] initWithArray:_settings.emojis];
-            for (NSNumber *documentId in _settings.customEmojiIds)
-                [reactions addObject:[TGMessageReactionItem reactionWithCustomEmojiId:[documentId longLongValue]]];
-            return reactions;
-        }
-        default:
-            return @[];
-    }
-}
-
-- (NSUInteger)uniqueReactionLimit
-{
-    if (_settings.limit > 0)
-        return (NSUInteger)_settings.limit;
-    return (NSUInteger)MAX(1.0, TGAppConfigurationDouble([TGAppConfiguration currentConfiguration], @"reactions_uniq_max", 11.0));
-}
-
-- (bool)uniqueReactionLimitReachedForMessage:(TGMessage *)message
-{
-    return OGRegularReactionsInSummary(OGMessageDisplayedReactionSummary(message)).count >= [self uniqueReactionLimit];
-}
-
-- (NSArray *)reactionsForMessage:(TGMessage *)message
-{
-    if ([self disabled])
-        return @[];
-    if ([self uniqueReactionLimitReachedForMessage:message])
-        return [TGMessageReactionItem reactionsOrderedForDisplay:OGRegularReactionsInSummary(OGMessageDisplayedReactionSummary(message))];
-    return [TGMessageReactionItem reactionsOrderedForDisplay:[self reactions]];
-}
-
-- (bool)allowsCustomReactionsForMessage:(TGMessage *)message
-{
-    return _settings.mode == TGChatReactionModeAll && _settings.allowCustom && [TGCustomEmojiSignals canSendCustomEmoji] && ![self uniqueReactionLimitReachedForMessage:message];
-}
-
-@end
-
-static TGChatReactionSettings *OGReactionSettingsForFullChat(TLChatFull *fullChat)
-{
-    TLChatReactions *availableReactions = nil;
-    int32_t limit = 0;
-    bool paidEnabled = false;
-    if ([fullChat isKindOfClass:[TLChatFull$channelFull class]])
-    {
-        TLChatFull$channelFull *channelFull = (TLChatFull$channelFull *)fullChat;
-        availableReactions = channelFull.available_reactions;
-        limit = channelFull.reactions_limit;
-        paidEnabled = (channelFull.flags2 & (1 << 16)) != 0;
-    }
-    else if ([fullChat isKindOfClass:[TLChatFull$chatFull class]])
-    {
-        TLChatFull$chatFull *chatFull = (TLChatFull$chatFull *)fullChat;
-        availableReactions = chatFull.available_reactions;
-        limit = chatFull.reactions_limit;
-    }
-    else
-        return nil;
-
-    if (availableReactions == nil)
-        return [[TGChatReactionSettings alloc] initWithMode:TGChatReactionModeAll allowCustom:false emojis:@[] customEmojiIds:@[] limit:limit paidEnabled:paidEnabled];
-    return [[TGChatReactionSettings alloc] initWithTL:availableReactions limit:limit paidEnabled:paidEnabled];
-}
-
-static NSMutableDictionary *OGPeerReactionPolicies(void)
-{
-    static NSMutableDictionary *policies = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^
-    {
-        policies = [[NSMutableDictionary alloc] init];
-    });
-    return policies;
-}
-
-static OGReactionPolicy *OGCachedReactionPolicy(NSNumber *peerKey)
-{
-    NSMutableDictionary *policies = OGPeerReactionPolicies();
-    @synchronized (policies)
-    {
-        return policies[peerKey];
-    }
-}
-
-static void OGStoreReactionPolicy(NSNumber *peerKey, OGReactionPolicy *policy)
-{
-    NSMutableDictionary *policies = OGPeerReactionPolicies();
-    @synchronized (policies)
-    {
-        policies[peerKey] = policy;
-    }
-}
-
-static NSArray *OGCachedGlobalReactionEmojis(void)
-{
-    @synchronized (OGPeerReactionPolicies())
-    {
-        return OGCachedAvailableReactionEmojis;
-    }
-}
-
-static void OGStoreGlobalReactionEmojis(NSArray *emojis)
-{
-    @synchronized (OGPeerReactionPolicies())
-    {
-        OGCachedAvailableReactionEmojis = emojis;
-    }
-}
-
-static void OGDiscardReactionPolicies(NSNumber *peerKey)
-{
-    NSMutableDictionary *policies = OGPeerReactionPolicies();
-    @synchronized (policies)
-    {
-        [policies removeObjectForKey:peerKey];
-        OGCachedAvailableReactionEmojis = nil;
-    }
 }
 
 static const NSUInteger OGReactionGridColumns = 6;
@@ -806,6 +468,7 @@ static const CGFloat OGReactionGridRowPitch = 46.0f;
 #import "TGWallpaperManager.h"
 
 #import <CommonCrypto/CommonDigest.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #import <MobileCoreServices/MobileCoreServices.h>
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
@@ -839,6 +502,11 @@ static const CGFloat OGReactionGridRowPitch = 46.0f;
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernConversationMentionsAssociatedPanel.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernConversationHashtagsAssociatedPanel.h"
 #import "TGModernConversationForwardInputPanel.h"
+#import "TGForwardOptions.h"
+#import "TGMessagesPreviewView.h"
+#import "TGMessagesPreviewItemView.h"
+#import "TGChatTargetPicker.h"
+#import "TGForwardTargetController.h"
 #import "TGModernConversationWebPreviewInputPanel.h"
 
 #import "TGExternalGalleryModel.h"
@@ -863,6 +531,16 @@ static const CGFloat OGReactionGridRowPitch = 46.0f;
 #import "TGAttachmentSheetEmbedItemView.h"
 
 #import "TGModernDateHeaderView.h"
+#import "TGChatCalendarController.h"
+#import "TGUnreadReactionsTracker.h"
+#import "TGNextUnreadChat.h"
+#import "TGChatOverscrollControl.h"
+#import "TGSelectBetweenButton.h"
+#import "TGMessageRangeDeletion.h"
+#import "TGMessageRangeLoader.h"
+#import "TGChannelDirectMessagesConversationCompanion.h"
+#import "TGUndoBarView.h"
+#import "TGScreenshotProtection.h"
 #import "TGNonContactInfoHeaderView.h"
 
 #import "TGModernConversationControllerView.h"
@@ -992,6 +670,10 @@ static const CGFloat OGReactionGridRowPitch = 46.0f;
 #import "TGAdminLogConversationCompanion.h"
 #import "TGScheduledMessagesConversationCompanion.h"
 #import "TGScheduledMessages.h"
+#import "TGReminderMenu.h"
+#import "TGSecretChatMaps.h"
+#import "TGRingtoneStore.h"
+#import "TGAlertSoundController.h"
 #import "TGFeedConversationCompanion.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGLocalization.h"
@@ -999,6 +681,7 @@ static const CGFloat OGReactionGridRowPitch = 46.0f;
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernConversationInputMicButton.h"
 
 #import "TGChannelManagementSignals.h"
+#import "TGChannelMembersController.h"
 
 #import "TGCallController.h"
 
@@ -1017,6 +700,9 @@ static const CGFloat OGReactionGridRowPitch = 46.0f;
 #import "TGLiveLocationSignals.h"
 #import "TGPollSignals.h"
 #import "TGPollMediaAttachment.h"
+#import "TGDiceMediaAttachment.h"
+#import "TGDiceStore.h"
+#import "TGDiceConfettiView.h"
 #import "TGScreenCaptureSignals.h"
 #import "TGProxySignals.h"
 #import "TGCloudTheme.h"
@@ -1300,6 +986,8 @@ TGImagePickerControllerDelegate, TGSearchBarDelegate, TGKeyCommandResponder, UID
     OGTheme *_brandedBackgroundAppliedTheme;
     UIView *_brandedMusicPlayerHostView;
     CGFloat _brandedMusicPlayerRequestedHeight;
+    UIColor *_personalSeedColor;
+    NSUInteger _personalSeedGeneration;
     bool _brandedMusicPlayerCompact;
     bool _brandedMusicPlayerVisible;
     
@@ -1342,6 +1030,10 @@ TGImagePickerControllerDelegate, TGSearchBarDelegate, TGKeyCommandResponder, UID
     UIBarButtonItem *_infoButtonItem;
     UIBarButtonItem *_detailsButtonItem;
     TGMessagesNavigationButton *_messagesBackButton;
+    UIButton *_materialBackButton;
+    UIButton *_headerCloseButton;
+    OGMaterialHeaderBackdrop *_personalHeaderBackdrop;
+    bool _materialHeaderReloadScheduled;
     TGModernButton *_searchBarButton;
     
     TGMenuContainerView *_menuContainerView;
@@ -1519,7 +1211,6 @@ TGImagePickerControllerDelegate, TGSearchBarDelegate, TGKeyCommandResponder, UID
     NSString *_countedBackTitle;
     
     bool _doNotIgnoreKeyboardChangeDuringAppearance;
-    TGPickerSheet *_pickerSheet;
     
     SMetaDisposable *_requestDateJumpDisposable;
     
@@ -1561,6 +1252,18 @@ TGImagePickerControllerDelegate, TGSearchBarDelegate, TGKeyCommandResponder, UID
     TGUser *_searchingByNameUser;
     
     int32_t _initialUnreadMentionCount;
+    TGUnreadReactionsTracker *_unreadReactionsTracker;
+    TGNextUnreadChat *_nextUnreadChat;
+    bool _nextUnreadChatLoaded;
+    SMetaDisposable *_nextUnreadChatDisposable;
+    TGChatOverscrollControl *_overscrollControl;
+    TGSelectBetweenButton *_selectBetweenButton;
+    TGMessageRangeLoader *_selectionRangeLoader;
+    int64_t _loadedSelectionMinPosition;
+    int64_t _loadedSelectionMaxPosition;
+    SMetaDisposable *_selectionRangeDisposable;
+    TGMessageRangeDeletion *_messageRangeDeletion;
+    TGUndoBarView *_undoBarView;
     SMetaDisposable *_loadEarliestUnseenMentionIdDisposable;
     
     id<SDisposable> _automaticReadDisposable;
@@ -1806,6 +1509,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         _ogLifetimeBox.value = nil;
     }
     [_disposable dispose];
+    [_nextUnreadChatDisposable dispose];
+    [_selectionRangeDisposable dispose];
     
     _collectionView.delegate = nil;
     _collectionView.dataSource = nil;
@@ -1927,6 +1632,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     [_emptyListPlaceholder adjustLayoutForSize:collectionViewSize contentInsets:UIEdgeInsetsMake(_collectionView.contentInset.bottom - 210.0f - [_collectionView implicitTopInset], 0.0f, _collectionView.contentInset.top, 0.0f) duration:0.0f curve:0];
     
     [_view insertSubview:_collectionView atIndex:[self _indexForCollectionView]];
+    [self updateScreenshotProtection];
     [self _orderBrandedCardEdgeViews];
     [_view insertSubview:_emptyListPlaceholder aboveSubview:[self _collectionContentTopView]];
     
@@ -2110,6 +1816,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     NSArray *controllers = self.navigationController.viewControllers;
     NSUInteger controllerIndex = [controllers indexOfObject:self];
     UIViewController *previousController = controllerIndex != NSNotFound && controllerIndex > 0 ? controllers[controllerIndex - 1] : nil;
+    if ([self usesMaterialHeader] && previousController != nil && !self.isFirstInStack)
+        return [[UIBarButtonItem alloc] initWithCustomView:[self materialBackButton]];
     bool returnsToChats = [previousController isKindOfClass:NSClassFromString(@"TGMainTabsController")] || [previousController isKindOfClass:NSClassFromString(@"TGDialogListController")];
     if ([TGPresentation brandedIOS6Style] && returnsToChats)
     {
@@ -2139,6 +1847,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         return nil;
     
     if (self.isFirstInStack) {
+        if ([self _og_usesChatActionsButton])
+            return [[UIBarButtonItem alloc] initWithCustomView:[self headerCloseButton]];
         return [[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Close") style:UIBarButtonItemStylePlain target:self action:@selector(closeButtonPressed)];
     }
     
@@ -2164,15 +1874,117 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     }
 }
 
+- (bool)usesMaterialHeader
+{
+    return [TGMaterialDesign chatHeaderEnabled] && ![self isAdminLog] && !_companion.previewMode;
+}
+
+- (bool)usesPersonalHeader
+{
+    return [TGMaterialDesign personalChatEnabled] && [self usesMaterialHeader] && _titleView.leadingAccessoryView != nil && !_editingMode && !_brandedMusicPlayerCompact && UIInterfaceOrientationIsPortrait(self.interfaceOrientation);
+}
+
+- (void)refreshPersonalHeader
+{
+    if (_titleView.personalLayout != [self usesPersonalHeader])
+        [self setAdditionalNavigationBarHeight:_brandedMusicPlayerRequestedHeight];
+}
+
+- (void)layoutPersonalHeader
+{
+    bool visible = _titleView.personalLayout && [self isViewLoaded];
+    if (visible && _personalHeaderBackdrop == nil)
+    {
+        _personalHeaderBackdrop = [[OGMaterialHeaderBackdrop alloc] init];
+        [_personalHeaderBackdrop addTarget:self action:@selector(personalHeaderPressed) forControlEvents:UIControlEventTouchUpInside];
+    }
+    _personalHeaderBackdrop.hidden = !visible;
+    if (!visible)
+        return;
+    NSArray *subviews = _view.subviews;
+    if (_personalHeaderBackdrop.superview != _view || (_collectionView.superview == _view && [subviews indexOfObjectIdenticalTo:_personalHeaderBackdrop] < [subviews indexOfObjectIdenticalTo:_collectionView]))
+        [_view insertSubview:_personalHeaderBackdrop aboveSubview:_collectionView];
+    CGFloat height = self.controllerInset.top;
+    _personalHeaderBackdrop.interactiveHeight = [TGModernConversationTitleView personalLayoutExtraHeight];
+    _personalHeaderBackdrop.color = _presentation.pallete.backgroundColor;
+    _personalHeaderBackdrop.frame = CGRectMake(0.0f, 0.0f, _view.bounds.size.width, height + OGMaterialHeaderBackdropFadeHeight);
+}
+
+- (void)personalHeaderPressed
+{
+    [self titleViewTapped:_titleView];
+}
+
+- (UIColor *)materialHeaderTintColor
+{
+    TGPresentation *presentation = _presentation ?: TGPresentation.current;
+    if ([TGPresentation floatingStyle])
+        return [TGMaterialDesign controlColorForPallete:presentation.pallete];
+    return presentation.navigationBarPallete.tintColor;
+}
+
+- (UIButton *)materialBackButton
+{
+    if (_materialBackButton == nil)
+    {
+        _materialBackButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _materialBackButton.frame = CGRectMake(0.0f, 0.0f, 40.0f, 44.0f);
+        _materialBackButton.adjustsImageWhenHighlighted = false;
+        _materialBackButton.accessibilityLabel = TGLocalized(@"Common.Back");
+        [_materialBackButton addTarget:self action:@selector(backPressed) forControlEvents:UIControlEventTouchUpInside];
+        OGMaterialRippleView *rippleView = [OGMaterialRippleView attachToControl:_materialBackButton];
+        rippleView.unbounded = true;
+    }
+    [_materialBackButton setImage:OGMaterialBackArrowImage([self materialHeaderTintColor]) forState:UIControlStateNormal];
+    [OGMaterialRippleView rippleViewInControl:_materialBackButton].rippleColor = [[self materialHeaderTintColor] colorWithAlphaComponent:0.12f];
+    return _materialBackButton;
+}
+
+- (UIColor *)headerControlColor
+{
+    if ([self usesMaterialHeader])
+        return [self materialHeaderTintColor];
+    TGPresentation *presentation = _presentation ?: TGPresentation.current;
+    return presentation.pallete.isDark ? [UIColor whiteColor] : [UIColor blackColor];
+}
+
+- (UIButton *)headerCloseButton
+{
+    if (_headerCloseButton == nil)
+    {
+        _headerCloseButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _headerCloseButton.frame = CGRectMake(0.0f, 0.0f, 44.0f, 44.0f);
+        _headerCloseButton.imageView.layer.zPosition = 1.0f;
+        _headerCloseButton.accessibilityLabel = TGLocalized(@"Common.Close");
+        [_headerCloseButton addTarget:self action:@selector(closeButtonPressed) forControlEvents:UIControlEventTouchUpInside];
+    }
+    [_headerCloseButton setImage:OGMaterialCloseImage([self headerControlColor]) forState:UIControlStateNormal];
+    return _headerCloseButton;
+}
+
+- (void)reloadMaterialHeader
+{
+    if (![self isViewLoaded] || _editingMode || _titleView == nil || _secondaryController != nil)
+        return;
+    [self setLeftBarButtonItem:[self defaultLeftBarButtonItem] animated:false];
+    [self setRightBarButtonItem:[self defaultRightBarButtonItem] animated:false];
+#if ONEGRAM_MATERIAL
+    if ([TGPresentation materialStyle])
+    {
+        [self updatePersonalColorsWithAvatarUrl:_avatarButton.avatarUrl];
+        [self setPresentation:_ogBasePresentation ?: TGPresentation.current];
+    }
+#endif
+}
+
 - (bool)_og_usesChatActionsButton
 {
-    return [TGPresentation currentStyle] && ![self isAdminLog] && !_companion.previewMode;
+    return ([TGPresentation currentStyle] || [self usesMaterialHeader]) && ![self isAdminLog] && !_companion.previewMode;
 }
 
 - (UIImage *)_og_chatActionsIcon
 {
-    TGPresentation *presentation = _presentation ?: TGPresentation.current;
-    return [TGPresentationAssets chatTitleMoreIcon:presentation.pallete.isDark ? [UIColor whiteColor] : [UIColor blackColor]];
+    return [TGPresentationAssets chatTitleMoreIcon:[self headerControlColor]];
 }
 
 - (void)_og_updateHeaderAvatar
@@ -2180,6 +1992,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     bool inlineAvatar = [self _og_usesChatActionsButton] && ![self isSavedMessages];
     _avatarButton.inlineLayout = inlineAvatar;
     _titleView.leadingAccessoryView = inlineAvatar ? _avatarButton : nil;
+    _titleView.materialLayout = [self usesMaterialHeader];
+    [self refreshPersonalHeader];
 }
 
 - (UIBarButtonItem *)_og_chatActionsItem
@@ -2214,9 +2028,9 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     {
         if (_ogChatTranslationActive)
             [actions addObject:@{@"action": @"chatOriginal", @"title": TGLocalized(@"OnegramTranslator.ShowOriginal")}];
-        else if ([self _og_chatTranslationCandidates].count != 0)
+        else if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesChatTranslate] && [self _og_chatTranslationCandidates].count != 0)
             [actions addObject:@{@"action": @"chatTranslate", @"title": TGLocalized(@"OnegramTranslator.TranslateChat")}];
-        if ([TGOnegramAI isConfigured] && [self _og_earliestVisibleMessage] != nil)
+        if ([TGOnegramAI isAvailable] && [self _og_earliestVisibleMessage] != nil)
             [actions addObject:@{@"action": @"chatSummary", @"title": TGLocalized(@"OnegramAI.Summarize")}];
     }
     if ([TGOnegramGhostPolicy suppressesReadingInPeerId:[self _og_ghostPeerId]] && [_companion respondsToSelector:@selector(scheduleReadHistory)] && [self _hasUnreadIncomingMessages])
@@ -2224,11 +2038,44 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     if ([self _og_chatWallpaperPeerId] != 0 && ![TGPresentation brandedIOS6Style] && ![TGPresentation messagesStyle])
     {
         [actions addObject:@{@"action": @"chatWallpaper", @"title": TGLocalized(@"OnegramChatWallpaper.Title")}];
-        [actions addObject:@{@"action": @"chatTheme", @"title": TGLocalized(@"OnegramChatTheme.Title")}];
+        if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesChatThemes])
+            [actions addObject:@{@"action": @"chatTheme", @"title": TGLocalized(@"OnegramChatTheme.Title")}];
+    }
+    TGConversation *administeredChannel = [self _og_administeredChannel];
+    if (administeredChannel != nil)
+    {
+        [actions addObject:@{@"action": @"chatAdmins", @"title": TGLocalized(@"Channel.Info.Management")}];
+        [actions addObject:@{@"action": @"chatMembers", @"title": TGLocalized(administeredChannel.isChannelGroup ? @"Channel.Info.Members" : @"Channel.Info.Subscribers")}];
+        [actions addObject:@{@"action": @"chatBanned", @"title": TGLocalized(@"Channel.Info.BlackList")}];
+        [actions addObject:@{@"action": @"chatEventLog", @"title": TGLocalized(@"Group.Info.AdminLog")}];
     }
     if ([TGOnegramOwnMessages canDeleteOwnMessagesInPeerId:[_companion requestPeerId]])
         [actions addObject:@{@"action": @"chatDeleteMine", @"title": TGLocalized(@"OnegramDelete.AllMine"), @"destructive": @true}];
     return actions;
+}
+
+- (TGConversation *)_og_administeredChannel
+{
+    int64_t peerId = [self _og_ghostPeerId];
+    if (![TGOnegramSettings boolForKey:TGOnegramSettingMessagesAdminShortcuts] || !TGPeerIdIsChannel(peerId))
+        return nil;
+    TGConversation *conversation = [TGDatabaseInstance() loadChannels:@[@(peerId)]][@(peerId)];
+    bool administers = conversation.channelRole == TGChannelRoleCreator || [conversation.channelAdminRights hasAnyRights];
+    return administers && !conversation.isMonoforum ? conversation : nil;
+}
+
+- (void)_og_openAdminSection:(NSString *)action
+{
+    TGConversation *conversation = [self _og_administeredChannel];
+    if (conversation == nil)
+        return;
+    if ([action isEqualToString:@"chatEventLog"])
+    {
+        [[TGInterfaceManager instance] navigateToChannelLogWithConversation:conversation animated:true];
+        return;
+    }
+    TGChannelMembersMode mode = [action isEqualToString:@"chatAdmins"] ? TGChannelMembersModeAdmins : ([action isEqualToString:@"chatBanned"] ? TGChannelMembersModeBannedAndRestricted : TGChannelMembersModeMembers);
+    [self.navigationController pushViewController:[[TGChannelMembersController alloc] initWithConversation:conversation mode:mode] animated:true];
 }
 
 - (TGMessage *)_og_earliestVisibleMessage
@@ -2300,6 +2147,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         [self readHistoryIgnoringGhostMode];
     else if ([action isEqualToString:@"chatWallpaper"] || [action isEqualToString:@"chatTheme"])
         [self _og_presentChatAppearancePicker:[action isEqualToString:@"chatTheme"]];
+    else if ([@[@"chatAdmins", @"chatMembers", @"chatBanned", @"chatEventLog"] containsObject:action])
+        [self _og_openAdminSection:action];
     else if ([action isEqualToString:@"chatDeleteMine"])
         [self _og_confirmDeleteAllOwnMessages];
 }
@@ -2355,7 +2204,11 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
 {
     _brandedMusicPlayerRequestedHeight = height;
     CGFloat appliedHeight = TGConversationHeaderHeight(height, _brandedMusicPlayerCompact, [TGPresentation brandedIOS6Style], [_currentTitlePanel isKindOfClass:[TGPinnedMessageTitlePanel class]]);
+    _titleView.personalLayout = [self usesPersonalHeader];
+    if (_titleView.personalLayout)
+        appliedHeight += [TGModernConversationTitleView personalLayoutExtraHeight];
     [super setAdditionalNavigationBarHeight:appliedHeight];
+    [self layoutPersonalHeader];
     [self _layoutBrandedMusicPlayer];
 }
 
@@ -2467,7 +2320,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     if (_brandedMusicPlayerCompact == compact)
         return;
     _brandedMusicPlayerCompact = compact;
-    if (![TGPresentation brandedIOS6Style])
+    if (![TGPresentation brandedIOS6Style] && ![TGMaterialDesign personalChatEnabled])
         return;
     void (^layout)(void) = ^
     {
@@ -2573,8 +2426,9 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
 
     bool brandedIOS6Style = [TGPresentation brandedIOS6Style];
     UIImage *chatWallpaper = (brandedIOS6Style || [TGPresentation messagesStyle]) ? nil : [TGOnegramChatWallpapers imageForPeerId:[self _og_chatWallpaperPeerId]];
-    UIImage *image = brandedIOS6Style ? [self brandedBackgroundImage] : (chatWallpaper ?: [[TGWallpaperManager instance] currentWallpaperImage]);
-    UIColor *viewColor = [UIColor whiteColor];
+    bool plainBackground = chatWallpaper == nil && [self usesPersonalColors];
+    UIImage *image = brandedIOS6Style ? [self brandedBackgroundImage] : (plainBackground ? nil : (chatWallpaper ?: [[TGWallpaperManager instance] currentWallpaperImage]));
+    UIColor *viewColor = plainBackground ? _presentation.pallete.backgroundColor : [UIColor whiteColor];
     UIColor *imageViewColor = brandedIOS6Style ? [UIColor whiteColor] : [UIColor clearColor];
 
     [_backgroundTransitionView.layer removeAllAnimations];
@@ -2635,6 +2489,54 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     [_snowflakesView setActive:true animated:animated];
 }
 
+- (bool)usesPersonalColors
+{
+    return [TGMaterialDesign personalChatEnabled] && ![self isAdminLog] && _personalSeedColor != nil;
+}
+
+#if ONEGRAM_MATERIAL
+- (void)updatePersonalColorsWithAvatarUrl:(NSString *)avatarUrl
+{
+    if (![TGMaterialDesign personalChatEnabled] || [self isAdminLog])
+        return;
+    int64_t peerId = [self _og_chatWallpaperPeerId];
+    NSUInteger generation = ++_personalSeedGeneration;
+    UIColor *seedColor = [TGMaterialPersonalColors storedSeedColorForPeerId:peerId avatarUrl:avatarUrl];
+    if (seedColor != nil)
+    {
+        [self applyPersonalSeedColor:seedColor];
+        return;
+    }
+    if (_personalSeedColor == nil || avatarUrl.length == 0)
+        [self applyPersonalSeedColor:[TGMaterialPersonalColors defaultSeedColorForPeerId:peerId]];
+    OGConversationControllerBox *reference = _ogLifetimeBox;
+    [TGMaterialPersonalColors loadSeedColorForAvatarUrl:avatarUrl completion:^(UIColor *loadedColor)
+    {
+        TGModernConversationController *controller = OGConversationControllerFromBox(reference);
+        if (controller != nil && controller->_personalSeedGeneration == generation)
+            [controller applyPersonalSeedColor:loadedColor];
+    }];
+}
+
+- (void)applyPersonalSeedColor:(UIColor *)seedColor
+{
+    if (seedColor == nil || [seedColor isEqual:_personalSeedColor])
+        return;
+    _personalSeedColor = seedColor;
+    if (_presentation != nil)
+        [self setPresentation:_ogBasePresentation ?: TGPresentation.current];
+    if ([TGMaterialBundle loadedRuntime] != nil)
+        return;
+    OGConversationControllerBox *reference = _ogLifetimeBox;
+    [TGMaterialBundle loadInBackground:^
+    {
+        TGModernConversationController *controller = OGConversationControllerFromBox(reference);
+        if (controller != nil && controller->_presentation != nil)
+            [controller setPresentation:controller->_ogBasePresentation ?: TGPresentation.current];
+    }];
+}
+#endif
+
 - (void)og_applyChatTheme
 {
     if (_ogChatThemeObserver == nil)
@@ -2657,12 +2559,22 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     else
         _ogBasePresentation = presentation;
     presentation = [TGOnegramChatThemes presentationForPeerId:[self _og_chatWallpaperPeerId] basePresentation:presentation];
+#if ONEGRAM_MATERIAL
+    if ([self usesPersonalColors])
+        presentation = [TGMaterialPersonalColors presentationForSeedColor:_personalSeedColor basePresentation:_ogBasePresentation];
+#endif
     _presentation = presentation;
     if (_snowflakesOnScreen)
         [self updateSnowflakesAnimated:false];
     [self setAdditionalNavigationBarHeight:_brandedMusicPlayerRequestedHeight];
     [_titleView setPresentation:presentation];
     [_messagesBackButton updateColors];
+    if (_materialBackButton != nil)
+        [self materialBackButton];
+    if (_headerCloseButton != nil)
+        [self headerCloseButton];
+    if (_ogChatActionsButton != nil)
+        [_ogChatActionsButton setImage:[self _og_chatActionsIcon] forState:UIControlStateNormal];
     if ([_detailsButtonItem.customView isKindOfClass:[TGMessagesNavigationButton class]])
         [(TGMessagesNavigationButton *)_detailsButtonItem.customView updateColors];
     if (_editingMode)
@@ -2766,6 +2678,19 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         TGDispatchOnMainThread(^
         {
             [self updateAutomaticReadAction];
+        });
+    }
+    if (([changedKey isEqualToString:TGOnegramSettingMaterialChatHeader] || [changedKey isEqualToString:TGOnegramSettingMaterialChatLook]) && !_materialHeaderReloadScheduled)
+    {
+        _materialHeaderReloadScheduled = true;
+        OGConversationControllerBox *reference = _ogLifetimeBox;
+        dispatch_async(dispatch_get_main_queue(), ^
+        {
+            TGModernConversationController *controller = OGConversationControllerFromBox(reference);
+            if (controller == nil)
+                return;
+            controller->_materialHeaderReloadScheduled = false;
+            [controller reloadMaterialHeader];
         });
     }
     if (!TGOnegramSettingAffectsMessageAppearance(notification.userInfo[TGOnegramSettingsChangedKey]) || _messageAppearanceRefreshScheduled)
@@ -2926,20 +2851,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     [_inputTextPanel setIsChannel:_isChannel];
     
     if (_initialForwardMessages != nil)
-    {
-        TGModernConversationForwardInputPanel *panel = [[TGModernConversationForwardInputPanel alloc] initWithMessages:_initialForwardMessages completeGroups:_initialCompleteGroups];
-        OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-        panel.dismiss = ^
-        {
-            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-            if (strongSelf != nil)
-            {
-                [strongSelf setPrimaryExtendedPanel:nil animated:true];
-                [strongSelf setSecondaryExtendedPanel:nil animated:true];
-            }
-        };
-        [self setPrimaryExtendedPanel:panel animated:true];
-    }
+        [self setForwardMessages:_initialForwardMessages completeGroups:_initialCompleteGroups animated:true];
     _initialForwardMessages = nil;
     _initialCompleteGroups = nil;
     
@@ -2980,6 +2892,14 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
             [strongSelf _og_presentScrollMenu];
         }
     };
+    _scrollButtons.onReactions = ^{
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        [strongSelf _navigateToUnreadReaction];
+    };
+    _scrollButtons.onReactionsMenu = ^{
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        [strongSelf _presentUnreadReactionsMenu];
+    };
     _scrollButtons.onMentionsMenu = ^{
         TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
         if (strongSelf != nil) {
@@ -3010,6 +2930,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     else
         [_view insertSubview:_scrollButtons belowSubview:_currentInputPanel];
     
+    [self _startTrackingUnreadReactions];
     [self _updateUnseenMessagesButton];
     
     if (![self _updateControllerInset:false])
@@ -3080,6 +3001,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         OGDiagnosticsTimingBegin("chat_open");
     _snowflakesOnScreen = true;
     [self updateSnowflakesAnimated:animated];
+    [self updateScreenshotProtection];
     
     UIBarButtonItem *leftItem = [self defaultLeftBarButtonItem];
     if (iosMajorVersion() >= 5 || leftItem != nil || self.navigationController.viewControllers.count <= 1)
@@ -3213,7 +3135,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
                 [strongSelf updateRaiseToListen];
                 if (strongSelf->_raiseToListenActivator.enabled) {
                     if ((TGTelegraphInstance.musicPlayer.playlistMetadata == nil || ![TGTelegraphInstance.musicPlayer.playlistMetadata isEqual:[strongSelf->_companion playlistMetadata:true]]) && strongSelf->_currentAudioRecorder == nil && [strongSelf inputText].length == 0) {
-                        if (![strongSelf playNextUnseenIncomingAudio]) {
+                        bool startedListening = [TGOnegramSettings boolForKey:TGOnegramSettingRaiseToListen] && [strongSelf playNextUnseenIncomingAudio];
+                        if (!startedListening && [TGOnegramSettings boolForKey:TGOnegramSettingRaiseToRecord]) {
                             [strongSelf startAudioRecording:true completion:^{}];
                         }
                     }
@@ -3376,7 +3299,10 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         OGConversationControllerBox *weakReactionSelf = _ogLifetimeBox;
         TGDispatchAfter(2.0, dispatch_get_main_queue(), ^
         {
-            [OGConversationControllerFromBox(weakReactionSelf) _og_compat_refreshRecentReactionMetadata];
+            TGModernConversationController *controller = OGConversationControllerFromBox(weakReactionSelf);
+            [controller _og_compat_refreshRecentReactionMetadata];
+            if (controller != nil)
+                [TGMessageContextMenu prepareReactionsForWidth:controller.view.bounds.size.width];
         });
     }
     
@@ -3579,6 +3505,13 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     }
 }
 
+- (void)updateScreenshotProtection
+{
+    bool isProtected = [TGScreenshotProtection isActiveInPeerId:[_companion requestPeerId]];
+    [TGScreenshotProtection setProtected:isProtected layer:_collectionView.layer];
+    [TGScreenshotProtection setProtected:isProtected layer:_titlePanelWrappingView.layer];
+}
+
 - (void)screenCaptured
 {
     if (self.navigationController.topViewController == self && self.presentedViewController == nil)
@@ -3602,12 +3535,22 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         return;
     
     NSMutableArray *messageIds = [[NSMutableArray alloc] init];
+    NSMutableArray *messageTexts = [[NSMutableArray alloc] init];
     for (TGModernCollectionCell *cell in _collectionView.visibleCells)
     {
         TGMessageModernConversationItem *item = cell.boundItem;
         if (item != nil)
+        {
             [messageIds addObject:@(item->_message.mid)];
+            if (item->_message.text.length != 0)
+                [messageTexts addObject:item->_message.text];
+        }
     }
+    
+    if ([_companion requestPeerId] == 777000)
+        [TGScreenshotProtection invalidateLoginCodesInTexts:messageTexts];
+    else
+        [TGScreenshotProtection pauseViewOncePlayback];
     
     [_companion serviceNotificationsForMessageIds:messageIds];
 }
@@ -3817,11 +3760,13 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     [super didRotateFromInterfaceOrientation:fromInterfaceOrientation];
     
     _isRotating = false;
+    [self refreshPersonalHeader];
 }
 
 - (void)willAnimateRotationToInterfaceOrientation:(UIInterfaceOrientation)toInterfaceOrientation duration:(NSTimeInterval)duration
 {
     [_titleView setOrientation:toInterfaceOrientation];
+    _titleView.personalLayout = _titleView.personalLayout && UIInterfaceOrientationIsPortrait(toInterfaceOrientation);
     [_avatarButton setOrientation:self.interfaceOrientation];
     
     [super willAnimateRotationToInterfaceOrientation:toInterfaceOrientation duration:duration];
@@ -3836,6 +3781,8 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
 - (void)controllerInsetUpdated:(UIEdgeInsets)previousInset
 {
     [super controllerInsetUpdated:previousInset];
+    
+    [self layoutPersonalHeader];
     
     if ([TGPresentation brandedIOS6Style] && [self _brandedBackgroundNeedsUpdate])
         [self _updateConversationBackgroundAnimated:false];
@@ -4418,6 +4365,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
     {
         _reportedVisibleMessageIds = visibleMessageIds;
         [_companion _controllerDidUpdateVisibleMessageIds:visibleMessageIds];
+        [_unreadReactionsTracker markVisibleMessageIds:visibleMessageIds];
     }
     
     if (sortedHoles == nil) {
@@ -4716,6 +4664,7 @@ static bool TGDocumentHasAnimatedAttribute(TGDocumentMediaAttachment *document)
         _scrollLastSampleOffset = scrollView.contentOffset.y;
         [_collectionView beginScrollDynamics];
         [self _beginRuntimeInteraction];
+        [self _refreshNextUnreadChat];
         if (_scrollToMid != nil)
         {
             _scrollToMid = nil;
@@ -4928,6 +4877,7 @@ static void TGModernConversationScrollStatTick(void)
             [self updateMessageVisibilitySubscriber];
         
         [self _updateContentPrerendering:false];
+        [self _updateOverscrollControl];
     }
 }
 
@@ -5297,6 +5247,8 @@ struct TGModernConversationPrerenderCandidateComparator
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate
 {
+    if (scrollView == _collectionView && [self _openNextUnreadChatIfPulled])
+        return;
     if (scrollView == _collectionView && !decelerate && _ogRuntimeInteractionActive)
         [self _endRuntimeInteraction];
     if (!decelerate)
@@ -7156,6 +7108,8 @@ struct TGModernConversationPrerenderCandidateComparator
 
 - (void)_updateUnseenMessagesButton
 {
+    [self _layoutSelectBetweenButton];
+    [self _layoutUndoBar];
     if (_scrollButtons.superview != nil)
     {
         CGSize collectionViewSize = _view.bounds.size;
@@ -7177,7 +7131,7 @@ struct TGModernConversationPrerenderCandidateComparator
 
 - (void)updateSelectionTitle
 {
-    if (!_editingMode || ![TGPresentation currentStyle] || _titleView == nil)
+    if (!_editingMode || ![TGPresentation floatingStyle] || _titleView == nil)
     {
         if (_selectionGlass != nil)
         {
@@ -7201,14 +7155,216 @@ struct TGModernConversationPrerenderCandidateComparator
         [_selectionGlass.contentView addSubview:_selectionCountLabel];
         [super setTitleView:_selectionGlass];
     }
-    [TGCurrentStyle configureGlassView:_selectionGlass dark:_presentation.pallete.isDark];
+    [TGCurrentStyle configureGlassView:_selectionGlass pallete:_presentation.pallete];
     _selectionCountLabel.font = TGSemiboldSystemFontOfSize(17);
     _selectionCountLabel.textColor = _presentation.pallete.navigationTitleColor;
     _selectionCountLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)[_companion checkedMessageCount]];
 }
 
+- (bool)_prepareSelectionRangeLoader
+{
+    if (_selectionRangeLoader != nil)
+        return true;
+    int64_t peerId = [self _og_ghostPeerId];
+    bool loadsSecretHistory = TGPeerIdIsSecretChat(peerId) && !_companion.previewMode && ![self isScheduledMessages];
+    if (!loadsSecretHistory && ![self _supportsServerHistoryNavigation])
+        return false;
+    _selectionRangeLoader = [[TGMessageRangeLoader alloc] initWithPeerId:peerId];
+    _selectionRangeLoader.topicId = [_companion forumTopicId];
+    _selectionRangeLoader.attachedPeerId = [_companion attachedPeerId];
+    _selectionRangeLoader.attachedMessageIdOffset = migratedMessageIdOffset;
+    if ([_companion isKindOfClass:[TGChannelDirectMessagesConversationCompanion class]])
+        _selectionRangeLoader.threadPeerId = ((TGChannelDirectMessagesConversationCompanion *)_companion).threadPeerId;
+    return true;
+}
+
+- (bool)_checkedRangeMinPosition:(int64_t *)minPosition maxPosition:(int64_t *)maxPosition
+{
+    *minPosition = INT64_MAX;
+    *maxPosition = INT64_MIN;
+    if (![self _prepareSelectionRangeLoader])
+        return false;
+    for (TGMessageIndex *index in [_companion checkedMessageIndices])
+    {
+        if (![_selectionRangeLoader containsMessageId:index.messageId])
+            continue;
+        int64_t position = [_selectionRangeLoader positionForMessageId:index.messageId];
+        *minPosition = MIN(*minPosition, position);
+        *maxPosition = MAX(*maxPosition, position);
+    }
+    return *minPosition < *maxPosition;
+}
+
+- (bool)_checkedRangeNeedsLoading
+{
+    int64_t minPosition = 0;
+    int64_t maxPosition = 0;
+    if (!_editingMode || ![self _checkedRangeMinPosition:&minPosition maxPosition:&maxPosition])
+        return false;
+    if (_companion.messagesLoadedForSelection != nil && minPosition >= _loadedSelectionMinPosition && maxPosition <= _loadedSelectionMaxPosition)
+        return false;
+    
+    bool foundMin = false;
+    bool foundMax = false;
+    for (TGMessageModernConversationItem *item in _items)
+    {
+        if (![item isKindOfClass:[TGMessageModernConversationItem class]])
+            continue;
+        if (item->_message.hole != nil)
+        {
+            if (foundMin != foundMax)
+                return true;
+            continue;
+        }
+        if (![_selectionRangeLoader containsMessageId:item->_message.mid])
+            continue;
+        int64_t position = [_selectionRangeLoader positionForMessageId:item->_message.mid];
+        foundMin = foundMin || position == minPosition;
+        foundMax = foundMax || position == maxPosition;
+    }
+    return !foundMin || !foundMax;
+}
+
+- (NSArray *)_uncheckedMessagesLoadedBetweenChecked
+{
+    int64_t minPosition = 0;
+    int64_t maxPosition = 0;
+    if (_companion.messagesLoadedForSelection.count == 0 || ![self _checkedRangeMinPosition:&minPosition maxPosition:&maxPosition])
+        return nil;
+    NSMutableArray *messages = [[NSMutableArray alloc] init];
+    for (TGMessage *message in _companion.messagesLoadedForSelection)
+    {
+        if (message.actionInfo != nil || ![_selectionRangeLoader containsMessageId:message.mid])
+            continue;
+        int64_t position = [_selectionRangeLoader positionForMessageId:message.mid];
+        TGMessageIndex *index = [TGMessageIndex indexWithPeerId:message.fromUid messageId:message.mid];
+        if (position > minPosition && position < maxPosition && ![_companion _isMessageChecked:index])
+            [messages addObject:index];
+    }
+    return messages;
+}
+
+- (void)_loadMessagesBetweenChecked
+{
+    int64_t minPosition = 0;
+    int64_t maxPosition = 0;
+    if (![self _checkedRangeMinPosition:&minPosition maxPosition:&maxPosition])
+        return;
+    if (_selectionRangeDisposable == nil)
+        _selectionRangeDisposable = [[SMetaDisposable alloc] init];
+    
+    _selectBetweenButton.loading = true;
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [_selectionRangeDisposable setDisposable:[[[_selectionRangeLoader messagesFromPosition:minPosition toPosition:maxPosition] deliverOn:[SQueue mainQueue]] startWithNext:^(NSArray *messages)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf == nil || !strongSelf->_editingMode)
+            return;
+        strongSelf->_loadedSelectionMinPosition = minPosition;
+        strongSelf->_loadedSelectionMaxPosition = maxPosition;
+        strongSelf->_companion.messagesLoadedForSelection = [strongSelf _selectionMessagesByAddingMessages:messages];
+        strongSelf->_selectBetweenButton.loading = false;
+        [strongSelf selectBetweenButtonPressed];
+    } error:^(__unused id error)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf == nil || !strongSelf->_editingMode)
+            return;
+        strongSelf->_selectBetweenButton.loading = false;
+        [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"Login.UnknownError") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:nil]];
+}
+
+- (NSArray *)_selectionMessagesByAddingMessages:(NSArray *)messages
+{
+    NSMutableDictionary *messagesByKey = [[NSMutableDictionary alloc] init];
+    for (TGMessage *message in _companion.messagesLoadedForSelection)
+        messagesByKey[OGMessageKey(message.fromUid, message.mid)] = message;
+    for (TGMessage *message in messages)
+        messagesByKey[OGMessageKey(message.fromUid, message.mid)] = message;
+    return messagesByKey.allValues;
+}
+
+- (NSArray *)_uncheckedMessagesBetweenChecked
+{
+    if (!_editingMode || [_companion checkedMessageCount] < 2)
+        return nil;
+    NSMutableArray *messages = [[NSMutableArray alloc] init];
+    NSUInteger lastCheckedCount = 0;
+    bool foundChecked = false;
+    for (TGMessageModernConversationItem *item in _items)
+    {
+        if (![item isKindOfClass:[TGMessageModernConversationItem class]] || item->_message.mid == 0 || item->_message.actionInfo != nil)
+            continue;
+        TGMessageIndex *index = [TGMessageIndex indexWithPeerId:item->_message.fromUid messageId:item->_message.mid];
+        if ([_companion _isMessageChecked:index])
+        {
+            foundChecked = true;
+            lastCheckedCount = messages.count;
+        }
+        else if (foundChecked)
+            [messages addObject:index];
+    }
+    NSMutableArray *result = [[messages subarrayWithRange:NSMakeRange(0, lastCheckedCount)] mutableCopy];
+    NSMutableSet *resultKeys = [[NSMutableSet alloc] init];
+    for (TGMessageIndex *index in result)
+        [resultKeys addObject:OGMessageKey(index.peerId, index.messageId)];
+    for (TGMessageIndex *index in [self _uncheckedMessagesLoadedBetweenChecked])
+    {
+        if (![resultKeys containsObject:OGMessageKey(index.peerId, index.messageId)])
+            [result addObject:index];
+    }
+    return result;
+}
+
+- (void)_updateSelectBetweenButton
+{
+    bool visible = [self _uncheckedMessagesBetweenChecked].count != 0 || [self _checkedRangeNeedsLoading];
+    if (!visible)
+        [_selectionRangeDisposable setDisposable:nil];
+    if (visible == (_selectBetweenButton != nil))
+        return;
+    if (!visible)
+    {
+        [_selectBetweenButton removeFromSuperview];
+        _selectBetweenButton = nil;
+        return;
+    }
+    _selectBetweenButton = [[TGSelectBetweenButton alloc] initWithPresentation:self.presentation];
+    [_selectBetweenButton addTarget:self action:@selector(selectBetweenButtonPressed) forControlEvents:UIControlEventTouchUpInside];
+    [_view insertSubview:_selectBetweenButton aboveSubview:_scrollButtons];
+    [self _layoutSelectBetweenButton];
+}
+
+- (void)_layoutSelectBetweenButton
+{
+    if (_selectBetweenButton == nil)
+        return;
+    CGSize size = [_selectBetweenButton sizeThatFits:CGSizeMake(_view.bounds.size.width - 120.0f, CGFLOAT_MAX)];
+    CGFloat bottomInset = _collectionView != nil ? _collectionView.contentInset.top : [_currentInputPanel currentHeight];
+    _selectBetweenButton.frame = CGRectMake(CGFloor((_view.bounds.size.width - size.width) / 2.0f), _view.bounds.size.height - bottomInset - size.height - 8.0f, size.width, size.height);
+}
+
+- (void)selectBetweenButtonPressed
+{
+    if ([self _checkedRangeNeedsLoading])
+    {
+        [self _loadMessagesBetweenChecked];
+        return;
+    }
+    for (TGMessageIndex *index in [self _uncheckedMessagesBetweenChecked])
+    {
+        [_companion setMessageChecked:index checked:true];
+#if OG_PLUGINS_AVAILABLE
+        OGPluginUIMessageSelectionChanged(self, index.messageId, true);
+#endif
+    }
+    [self updateCheckedMessages];
+}
+
 - (void)_updateEditingPanel
 {
+    [self _updateSelectBetweenButton];
     if ([_currentInputPanel isKindOfClass:[TGModernConversationEditingPanel class]])
     {
         TGModernConversationEditingPanel *editingPanel = (TGModernConversationEditingPanel *)_currentInputPanel;
@@ -8089,6 +8245,9 @@ struct TGModernConversationPrerenderCandidateComparator
                 }
             }
             
+            if ([modernGallery.model isKindOfClass:[TGGenericPeerMediaGalleryModel class]] && [_companion contentIsCopyProtected])
+                ((TGGenericPeerMediaGalleryModel *)modernGallery.model).disableSharing = true;
+            
             if ([modernGallery.model isKindOfClass:[TGGenericPeerMediaGalleryModel class]] && ![self isAdminLog])
             {
                 OGConversationControllerBox *weakSelf = _ogLifetimeBox;
@@ -8505,6 +8664,7 @@ struct TGModernConversationPrerenderCandidateComparator
         if (!previewMode)
         {
             TGOverlayControllerWindow *controllerWindow = [[TGOverlayControllerWindow alloc] initWithManager:[[TGLegacyComponentsContext shared] makeOverlayWindowManager] parentController:self contentController:modernGallery keepKeyboard:false];
+            [TGScreenshotProtection setProtected:[mediaMessageItem->_message hasSelfDestructMedia] || [TGScreenshotProtection isActiveInPeerId:mediaMessageItem->_message.cid] layer:controllerWindow.layer];
             controllerWindow.hidden = false;
         }
         
@@ -8553,6 +8713,7 @@ struct TGModernConversationPrerenderCandidateComparator
             controller = [[TGLocationViewController alloc] initWithContext:[TGLegacyComponentsContext shared] message:message peer:peer];
         }
         controller.pallete = self.presentation.locationPallete;
+        controller.openStreetMapDisabled = ![TGSecretChatMaps allowsMapsInPeerId:message.cid];
         controller.receivingPeer = TGPeerIdIsUser(message.cid) ? [TGDatabaseInstance() loadUser:message.cid] : [TGDatabaseInstance() loadConversationWithId:message.cid];
         controller.allowLiveLocationSharing = [self.companion allowLiveLocations];
         controller.zoomToFitAllLocationsOnScreen = zoomToFitAll;
@@ -9124,10 +9285,12 @@ struct TGModernConversationPrerenderCandidateComparator
         TGModernConversationController *controller = OGConversationControllerFromBox(reference);
         [controller actionStageActionRequested:@"menuAction" options:@{@"action": action[@"action"], @"userInfo": userInfo}];
     };
-    menu.reactionSelected = ^(NSString *reaction)
+    if (![TGOnegramSettings boolForKey:TGOnegramSettingConfirmReactions])
+        menu.reactionFlightHostView = hostView;
+    menu.reactionSelected = ^(NSString *reaction, TGReactionFlightView *flight, bool large)
     {
         TGModernConversationController *controller = OGConversationControllerFromBox(reference);
-        [controller _og_compat_toggleReaction:reaction messageId:message.mid];
+        [controller _og_compat_toggleReaction:reaction messageId:message.mid flight:flight large:large];
     };
     menu.customReactionsRequested = ^
     {
@@ -9184,7 +9347,7 @@ struct TGModernConversationPrerenderCandidateComparator
         [self _loadReactionsForContextMenu:menu message:message reactions:reactions];
         return;
     }
-    if (style == TGMessageContextMenuStyleIOS)
+    if (style == TGMessageContextMenuStyleIOS && TGOnegramHapticsEnabled())
         [_feedbackGenerator impactOccurred];
     [menu presentInView:hostView];
     [menu beginTrackingTouch];
@@ -9305,11 +9468,19 @@ struct TGModernConversationPrerenderCandidateComparator
     {
         __weak TGMessageContextMenu *weakMenu = menu;
         _messageContextMenuDisposable = [[SMetaDisposable alloc] init];
+        __weak SMetaDisposable *weakDisposable = _messageContextMenuDisposable;
         [_messageContextMenuDisposable setDisposable:[[[[self _og_compat_reactionPolicySignal] take:1] deliverOn:[SQueue mainQueue]] startWithNext:^(OGReactionPolicy *policy)
         {
             __strong TGMessageContextMenu *strongMenu = weakMenu;
             if (strongMenu == nil)
                 return;
+            strongMenu.reactionSectionsRequested = ^
+            {
+                [weakDisposable setDisposable:[[[policy sectionsForMessage:message] deliverOn:[SQueue mainQueue]] startWithNext:^(NSArray *sections)
+                {
+                    [weakMenu setReactionSections:sections];
+                }]];
+            };
             [strongMenu setReactions:[policy reactionsForMessage:message] chosenReactions:OGMessageChosenReactions(message) customReactionsAvailable:[policy allowsCustomReactionsForMessage:message]];
         } error:^(id error)
         {
@@ -9356,13 +9527,25 @@ struct TGModernConversationPrerenderCandidateComparator
     if ([action isEqualToString:@"reply"])
         performable = regular && [_companion allowReplies] && message.cid == [self peerId];
     else if ([action isEqualToString:@"forward"])
-        performable = regular && [_companion allowMessageForwarding] && message.messageLifetime == 0;
-    else if ([action isEqualToString:@"copy"] || [action isEqualToString:@"translate"])
+        performable = regular && [self canForwardMessage:message];
+    else if ([action isEqualToString:@"copy"])
+        performable = regular && text.length != 0 && ![message hasSelfDestructMedia] && ![_companion contentIsCopyProtected];
+    else if ([action isEqualToString:@"translate"])
         performable = regular && text.length != 0 && !([message hasSelfDestructMedia]);
     else if ([action isEqualToString:@"reaction"])
         performable = regular && ![self isAdminLog];
     else if ([action isEqualToString:@"edit"])
         performable = regular && groupedId == 0 && message.cid == [self peerId] && [_companion canEditMessage:message];
+    else if ([action isEqualToString:@"saveMessage"] || [action isEqualToString:@"repeat"])
+    {
+        performable = regular && message.mid > 0 && message.messageLifetime == 0 && !TGPeerIdIsSecretChat([self peerId]) && [self canForwardMessage:message] && ![_companion contentIsCopyProtected];
+        if ([action isEqualToString:@"repeat"])
+            performable = performable && [_companion canPostMessages];
+        else
+            performable = performable && [self peerId] != TGTelegraphInstance.clientUserId;
+    }
+    else if ([action isEqualToString:@"delete"])
+        performable = regular && [_companion canDeleteMessage:message];
 
     if (!performable)
     {
@@ -9679,9 +9862,11 @@ struct TGModernConversationPrerenderCandidateComparator
                 banAction = nil;
             }
             
-            if ([messageItem->_message hasSelfDestructMedia]) {
+            bool copyProtected = [_companion contentIsCopyProtected];
+            if ([messageItem->_message hasSelfDestructMedia] || copyProtected) {
                 copyAction = nil;
-                saveAction = nil;
+                if (!copyProtected || stickerPackReference == nil)
+                    saveAction = nil;
             }
 
             NSMutableArray *extraActions = [[NSMutableArray alloc] init];
@@ -9759,7 +9944,8 @@ struct TGModernConversationPrerenderCandidateComparator
             TGVoiceTranscriptionEntry *transcriptionEntry = _companion.previewMode ? nil : [TGVoiceTranscription entryForMessageId:messageItem->_message.mid peerId:messageItem->_message.cid];
             if (transcriptionEntry != nil && transcriptionEntry.expanded && transcriptionEntry.state == TGVoiceTranscriptionStateCompleted && transcriptionEntry.text.length != 0)
             {
-                [extraActions addObject:@{@"title": TGLocalized(@"Transcription.Copy"), @"action": @"transcriptionCopy"}];
+                if (!copyProtected)
+                    [extraActions addObject:@{@"title": TGLocalized(@"Transcription.Copy"), @"action": @"transcriptionCopy"}];
                 if (transcriptionEntry.rating == 0 && transcriptionEntry.transcriptionId != 0)
                 {
                     [extraActions addObject:@{@"title": TGLocalized(@"Transcription.RateGood"), @"action": @"transcriptionGood"}];
@@ -9790,18 +9976,22 @@ struct TGModernConversationPrerenderCandidateComparator
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramFilters.HideUser"), @"action": @"hideUser"}];
             if (!_companion.previewMode && ![self isAdminLog] && !TGPeerIdIsSecretChat(peerId) && !messageItem->_message.outgoing && messageItem->_message.actionInfo == nil && (messageItem->_message.caption.length != 0 || messageItem->_message.text.length != 0))
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramFilters.AddToFilters"), @"action": @"addToFilters"}];
-            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [TGOnegramAI isConfigured] && MAX(messageItem->_message.caption.length, messageItem->_message.text.length) >= 280)
+            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [TGOnegramAI isAvailable] && MAX(messageItem->_message.caption.length, messageItem->_message.text.length) >= 280)
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramAI.Summarize"), @"action": @"aiSummarize"}];
-            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [TGOnegramAI isConfigured] && messageItem->_message.actionInfo == nil)
+            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [TGOnegramAI isAvailable] && messageItem->_message.actionInfo == nil)
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramAI.SummarizeFromHere"), @"action": @"aiSummarizeChat"}];
-            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [TGOnegramAI isConfigured] && !messageItem->_message.outgoing && (messageItem->_message.caption.length != 0 || messageItem->_message.text.length != 0))
+            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [TGOnegramAI isAvailable] && !messageItem->_message.outgoing && (messageItem->_message.caption.length != 0 || messageItem->_message.text.length != 0))
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramAI.TranslateWithContext"), @"action": @"aiTranslateContext"}];
-            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && ![messageItem->_message isViewOnceMedia] && [self _og_messageHasPhoto:messageItem->_message] && [TGOnegramTextRecognizer available])
+            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && !copyProtected && ![messageItem->_message isViewOnceMedia] && [self _og_messageHasPhoto:messageItem->_message] && [TGOnegramTextRecognizer available])
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramOCR.Recognize"), @"action": @"ocr"}];
-            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && ![messageItem->_message isViewOnceMedia] && [self _og_galleryDocumentOfMessage:messageItem->_message] != nil)
+            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && !copyProtected && ![messageItem->_message isViewOnceMedia] && [self _og_galleryDocumentOfMessage:messageItem->_message] != nil)
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramGallery.Save"), @"action": @"saveToGallery"}];
-            if (!_companion.previewMode && !TGPeerIdIsSecretChat(peerId) && [self _og_musicDocumentOfMessage:messageItem->_message] != nil)
+            if (!_companion.previewMode && !copyProtected && !TGPeerIdIsSecretChat(peerId) && [self _og_musicDocumentOfMessage:messageItem->_message] != nil)
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramMusic.SaveToProfile"), @"action": @"saveMusic"}];
+            if (!_companion.previewMode && ![self isAdminLog] && !copyProtected && !TGPeerIdIsSecretChat(peerId) && [self _og_notificationSoundDocumentOfMessage:messageItem->_message] != nil)
+                [extraActions addObject:@{@"title": TGLocalized(@"Chat.SaveForNotifications"), @"action": @"saveNotificationSound"}];
+            if (!_companion.previewMode && ![self isAdminLog] && !copyProtected && forwardAction != nil && messageItem->_message.actionInfo == nil && messageItem->_message.messageLifetime == 0 && messageItem->_message.mid > 0 && messageItem->_message.mid < TGMessageLocalMidBaseline && [TGScheduledMessages supportsPeerId:messageItem->_message.cid])
+                [extraActions addObject:@{@"title": TGLocalized(@"Conversation.SendMessage.SetReminder"), @"action": @"remind"}];
             if (!_companion.previewMode && ![self isAdminLog] && [TGOnegramMessageHistory isDeletedMessageId:messageItem->_message.mid peerId:messageItem->_message.cid] && [self _og_canQuoteInInput])
                 [extraActions addObject:@{@"title": TGLocalized(@"OnegramHistory.QuoteDeleted"), @"action": @"quoteDeleted"}];
 
@@ -10032,7 +10222,8 @@ struct TGModernConversationPrerenderCandidateComparator
             
             if (actions.count > 0 || menuActions.count > 0)
             {
-                [_feedbackGenerator impactOccurred];
+                if (TGOnegramHapticsEnabled())
+                    [_feedbackGenerator impactOccurred];
             
                 if (self.willChangeDim != nil)
                     self.willChangeDim(true, [_inputTextPanel keyboardSnapshotView], false);
@@ -10870,7 +11061,7 @@ struct TGModernConversationPrerenderCandidateComparator
     int64_t fromPeerId = [reply[@"peerId"] longLongValue];
     if (replyMessage == nil || fromPeerId == 0)
         return;
-    [self setReplyMessage:replyMessage fromPeerId:fromPeerId quoteText:reply[@"quoteText"] quoteOffset:[reply[@"quoteOffset"] integerValue] pollOption:nil openKeyboard:openKeyboard animated:animated];
+    [self setReplyMessage:replyMessage fromPeerId:fromPeerId quoteText:reply[@"quoteText"] quoteOffset:[reply[@"quoteOffset"] integerValue] pollOption:reply[@"pollOption"] openKeyboard:openKeyboard animated:animated];
 }
 
 - (bool)canReplyPrivatelyToMessage:(TGMessage *)message
@@ -10904,6 +11095,8 @@ struct TGModernConversationPrerenderCandidateComparator
 
 - (void)presentQuoteSelectionForMessage:(TGMessage *)message
 {
+    TGPendingReply *pendingReply = _companion.pendingReply;
+    int64_t sourcePeerId = pendingReply.message.mid == message.mid ? pendingReply.peerId : 0;
     NSString *text = OGMessageVisibleText(message);
     if (text.length == 0)
         return;
@@ -10918,7 +11111,7 @@ struct TGModernConversationPrerenderCandidateComparator
         if (privately)
             [strongSelf replyPrivatelyToMessage:message quoteText:quoteText quoteOffset:quoteOffset];
         else
-            [strongSelf setReplyMessage:message quoteText:quoteText quoteOffset:quoteOffset pollOption:nil];
+            [strongSelf setReplyMessage:message fromPeerId:sourcePeerId quoteText:quoteText quoteOffset:quoteOffset pollOption:nil openKeyboard:true animated:true];
     };
     TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[quoteController]];
     if (iosMajorVersion() <= 4)
@@ -10936,14 +11129,7 @@ struct TGModernConversationPrerenderCandidateComparator
     OGConversationControllerBox *weakSelf = _ogLifetimeBox;
     panel.pressed = ^{
         TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-        if (strongSelf != nil)
-        {
-            TGPendingReply *pendingReply = strongSelf->_companion.pendingReply;
-            if (pendingReply.peerId != 0 && pendingReply.message.mid == replyMessage.mid)
-                [strongSelf->_companion actionStageActionRequested:@"peerAvatarTapped" options:@{@"peerId": @(pendingReply.peerId), @"messageId": @(replyMessage.mid)}];
-            else
-                [strongSelf scrollToMessage:replyMessage.mid peerId:0 sourceMessageId:0 animated:true];
-        }
+        [strongSelf presentReplyOptions];
     };
     panel.dismiss = ^
     {
@@ -10956,6 +11142,7 @@ struct TGModernConversationPrerenderCandidateComparator
         }
     };
     [self setPrimaryExtendedPanel:panel animated:animated];
+    [panel scheduleOptionsHint];
     
     if (openKeyboard && _currentInputPanel == _inputTextPanel && (replyMessage.replyMarkup.isInline || replyMessage.replyMarkup.rows.count == 0))
         [self openKeyboard];
@@ -11312,9 +11499,343 @@ struct TGModernConversationPrerenderCandidateComparator
                 [strongSelf setSecondaryExtendedPanel:nil animated:true];
             }
         };
+        panel.pressed = ^
+        {
+            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+            [strongSelf presentForwardOptions];
+        };
         
         [self setPrimaryExtendedPanel:panel animated:animated];
     }
+}
+
+- (TGModernConversationForwardInputPanel *)currentForwardPanel
+{
+    id panel = [_inputTextPanel primaryExtendedPanel];
+    return [panel isKindOfClass:[TGModernConversationForwardInputPanel class]] ? panel : nil;
+}
+
+- (NSArray *)forwardPreviewMessagesForMessages:(NSArray *)messages completeGroups:(NSSet *)completeGroups options:(TGForwardOptions *)options
+{
+    int64_t peerId = [self peerId];
+    int32_t date = (int32_t)[[NSDate date] timeIntervalSince1970];
+    NSMutableArray *previewMessages = [[NSMutableArray alloc] init];
+    for (TGMessage *sourceMessage in messages)
+    {
+        TGMessage *innerMessage = options.hideCaptions ? [TGForwardOptions messageByRemovingCaption:sourceMessage] : sourceMessage;
+        bool isOwnSavedMessage = innerMessage.cid == TGTelegraphInstance.clientUserId && innerMessage.forwardPeerId == 0;
+        bool showsNames = !options.hideNames && !isOwnSavedMessage && !TGPeerIdIsSecretChat(peerId);
+        TGPreparedForwardedMessage *preparedMessage = [[TGPreparedForwardedMessage alloc] initWithInnerMessage:innerMessage keepForwarded:showsNames];
+        TGMessage *previewMessage = [preparedMessage message];
+        previewMessage.outgoing = true;
+        previewMessage.cid = peerId;
+        previewMessage.toUid = peerId;
+        previewMessage.fromUid = TGTelegraphInstance.clientUserId;
+        previewMessage.date = date;
+        previewMessage.deliveryState = TGMessageDeliveryStateDelivered;
+        previewMessage.contentProperties = nil;
+        previewMessage.groupedId = [completeGroups containsObject:@(sourceMessage.groupedId)] ? sourceMessage.groupedId : 0;
+        [previewMessages addObject:previewMessage];
+    }
+    return previewMessages;
+}
+
+- (NSString *)forwardOptionsSubtitleForMessageCount:(NSUInteger)messageCount hideNames:(bool)hideNames
+{
+    int64_t peerId = [self peerId];
+    NSString *audience = @"Group";
+    NSString *userName = nil;
+    if (TGPeerIdIsUser(peerId) || TGPeerIdIsSecretChat(peerId))
+    {
+        audience = @"User";
+        int64_t userId = TGPeerIdIsSecretChat(peerId) && [_companion isKindOfClass:[TGPrivateModernConversationCompanion class]] ? ((TGPrivateModernConversationCompanion *)_companion)->_uid : peerId;
+        userName = [TGDatabaseInstance() loadUser:userId].displayFirstName ?: @"";
+    }
+    else if (TGPeerIdIsChannel(peerId) && ![TGDatabaseInstance() loadConversationWithId:peerId].isChannelGroup)
+        audience = @"Channel";
+    
+    NSString *key = [[NSString alloc] initWithFormat:@"Conversation.ForwardOptions.%@%@Forward%@", audience, messageCount == 1 ? @"Message" : @"Messages", hideNames ? @"Hidden" : @"Visible"];
+    return userName == nil ? TGLocalized(key) : [[NSString alloc] initWithFormat:TGLocalized(key), userName];
+}
+
+- (TGMessagesPreviewView *)messagesPreviewView
+{
+    TGMessagesPreviewView *previewView = [[TGMessagesPreviewView alloc] initWithPresentation:self.presentation conversation:_companion.viewContext.conversation];
+    previewView.wallpaperImage = _backgroundView.image;
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    previewView.prepareItems = ^(NSArray *items)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        [strongSelf->_companion _updateMessageItemsWithData:items];
+    };
+    return previewView;
+}
+
+- (void)presentMessageOptionsSheet:(TGMenuSheetController *)controller itemViews:(NSArray *)itemViews
+{
+    controller.dismissesByOutsideTap = true;
+    controller.hasSwipeGesture = true;
+    controller.permittedArrowDirections = UIPopoverArrowDirectionDown;
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    controller.sourceRect = ^CGRect
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        UIView *panel = [strongSelf->_inputTextPanel primaryExtendedPanel];
+        return panel == nil ? CGRectZero : [panel convertRect:panel.bounds toView:strongSelf->_view];
+    };
+    [controller setItemViews:itemViews];
+    [controller presentInViewController:self sourceView:_view animated:true];
+}
+
+- (void)presentForwardOptions
+{
+    TGModernConversationForwardInputPanel *panel = [self currentForwardPanel];
+    if (panel.messages.count == 0)
+        return;
+    [self endEditing];
+    
+    NSArray *messages = panel.messages;
+    NSSet *completeGroups = panel.completeGroups;
+    bool canHideNames = [TGForwardOptions canHideNamesOfMessages:messages toPeerId:[self peerId]];
+    bool canHideCaptions = [TGForwardOptions canHideCaptionsOfMessages:messages];
+    bool singleAuthor = [TGForwardOptions authorCountInMessages:messages] == 1;
+    bool namesRequirePremium = [TGForwardOptions hidingNamesRequiresPremiumForMessages:messages];
+    
+    TGMenuSheetController *controller = [[TGMenuSheetController alloc] initWithContext:[TGLegacyComponentsContext shared] dark:false];
+    __weak TGMenuSheetController *weakController = controller;
+    __weak TGModernConversationForwardInputPanel *weakPanel = panel;
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    
+    TGMessagesPreviewView *previewView = [self messagesPreviewView];
+    TGMessagesPreviewItemView *previewItem = [[TGMessagesPreviewItemView alloc] initWithPreviewView:previewView buttonCount:3 + (canHideNames ? 1 : 0) + (canHideCaptions ? 1 : 0)];
+    TGMenuSheetButtonItemView *namesItem = canHideNames ? [[TGMenuSheetButtonItemView alloc] initWithTitle:nil type:TGMenuSheetButtonTypeDefault action:nil] : nil;
+    TGMenuSheetButtonItemView *captionsItem = canHideCaptions ? [[TGMenuSheetButtonItemView alloc] initWithTitle:nil type:TGMenuSheetButtonTypeDefault action:nil] : nil;
+    __weak TGMessagesPreviewItemView *weakPreviewItem = previewItem;
+    __weak TGMenuSheetButtonItemView *weakNamesItem = namesItem;
+    __weak TGMenuSheetButtonItemView *weakCaptionsItem = captionsItem;
+    
+    void (^updateTitles)(void) = ^
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        __strong TGModernConversationForwardInputPanel *strongPanel = weakPanel;
+        if (strongSelf == nil || strongPanel == nil)
+            return;
+        TGForwardOptions *options = strongPanel.options;
+        bool namesHidden = options.hideNames || TGPeerIdIsSecretChat([strongSelf peerId]);
+        NSString *namesKey = options.hideNames ? (singleAuthor ? @"Conversation.ForwardOptions.ShowSendersName" : @"Conversation.ForwardOptions.ShowSendersNames") : (singleAuthor ? @"Conversation.ForwardOptions.HideSendersName" : @"Conversation.ForwardOptions.HideSendersNames");
+        [weakNamesItem setTitle:TGLocalized(namesKey)];
+        [weakCaptionsItem setTitle:options.hideCaptions ? TGLocalized(@"Conversation.ForwardOptions.ShowCaption") : TGLocalized(@"Conversation.ForwardOptions.HideCaption")];
+        [weakPreviewItem setTitle:[effectiveLocalization() getPluralized:@"Conversation.ForwardOptions.Title" count:(int32_t)strongPanel.messages.count] subtitle:[strongSelf forwardOptionsSubtitleForMessageCount:strongPanel.messages.count hideNames:namesHidden]];
+    };
+    void (^applyOptions)(TGForwardOptions *) = ^(TGForwardOptions *options)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        __strong TGModernConversationForwardInputPanel *strongPanel = weakPanel;
+        if (strongSelf == nil || strongPanel == nil)
+            return;
+        strongPanel.options = options;
+        NSSet *selectedMessages = [NSSet setWithArray:strongPanel.messages];
+        NSMutableIndexSet *selectedIndexes = [[NSMutableIndexSet alloc] init];
+        [messages enumerateObjectsUsingBlock:^(TGMessage *message, NSUInteger index, __unused BOOL *stop)
+        {
+            if ([selectedMessages containsObject:message])
+                [selectedIndexes addIndex:index];
+        }];
+        [weakPreviewItem.previewView setMessages:[strongSelf forwardPreviewMessagesForMessages:messages completeGroups:completeGroups options:options] selectedIndexes:selectedIndexes];
+        updateTitles();
+        [weakPreviewItem requestMenuLayoutUpdate];
+    };
+    
+    previewView.selectionChanged = ^(NSIndexSet *selectedIndexes)
+    {
+        NSArray *selectedMessages = [messages objectsAtIndexes:selectedIndexes];
+        NSMutableSet *remainingGroups = [[NSMutableSet alloc] initWithSet:completeGroups];
+        [messages enumerateObjectsUsingBlock:^(TGMessage *message, NSUInteger index, __unused BOOL *stop)
+        {
+            if (![selectedIndexes containsIndex:index])
+                [remainingGroups removeObject:@(message.groupedId)];
+        }];
+        [weakPanel setMessages:selectedMessages completeGroups:remainingGroups];
+        updateTitles();
+    };
+    namesItem.action = ^
+    {
+        if (namesRequirePremium && !weakPanel.options.hideNames)
+        {
+            [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"OnegramForward.FormattedNamesPremium") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+            return;
+        }
+        applyOptions([weakPanel.options optionsByTogglingNames]);
+    };
+    captionsItem.action = ^
+    {
+        applyOptions([weakPanel.options optionsByTogglingCaptionsWithRemovableNames:canHideNames]);
+    };
+    TGMenuSheetButtonItemView *recipientItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Conversation.ForwardOptions.ChangeRecipient") type:TGMenuSheetButtonTypeDefault action:^
+    {
+        [weakController dismissAnimated:true];
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        [strongSelf changeForwardRecipient];
+    }];
+    TGMenuSheetButtonItemView *applyItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Conversation.MessageOptionsApplyChanges") type:TGMenuSheetButtonTypeDefault action:^
+    {
+        [weakController dismissAnimated:true];
+    }];
+    TGMenuSheetButtonItemView *cancelItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Conversation.ForwardOptionsCancel") type:TGMenuSheetButtonTypeDestructive action:^
+    {
+        [weakController dismissAnimated:true];
+        __strong TGModernConversationForwardInputPanel *strongPanel = weakPanel;
+        if (strongPanel.dismiss)
+            strongPanel.dismiss();
+    }];
+    
+    NSMutableArray *itemViews = [[NSMutableArray alloc] initWithObjects:previewItem, nil];
+    if (namesItem != nil)
+        [itemViews addObject:namesItem];
+    if (captionsItem != nil)
+        [itemViews addObject:captionsItem];
+    [itemViews addObjectsFromArray:@[recipientItem, applyItem, cancelItem]];
+    applyOptions(panel.options);
+    [self presentMessageOptionsSheet:controller itemViews:itemViews];
+}
+
+- (void)changeForwardRecipient
+{
+    TGModernConversationForwardInputPanel *panel = [self currentForwardPanel];
+    if (panel.messages.count == 0)
+        return;
+    
+    TGForwardTargetController *forwardController = [[TGForwardTargetController alloc] initWithForwardMessages:[TGForwardOptions messages:panel.messages withOptions:panel.options] sendMessages:nil shareLink:nil showSecretChats:true];
+    forwardController.skipConfirmation = true;
+    forwardController.completeGroups = panel.completeGroups;
+    __weak TGModernConversationForwardInputPanel *weakPanel = panel;
+    forwardController.willSendToTarget = ^
+    {
+        __strong TGModernConversationForwardInputPanel *strongPanel = weakPanel;
+        if (strongPanel.dismiss)
+            strongPanel.dismiss();
+    };
+    TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[forwardController]];
+    if (TGIsPad())
+    {
+        navigationController.presentationStyle = TGNavigationControllerPresentationStyleInFormSheet;
+        navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
+    }
+    [self presentViewController:navigationController animated:true completion:nil];
+}
+
+- (bool)canReplyInAnotherChatToMessage:(TGMessage *)message
+{
+    if (message == nil || message.mid <= 0 || message.mid >= TGMessageLocalMidBaseline || message.actionInfo != nil || message.messageLifetime != 0 || [message isViewOnceMedia])
+        return false;
+    int64_t sourcePeerId = _companion.pendingReply.peerId ?: message.cid;
+    if (sourcePeerId == 0 || TGPeerIdIsSecretChat(sourcePeerId) || TGPeerIdIsSecretChat([self peerId]) || [self isAdminLog] || [_companion contentIsCopyProtected])
+        return false;
+    TGConversation *sourceConversation = [TGDatabaseInstance() loadConversationWithId:sourcePeerId];
+    return !sourceConversation.noForwards && !sourceConversation.isMonoforum;
+}
+
+- (void)presentReplyOptions
+{
+    TGPendingReply *pendingReply = _companion.pendingReply;
+    TGMessage *message = pendingReply.message ?: [self currentReplyMessage];
+    if (message == nil)
+        return;
+    [self endEditing];
+    
+    bool hasQuote = pendingReply.quoteText.length != 0;
+    bool canQuote = !TGPeerIdIsSecretChat([self peerId]) && message.mid < TGMessageLocalMidBaseline && OGMessageVisibleText(message).length != 0;
+    bool canMove = [self canReplyInAnotherChatToMessage:message];
+    
+    TGMenuSheetController *controller = [[TGMenuSheetController alloc] initWithContext:[TGLegacyComponentsContext shared] dark:false];
+    __weak TGMenuSheetController *weakController = controller;
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    NSMutableArray *itemViews = [[NSMutableArray alloc] init];
+    void (^addItem)(NSString *, TGMenuSheetButtonType, void (^)(TGModernConversationController *)) = ^(NSString *titleKey, TGMenuSheetButtonType type, void (^action)(TGModernConversationController *))
+    {
+        [itemViews addObject:[[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(titleKey) type:type action:^
+        {
+            [weakController dismissAnimated:true];
+            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+            if (strongSelf != nil && action != nil)
+                action(strongSelf);
+        }]];
+    };
+    
+    if (canQuote)
+    {
+        addItem(@"Conversation.MessageOptionsQuoteSelect", TGMenuSheetButtonTypeDefault, ^(TGModernConversationController *strongSelf)
+        {
+            [strongSelf presentQuoteSelectionForMessage:message];
+        });
+    }
+    if (canMove)
+    {
+        addItem(@"Conversation.MessageOptionsReplyInAnotherChat", TGMenuSheetButtonTypeDefault, ^(TGModernConversationController *strongSelf)
+        {
+            [strongSelf moveReplyToAnotherChat];
+        });
+    }
+    if (itemViews.count != 0)
+        addItem(@"Conversation.MessageOptionsApplyChanges", TGMenuSheetButtonTypeDefault, nil);
+    if (hasQuote)
+    {
+        addItem(@"Conversation.MessageOptionsQuoteRemove", TGMenuSheetButtonTypeDestructive, ^(TGModernConversationController *strongSelf)
+        {
+            [strongSelf setReplyMessage:message fromPeerId:pendingReply.peerId quoteText:nil quoteOffset:0 pollOption:nil openKeyboard:false animated:true];
+        });
+    }
+    else
+    {
+        addItem(@"Conversation.MessageOptionsReplyCancel", TGMenuSheetButtonTypeDestructive, ^(TGModernConversationController *strongSelf)
+        {
+            [strongSelf clearReplyPanel];
+        });
+    }
+    
+    TGMessagesPreviewView *previewView = [self messagesPreviewView];
+    TGMessagesPreviewItemView *previewItem = [[TGMessagesPreviewItemView alloc] initWithPreviewView:previewView buttonCount:itemViews.count];
+    [previewItem setTitle:hasQuote ? TGLocalized(@"Chat.TitleQuoteSelection") : TGLocalized(@"Chat.TitleReply") subtitle:canQuote ? TGLocalized(@"Chat.SubtitleQuoteSelectionTip") : nil];
+    TGMessage *previewMessage = [message copy];
+    previewMessage.groupedId = 0;
+    [previewView setMessages:@[previewMessage] selectedIndexes:nil];
+    [itemViews insertObject:previewItem atIndex:0];
+    [self presentMessageOptionsSheet:controller itemViews:itemViews];
+}
+
+- (void)clearReplyPanel
+{
+    [self setPrimaryExtendedPanel:nil animated:true];
+    [self setSecondaryExtendedPanel:nil animated:true];
+    _companion.pendingReply = nil;
+}
+
+- (void)moveReplyToAnotherChat
+{
+    TGPendingReply *pendingReply = _companion.pendingReply;
+    TGMessage *message = pendingReply.message ?: [self currentReplyMessage];
+    if (![self canReplyInAnotherChatToMessage:message])
+        return;
+    
+    NSMutableDictionary *reply = [[NSMutableDictionary alloc] init];
+    reply[@"message"] = message;
+    reply[@"peerId"] = @(pendingReply.peerId ?: message.cid);
+    if (pendingReply.quoteText.length != 0)
+    {
+        reply[@"quoteText"] = pendingReply.quoteText;
+        reply[@"quoteOffset"] = @(pendingReply.quoteOffset);
+    }
+    if (pendingReply.pollOption.length != 0)
+        reply[@"pollOption"] = pendingReply.pollOption;
+    
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [TGChatTargetPicker presentFromController:self title:TGLocalized(@"Conversation.MoveReplyToAnotherChatTitle") showSecretChats:false completion:^(int64_t peerId, TGConversation *conversation)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil)
+            [strongSelf clearReplyPanel];
+        [[TGInterfaceManager instance] navigateToConversationWithId:peerId conversation:conversation performActions:@{@"crossChatReply": reply, @"ios6ForceForumTopicPicker": @(YES)}];
+    }];
 }
 
 - (void)setInlineStickerList:(NSDictionary *)dictionary
@@ -11386,6 +11907,9 @@ struct TGModernConversationPrerenderCandidateComparator
 - (void)setAvatarUrl:(NSString *)avatarUrl
 {
     [_avatarButton setAvatarUrl:avatarUrl];
+#if ONEGRAM_MATERIAL
+    [self updatePersonalColorsWithAvatarUrl:avatarUrl];
+#endif
 }
 
 - (void)setAvatarUrls:(NSArray *)avatarUrls
@@ -11722,6 +12246,7 @@ struct TGModernConversationPrerenderCandidateComparator
                              [lastPanel removeFromSuperview];
                          }
                          _titlePanelWrappingView.clipsToBounds = true;
+                [self updateScreenshotProtection];
                      }];
                 }
                 else
@@ -11752,6 +12277,7 @@ struct TGModernConversationPrerenderCandidateComparator
             {
                 _titlePanelWrappingView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, self.controllerInset.top, _view.frame.size.width, 44.0f)];
                 _titlePanelWrappingView.clipsToBounds = true;
+                [self updateScreenshotProtection];
                 
                 if (_currentInputPanel != nil)
                     [_view insertSubview:_titlePanelWrappingView belowSubview:_currentInputPanel];
@@ -11945,7 +12471,8 @@ struct TGModernConversationPrerenderCandidateComparator
 }
 
 - (void)updateRaiseToListen {
-    _raiseToListenActivator.enabled = [self raiseToListenEnabled];
+    bool requested = [TGOnegramSettings boolForKey:TGOnegramSettingRaiseToListen] || [TGOnegramSettings boolForKey:TGOnegramSettingRaiseToRecord];
+    _raiseToListenActivator.enabled = requested && [self raiseToListenEnabled];
 }
 
 - (void)_updateCanRegroupIncomingUnreadMessages
@@ -12940,6 +13467,68 @@ struct TGModernConversationPrerenderCandidateComparator
     } completed:nil];
 }
 
+- (NSArray *)_og_messageIdsGroupedWithMessage:(TGMessage *)message
+{
+    if (message.groupedId == 0)
+        return @[@(message.mid)];
+    NSMutableArray *messageIds = [[NSMutableArray alloc] init];
+    for (TGMessageModernConversationItem *item in _items)
+    {
+        if (item->_message.groupedId == message.groupedId && item->_message.cid == message.cid)
+            [messageIds addObject:@(item->_message.mid)];
+    }
+    [messageIds sortUsingSelector:@selector(compare:)];
+    return messageIds;
+}
+
+- (TGDocumentMediaAttachment *)_og_notificationSoundDocumentOfMessage:(TGMessage *)message
+{
+    if ([message isViewOnceMedia] || message.messageLifetime != 0)
+        return nil;
+    NSArray *supportedMimeTypes = @[@"audio/mpeg", @"audio/mp3", @"audio/mpeg3", @"audio/ogg"];
+    for (TGMediaAttachment *attachment in message.mediaAttachments)
+    {
+        if (![attachment isKindOfClass:[TGDocumentMediaAttachment class]])
+            continue;
+        TGDocumentMediaAttachment *document = (TGDocumentMediaAttachment *)attachment;
+        if (document.documentId == 0 || document.accessHash == 0 || document.size >= 1024 * 1024 || ![supportedMimeTypes containsObject:[document.mimeType lowercaseString]])
+            continue;
+        for (id attribute in document.attributes)
+        {
+            if (![attribute isKindOfClass:[TGDocumentAttributeAudio class]] || ((TGDocumentAttributeAudio *)attribute).duration >= 60)
+                continue;
+            for (TGRingtone *ringtone in [TGRingtoneStore cachedRingtones])
+            {
+                if (ringtone.document.documentId == document.documentId)
+                    return nil;
+            }
+            return document;
+        }
+    }
+    return nil;
+}
+
+- (void)_og_saveNotificationSoundOfMessage:(TGMessage *)message
+{
+    TGDocumentMediaAttachment *document = [self _og_notificationSoundDocumentOfMessage:message];
+    if (document == nil)
+        return;
+    TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
+    [progressWindow show:true];
+    [[[TGRingtoneStore saveDocument:document] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(id error)
+    {
+        [progressWindow dismiss:true];
+        [TGAlertSoundController presentSaveError:error fileName:[document fileName]];
+    } completed:^
+    {
+        [progressWindow dismiss:true];
+        NSString *text = TGLocalized(@"Notifications.SaveSuccess.Text");
+        for (NSString *linkMarkup in @[@"[", @"]", @"()"])
+            text = [text stringByReplacingOccurrencesOfString:linkMarkup withString:@""];
+        [TGCustomAlertView presentAlertWithTitle:nil message:text cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    }];
+}
+
 - (TGDocumentMediaAttachment *)_og_galleryDocumentOfMessage:(TGMessage *)message
 {
     for (TGMediaAttachment *attachment in message.mediaAttachments)
@@ -13292,7 +13881,7 @@ struct TGModernConversationPrerenderCandidateComparator
     NSMutableArray *messageDescs = [[NSMutableArray alloc] init];
     for (TGMessage *message in [self currentForwardMessages])
     {
-        [messageDescs addObject:@{@"peerId": @(message.toUid), @"messageId": @(message.mid)}];
+        [messageDescs addObject:@{@"peerId": @(message.toUid), @"messageId": @(message.mid), @"options": @([TGForwardOptions optionsForMessage:message].storedValue)}];
     }
     return messageDescs;
 }
@@ -13664,6 +14253,11 @@ struct TGModernConversationPrerenderCandidateComparator
                     canDeleteForEveryone = false;
             }
         }
+        for (TGMessage *message in _companion.messagesLoadedForSelection)
+        {
+            if (messageIds.find(message.mid) != messageIds.end() && ![_companion canDeleteMessageForEveryone:message])
+                canDeleteForEveryone = false;
+        }
     }
     
     int64_t conversationId = ((TGGenericModernConversationCompanion *)_companion).conversationId;
@@ -13809,6 +14403,11 @@ struct TGModernConversationPrerenderCandidateComparator
         TGMessageModernConversationItem *item = itemsByMessageKey[OGMessageKey(messageIndex.peerId, messageIndex.messageId)];
         if (item != nil)
             [messages addObject:item->_message];
+    }
+    for (TGMessage *message in [_companion checkedMessagesLoadedForSelection])
+    {
+        if (itemsByMessageKey[OGMessageKey(message.fromUid, message.mid)] == nil)
+            [messages addObject:message];
     }
     
     [messages sortUsingComparator:^NSComparisonResult(TGMessage *message1, TGMessage *message2)
@@ -14166,6 +14765,7 @@ struct TGModernConversationPrerenderCandidateComparator
                             if (panel == nil) {
                                 panel = [[TGModernConversationMediaContextResultsAssociatedPanel alloc] initWithStyle:TGModernConversationAssociatedInputPanelDefaultStyle];
                                 panel.botId = results.userId;
+                                panel.peerId = ((TGGenericModernConversationCompanion *)strongSelf->_companion).conversationId;
                                 panel.controller = strongSelf;
                                 panel.resultSelected = resultSelected;
                                 int64_t peerId = ((TGGenericModernConversationCompanion *)strongSelf->_companion).conversationId;
@@ -14199,6 +14799,7 @@ struct TGModernConversationPrerenderCandidateComparator
                             if (panel == nil) {
                                 panel = [[TGModernConversationGenericContextResultsAssociatedPanel alloc] initWithStyle:TGModernConversationAssociatedInputPanelDefaultStyle];
                                 panel.botId = results.userId;
+                                panel.peerId = ((TGGenericModernConversationCompanion *)strongSelf->_companion).conversationId;
                                 panel.controller = strongSelf;
                                 panel.resultSelected = resultSelected;
                                 int64_t peerId = ((TGGenericModernConversationCompanion *)strongSelf->_companion).conversationId;
@@ -14579,7 +15180,7 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
 {
     id extendedPanel = [_inputTextPanel primaryExtendedPanel];
     if ([extendedPanel isKindOfClass:[TGModernConversationForwardInputPanel class]])
-        return ((TGModernConversationForwardInputPanel *)extendedPanel).messages;
+        return [TGForwardOptions messages:((TGModernConversationForwardInputPanel *)extendedPanel).messages withOptions:((TGModernConversationForwardInputPanel *)extendedPanel).options];
     return nil;
 }
 
@@ -14642,11 +15243,21 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
             }
         }]];
         _disableLinkPreviewsForMessage = false;
-    } else if (media == nil && preparedMessage == nil && text != nil && [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] caseInsensitiveCompare:@"/log"] == NSOrderedSame) {
+        return;
+    }
+    
+    NSArray *forwardMessages = [self currentForwardMessages];
+    bool isLiveLogCommand = media == nil && preparedMessage == nil && [self isLiveLogCommand:text];
+    if (isLiveLogCommand && forwardMessages.count == 0) {
         [self sendLiveLogAsReplyToMessageId:[self currentReplyMessageId]];
+        [self clearLiveLogCommandInput];
         _disableLinkPreviewsForMessage = false;
     } else {
-        NSArray *forwardMessages = [self currentForwardMessages];
+        if (isLiveLogCommand)
+        {
+            text = @"";
+            entities = nil;
+        }
         NSSet *completeGroups = [self currentForwardCompleteGroups];
         int32_t replyMessageId = [self currentReplyMessageId];
         bool disableLinkPreviews = _disableLinkPreviewsForMessage;
@@ -14665,6 +15276,19 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
         else
             [_companion controllerWantsToSendTextMessage:text entities:entities asReplyToMessageId:replyMessageId withAttachedMessages:forwardMessages completeGroups:completeGroups disableLinkPreviews:disableLinkPreviews botContextResult:nil botReplyMarkup:nil];
     }
+}
+
+- (bool)isLiveLogCommand:(NSString *)text
+{
+    return text != nil && [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] caseInsensitiveCompare:@"/log"] == NSOrderedSame;
+}
+
+- (void)clearLiveLogCommandInput
+{
+    if (![self isLiveLogCommand:_inputTextPanel.maybeInputField.text])
+        return;
+    [_inputTextPanel.inputField setText:@"" animated:true];
+    [_companion updateControllerInputText:@"" entities:nil messageEditingContext:nil];
 }
 
 - (void)sendLiveLogAsReplyToMessageId:(int32_t)replyMessageId
@@ -14811,9 +15435,11 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
             description = [self.companion videoDescriptionFromVideoURL:dict[@"url"] previewImage:dict[@"previewImage"] dimensions:[dict[@"dimensions"] CGSizeValue] duration:[dict[@"duration"] doubleValue] adjustments:dict[@"adjustments"] stickers:dict[@"stickers"] caption:caption entities:entities roundMessage:false liveUploadData:nil timer:timer];
         }
         
-        if (dict[@"timer"] != nil || dict[@"groupedId"] != nil)
+        if (dict[@"timer"] != nil || dict[@"groupedId"] != nil || dict[@"spoiler"] != nil)
         {
             NSMutableDictionary *timedDescription = [description mutableCopy];
+            if (dict[@"spoiler"] != nil)
+                timedDescription[@"spoiler"] = dict[@"spoiler"];
             if (dict[@"timer"] != nil)
                 timedDescription[@"timer"] = dict[@"timer"];
             if (dict[@"groupedId"] != nil)
@@ -15040,13 +15666,15 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
     NSMutableArray *itemViews = [[NSMutableArray alloc] init];
     
     bool hasContactItem = [self.companion allowContactSharing];
+    bool hidesCameraTile = [TGOnegramSettings boolForKey:TGOnegramSettingMediaHideCameraTile];
     
-    TGAttachmentCarouselItemView *carouselItem = [[TGAttachmentCarouselItemView alloc] initWithContext:[TGLegacyComponentsContext shared] camera:[PGCamera cameraAvailable] selfPortrait:false forProfilePhoto:false assetType:TGMediaAssetAnyType saveEditedPhotos:TGAppDelegateInstance.saveEditedPhotos allowGrouping:[_companion allowMediaGrouping]];
+    TGAttachmentCarouselItemView *carouselItem = [[TGAttachmentCarouselItemView alloc] initWithContext:[TGLegacyComponentsContext shared] camera:[PGCamera cameraAvailable] && !hidesCameraTile selfPortrait:false forProfilePhoto:false assetType:TGMediaAssetAnyType saveEditedPhotos:TGAppDelegateInstance.saveEditedPhotos allowGrouping:[_companion allowMediaGrouping]];
     carouselItem.condensed = !hasContactItem;
     carouselItem.parentController = self;
     carouselItem.allowCaptions = [_companion allowCaptionedMedia];
     carouselItem.allowCaptionEntities = [_companion allowCaptionEntities];
     carouselItem.hasTimer = [_companion allowSelfDescructingMedia];
+    carouselItem.editingContext.spoilersAllowed = [_companion allowMediaSpoilers];
     carouselItem.inhibitDocumentCaptions = ![_companion allowCaptionedDocuments];
     carouselItem.recipientName = [_companion title];
     
@@ -15107,6 +15735,17 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
         [strongSelf _updateCanReadHistory:TGModernConversationActivityChangeActive];
     };
     [itemViews addObject:carouselItem];
+    
+    if (hidesCameraTile && [PGCamera cameraAvailable])
+    {
+        [itemViews addObject:[[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"OnegramSettings.AttachCamera") type:TGMenuSheetButtonTypeDefault action:^
+        {
+            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+            __strong TGMenuSheetController *strongController = weakController;
+            if (strongSelf != nil && strongController != nil)
+                [strongSelf _displayCameraWithView:nil menuController:strongController];
+        }]];
+    }
     
     TGMenuSheetButtonItemView *galleryItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"AttachmentMenu.PhotoOrVideo") type:TGMenuSheetButtonTypeDefault action:^
     {
@@ -15196,6 +15835,24 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
             [strongSelf _displayPollCreation];
         }];
         [itemViews addObject:pollItem];
+    }
+    
+    if ([self.companion allowRichMessageSending])
+    {
+        TGMenuSheetButtonItemView *articleItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Attachment.Article") type:TGMenuSheetButtonTypeDefault action:^
+        {
+            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+            if (strongSelf == nil)
+                return;
+            
+            __strong TGMenuSheetController *strongController = weakController;
+            if (strongController == nil)
+                return;
+            
+            [strongController dismissAnimated:true];
+            [strongSelf _displayArticleEditor];
+        }];
+        [itemViews addObject:articleItem];
     }
     
     if (hasContactItem)
@@ -15292,6 +15949,9 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
     if ([_companion allowPollSending])
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"CreatePoll.AttachmentTitle") action:@"poll"]];
     
+    if ([_companion allowRichMessageSending])
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Attachment.Article") action:@"article"]];
+    
     if ([PGCamera cameraAvailable])
         [actions insertObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.TakePhotoOrVideo") action:@"camera"] atIndex:0];
     
@@ -15318,6 +15978,8 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
             [controller _displayContactPicker];
         else if ([action isEqualToString:@"poll"])
             [controller _displayPollCreation];
+        else if ([action isEqualToString:@"article"])
+            [controller _displayArticleEditor];
     } target:self];
     
     if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPhone)
@@ -15418,6 +16080,7 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
         assetsController.shouldStoreAssets = [strongSelf->_companion controllerShouldStoreCapturedAssets];
         assetsController.shouldShowFileTipIfNeeded = (file && !fromFileMenu);
         bool allowRemoteCache = [strongSelf->_companion controllerShouldCacheServerAssets];
+        assetsController.editingContext.spoilersAllowed = [strongSelf->_companion allowMediaSpoilers];
         assetsController.hasTimer = messageToEdit == nil ? [strongSelf->_companion allowSelfDescructingMedia] : false;
         assetsController.inhibitMute = messageToEdit != nil;
         assetsController.descriptionGenerator = ^NSDictionary *(id result, NSString *caption, NSArray *entities, NSString *hash)
@@ -15571,6 +16234,7 @@ static NSString *OGNormalizedEmoji(NSString *emoji)
     controller.inhibitMultipleCapture = messageToEdit != nil;
     controller.suggestionContext = [self _suggestionContext];
     controller.recipientName = [_companion title];
+    controller.allowsMediaSpoilers = [_companion allowMediaSpoilers];
     controller.hasTimer = messageToEdit == nil ? [_companion allowSelfDescructingMedia] : false;
     controller.inhibitMute = messageToEdit != nil;
     
@@ -16106,7 +16770,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
     if (images.count != 0 && [self _photoUploadAllowed])
     {
         OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-        [TGClipboardMenu presentGalleryInParentController:self context:[TGLegacyComponentsContext shared] images:images hasCaption:[_companion allowCaptionedMedia] hasTimer:[_companion allowSelfDescructingMedia] recipientName:[_companion title] completed:^(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem)
+        [TGClipboardMenu presentGalleryInParentController:self context:[TGLegacyComponentsContext shared] images:images hasCaption:[_companion allowCaptionedMedia] hasTimer:[_companion allowSelfDescructingMedia] allowsSpoilers:[_companion allowMediaSpoilers] recipientName:[_companion title] completed:^(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem)
         {
             TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
             if (strongSelf != nil)
@@ -16302,7 +16966,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
     [self endEditing];
     
     OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-    [TGClipboardMenu presentInParentController:self context:[TGLegacyComponentsContext shared] images:images hasCaption:[_companion allowCaptionedMedia] hasTimer:[_companion allowSelfDescructingMedia] recipientName:[_companion title] completed:^(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem)
+    [TGClipboardMenu presentInParentController:self context:[TGLegacyComponentsContext shared] images:images hasCaption:[_companion allowCaptionedMedia] hasTimer:[_companion allowSelfDescructingMedia] allowsSpoilers:[_companion allowMediaSpoilers] recipientName:[_companion title] completed:^(TGMediaSelectionContext *selectionContext, TGMediaEditingContext *editingContext, id<TGMediaSelectableItem> currentItem)
     {
         TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
         if (strongSelf != nil)
@@ -16432,6 +17096,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
     TGLocationPickerControllerIntent intent = [_companion allowVenueSharing] ? TGLocationPickerControllerDefaultIntent : TGLocationPickerControllerCustomLocationIntent;
     TGLocationPickerController *controller = [[TGLocationPickerController alloc] initWithContext:[TGLegacyComponentsContext shared] intent:intent];
     controller.pallete = self.presentation.locationPallete;
+    controller.openStreetMapDisabled = ![TGSecretChatMaps allowsMapsInPeerId:peerId];
     controller.peer = isChannel ? chat : [TGDatabaseInstance() loadUser:TGTelegraphInstance.clientUserId];
     controller.receivingPeer = TGPeerIdIsUser(peerId) ? [TGDatabaseInstance() loadUser:peerId] : [TGDatabaseInstance() loadConversationWithId:peerId];
     controller.allowLiveLocationSharing = self.companion.allowLiveLocations;
@@ -16705,6 +17370,55 @@ static NSString *OGConversationDropMimeType(NSString *type)
     return true;
 }
 
+- (void)_displayArticleEditor
+{
+    if (![_companion allowRichMessageSending])
+        return;
+    
+    NSString *draftKey = [TGArticleDocument draftKeyForPeerId:[self peerId] topicId:[_companion forumTopicId]];
+    TGArticleEditorController *articleController = [[TGArticleEditorController alloc] initWithDraftKey:draftKey presentation:_presentation ?: TGPresentation.current];
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    articleController.sendRichMessage = ^(TGRichMessage *richMessage)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil)
+            [strongSelf->_companion controllerWantsToSendRichMessage:richMessage asReplyToMessageId:[strongSelf currentReplyMessageId]];
+    };
+    articleController.sendText = ^(NSString *text, NSArray *entities)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil)
+            [strongSelf->_companion controllerWantsToSendTextMessage:text entities:entities asReplyToMessageId:[strongSelf currentReplyMessageId] withAttachedMessages:@[] completeGroups:nil disableLinkPreviews:false botContextResult:nil botReplyMarkup:nil];
+    };
+    articleController.sendMedia = ^(TGMediaAttachment *attachment)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf == nil)
+            return;
+        if ([attachment isKindOfClass:[TGImageMediaAttachment class]])
+            [strongSelf->_companion controllerWantsToSendRemoteImage:(TGImageMediaAttachment *)attachment text:nil entities:nil asReplyToMessageId:[strongSelf currentReplyMessageId] botContextResult:nil botReplyMarkup:nil];
+        else if ([attachment isKindOfClass:[TGDocumentMediaAttachment class]])
+            [strongSelf->_companion controllerWantsToSendRemoteDocument:(TGDocumentMediaAttachment *)attachment asReplyToMessageId:[strongSelf currentReplyMessageId] text:nil entities:nil botContextResult:nil botReplyMarkup:nil];
+    };
+    articleController.sendLocation = ^(double latitude, double longitude)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil)
+            [strongSelf->_companion controllerWantsToSendMapWithLatitude:latitude longitude:longitude venue:nil period:0 asReplyToMessageId:[strongSelf currentReplyMessageId] botContextResult:nil botReplyMarkup:nil];
+    };
+    
+    TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[articleController]];
+    
+    if (TGIsPad())
+    {
+        navigationController.presentationStyle = TGNavigationControllerPresentationStyleInFormSheet;
+        navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
+    }
+    
+    [self endEditing];
+    [self presentViewController:navigationController animated:true completion:nil];
+}
+
 - (void)_displayPollCreation
 {
     if (![_companion allowPollSending])
@@ -16802,7 +17516,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
     CGRect controlsFrame = [_inputTextPanel convertRect:_inputTextPanel.bounds toView:nil];
     
     if (TGTelegraphInstance.musicPlayer != nil)
-        [TGTelegraphInstance.musicPlayer controlPause];
+        [TGTelegraphInstance.musicPlayer prepareForRecording:nil];
     
     [TGEmbedPIPController dismissPictureInPicture];
     
@@ -17181,7 +17895,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
     };
     
     if (TGTelegraphInstance.musicPlayer != nil) {
-        [TGTelegraphInstance.musicPlayer controlPause:^{
+        [TGTelegraphInstance.musicPlayer prepareForRecording:^{
             TGDispatchOnMainThread(^{
                 block();
             });
@@ -17536,6 +18250,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
         }
         
         _editingMode = true;
+        [self refreshPersonalHeader];
         
         NSArray *visibleCells = [_collectionView.visibleCells sortedArrayUsingComparator:^NSComparisonResult(TGModernCollectionCell *cell1, TGModernCollectionCell *cell2)
         {
@@ -17601,7 +18316,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
         
         TGModernConversationEditingPanel *editPanel = [[TGModernConversationEditingPanel alloc] initWithFrame:CGRectMake(0.0f, 0.0f, _view.frame.size.width, 0.0f)];
         editPanel.delegate = self;
-        [editPanel setForwardingEnabled:[_companion allowMessageForwarding]];
+        [editPanel setForwardingEnabled:[_companion allowMessageForwarding] && ![_companion contentIsCopyProtected]];
         [editPanel setDeleteEnabled:[self canDeleteSelectedMessages]];
         [editPanel setReportingEnabled:[self canReportAllSelectedMessages]];
         [editPanel setShareEnabled:[_companion allowMessageExternalSharing]];
@@ -17639,6 +18354,10 @@ static NSString *OGConversationDropMimeType(NSString *type)
             }
         }
     }
+    for (TGMessage *message in [_companion checkedMessagesLoadedForSelection]) {
+        if (![_companion canReportMessage:message])
+            return false;
+    }
     return true;
 }
 
@@ -17661,6 +18380,10 @@ static NSString *OGConversationDropMimeType(NSString *type)
             }
         }
     }
+    for (TGMessage *message in [_companion checkedMessagesLoadedForSelection]) {
+        if (![_companion canDeleteMessage:message])
+            return false;
+    }
     return true;
 }
 
@@ -17679,7 +18402,7 @@ static NSString *OGConversationDropMimeType(NSString *type)
         return false;
     }
     
-    return [_companion allowMessageForwarding];
+    return [_companion allowMessageForwarding] && ![_companion contentIsCopyProtected];
 }
 
 - (bool)canForwardAllSelectedMessages {
@@ -17702,6 +18425,10 @@ static NSString *OGConversationDropMimeType(NSString *type)
                 return false;
             }
         }
+    }
+    for (TGMessage *message in [_companion checkedMessagesLoadedForSelection]) {
+        if (![self canForwardMessage:message])
+            return false;
     }
     return true;
 }
@@ -17730,6 +18457,10 @@ static NSString *OGConversationDropMimeType(NSString *type)
             if (message.locationAttachment.period > 0)
                 return false;
         }
+    }
+    for (TGMessage *message in [_companion checkedMessagesLoadedForSelection]) {
+        if (message.actionInfo.actionType == TGMessageActionPhoneCall || message.messageLifetime != 0 || message.locationAttachment.period > 0)
+            return false;
     }
     return true;
 }
@@ -17763,6 +18494,8 @@ static UIView *_findBackArrow(UIView *view)
 #endif
         
         _editingMode = false;
+        [self refreshPersonalHeader];
+        [self _updateSelectBetweenButton];
         [self updateSelectionTitle];
         
         NSArray *visibleCells = [_collectionView.visibleCells sortedArrayUsingComparator:^NSComparisonResult(TGModernCollectionCell *cell1, TGModernCollectionCell *cell2)
@@ -17902,6 +18635,247 @@ static UIView *_findBackArrow(UIView *view)
             }
         }
     }
+}
+
+- (bool)_supportsServerHistoryNavigation
+{
+    int64_t peerId = [self _og_ghostPeerId];
+    return peerId != 0 && !TGPeerIdIsSecretChat(peerId) && !_companion.previewMode && ![self isAdminLog] && ![self isScheduledMessages] && ![self isFeed];
+}
+
+- (void)_startTrackingUnreadReactions
+{
+    if (![self _supportsServerHistoryNavigation])
+        return;
+    if (_unreadReactionsTracker == nil)
+    {
+        OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+        _unreadReactionsTracker = [[TGUnreadReactionsTracker alloc] initWithPeerId:[self _og_ghostPeerId] topicId:[_companion forumTopicId]];
+        _unreadReactionsTracker.unreadCountChanged = ^(int32_t unreadCount)
+        {
+            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+            if (strongSelf != nil)
+                strongSelf->_scrollButtons.unseenReactionCount = unreadCount;
+        };
+        _unreadReactionsTracker.messageIdsLoaded = ^
+        {
+            TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+            if (strongSelf != nil && [UIApplication sharedApplication].applicationState == UIApplicationStateActive)
+                [strongSelf->_unreadReactionsTracker markVisibleMessageIds:strongSelf->_reportedVisibleMessageIds];
+        };
+    }
+    _scrollButtons.unseenReactionCount = _unreadReactionsTracker.unreadCount;
+    [_unreadReactionsTracker refresh];
+}
+
+- (bool)_offersNextUnreadChat
+{
+    if (![TGOnegramSettings boolForKey:[_companion forumTopicId] != 0 ? TGOnegramSettingMessagesNextTopic : TGOnegramSettingMessagesNextChannel] || _enableBelowHistoryRequests || _editingMode || _isRecording || _items.count == 0 || ![self _supportsServerHistoryNavigation])
+        return false;
+    int64_t peerId = [self _og_ghostPeerId];
+    if (!TGPeerIdIsChannel(peerId))
+        return false;
+    TGConversation *conversation = [TGDatabaseInstance() loadChannels:@[@(peerId)]][@(peerId)];
+    if ([_companion forumTopicId] != 0)
+        return conversation.isForum && ![_companion isDiscussionThread];
+    return conversation.isChannel && !conversation.isChannelGroup && !conversation.isMonoforum;
+}
+
+- (void)_refreshNextUnreadChat
+{
+    if (_overscrollControl != nil || ![self _offersNextUnreadChat])
+        return;
+    if (_nextUnreadChatDisposable == nil)
+        _nextUnreadChatDisposable = [[SMetaDisposable alloc] init];
+    
+    int64_t peerId = [self _og_ghostPeerId];
+    int32_t topicId = [_companion forumTopicId];
+    SSignal *nextChat = topicId != 0 ? [[TGInterfaceManager instance] nextUnreadTopicInPeerId:peerId afterTopicId:topicId] : [TGNextUnreadChat nextUnreadChannelAfterPeerId:peerId folderId:_nextUnreadChatFolderId == nil ? TGNextUnreadChatUnknownFolderId : [_nextUnreadChatFolderId intValue]];
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [_nextUnreadChatDisposable setDisposable:[[nextChat deliverOn:[SQueue mainQueue]] startWithNext:^(id next)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf == nil || strongSelf->_overscrollControl != nil)
+            return;
+        strongSelf->_nextUnreadChat = [next isKindOfClass:[TGNextUnreadChat class]] ? next : nil;
+        strongSelf->_nextUnreadChatLoaded = true;
+    }]];
+}
+
+- (void)_updateOverscrollControl
+{
+    CGFloat overscroll = -_collectionView.contentInset.top - _collectionView.contentOffset.y - 12.0f;
+    if (overscroll <= 0.0f)
+    {
+        [_overscrollControl removeFromSuperview];
+        _overscrollControl = nil;
+        return;
+    }
+    if (_overscrollControl == nil)
+    {
+        if (!_collectionView.tracking || !_nextUnreadChatLoaded || ![self _offersNextUnreadChat])
+            return;
+        _overscrollControl = [[TGChatOverscrollControl alloc] initWithPresentation:self.presentation nextChat:_nextUnreadChat topicChat:[_companion forumTopicId] != 0];
+        [_view insertSubview:_overscrollControl aboveSubview:[self _collectionContentTopView]];
+    }
+    _overscrollControl.frame = CGRectMake(0.0f, _view.bounds.size.height - _collectionView.contentInset.top - TGChatOverscrollControlHeight, _view.bounds.size.width, TGChatOverscrollControlHeight);
+    [_overscrollControl setExpandDistance:overscroll];
+}
+
+- (bool)_openNextUnreadChatIfPulled
+{
+    if (!_overscrollControl.fullyExpanded || _nextUnreadChat == nil)
+        return false;
+    [self _endRuntimeInteraction];
+    TGNextUnreadChat *nextChat = _nextUnreadChat;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        [[TGInterfaceManager instance] replaceConversationController:self withConversationId:nextChat.peerId performActions:[nextChat navigationActions]];
+    });
+    return true;
+}
+
+- (void)_navigateToUnreadReaction
+{
+    int32_t messageId = _unreadReactionsTracker.earliestMessageId;
+    if (messageId == 0)
+        return;
+    [_companion navigateToMessageId:messageId scrollBackMessageId:0 forceUnseenMention:false animated:true];
+    [_unreadReactionsTracker markVisibleMessageIds:@[@(messageId)]];
+}
+
+- (void)_presentUnreadReactionsMenu
+{
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [[[TGCustomActionSheet alloc] initWithTitle:nil actions:@[
+        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Conversation.ReadAllReactions") action:@"read"],
+        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]
+    ] actionBlock:^(__unused id target, NSString *action)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil && [action isEqualToString:@"read"])
+            [[strongSelf->_unreadReactionsTracker readAll] startWithNext:nil];
+    } target:self] showInView:self.view];
+}
+
+- (void)conversationDateHeaderPressed:(int)date
+{
+    if (_editingMode || ![self _supportsServerHistoryNavigation] || [_companion forumTopicId] != 0)
+        return;
+    time_t dayStart = (time_t)date * 24 * 60 * 60;
+    struct tm localTime;
+    TGDateUtilsLocalTime(dayStart, &localTime);
+    [self _presentCalendarWithInitialTimestamp:(int32_t)(dayStart + dayStart - timegm(&localTime))];
+}
+
+- (void)_presentCalendarWithInitialTimestamp:(int32_t)initialTimestamp
+{
+    [self.view endEditing:true];
+    TGChatCalendarController *calendarController = [[TGChatCalendarController alloc] initWithPeerId:[self _og_ghostPeerId] initialTimestamp:initialTimestamp];
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    calendarController.daySelected = ^(int32_t startTimestamp, int32_t mediaMessageId)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        [strongSelf _navigateToFirstMessageSinceTimestamp:startTimestamp];
+    };
+    calendarController.rangeDeletionRequested = ^(int32_t minTimestamp, int32_t maxTimestamp, int32_t dayCount, bool forEveryone)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        [strongSelf _deleteMessagesSinceTimestamp:minTimestamp beforeTimestamp:maxTimestamp dayCount:dayCount forEveryone:forEveryone];
+    };
+    
+    TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[calendarController]];
+    if (TGIsPad())
+    {
+        navigationController.presentationStyle = TGNavigationControllerPresentationStyleInFormSheet;
+        navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
+    }
+    [self presentViewController:navigationController animated:true completion:nil];
+}
+
+- (void)_deleteMessagesSinceTimestamp:(int32_t)minTimestamp beforeTimestamp:(int32_t)maxTimestamp dayCount:(int32_t)dayCount forEveryone:(bool)forEveryone
+{
+    [_messageRangeDeletion commit];
+    
+    TGMessageRangeDeletion *deletion = [[TGMessageRangeDeletion alloc] initWithPeerId:[self _og_ghostPeerId] minTimestamp:minTimestamp maxTimestamp:maxTimestamp dayCount:dayCount forEveryone:forEveryone];
+    _messageRangeDeletion = deletion;
+    [_companion hideMessagesForRangeDeletion:deletion];
+    
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [self presentUndoBarWithText:[deletion statusText] undo:^
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil && [deletion cancel])
+            [strongSelf->_companion restoreMessagesForRangeDeletion:deletion];
+    }];
+    [deletion commitAfterDelay:TGUndoBarDuration];
+}
+
+- (void)presentUndoBarWithText:(NSString *)text undo:(void (^)(void))undo
+{
+    [self presentUndoBarView:[[TGUndoBarView alloc] initWithText:text] action:undo];
+}
+
+- (void)presentUndoBarView:(TGUndoBarView *)undoBarView action:(void (^)(void))action
+{
+    [_undoBarView removeFromSuperview];
+    _undoBarView = undoBarView;
+    _undoBarView.undoPressed = action;
+    [_view insertSubview:_undoBarView aboveSubview:_scrollButtons];
+    [self _layoutUndoBar];
+}
+
+- (bool)canSendDice
+{
+    if (_inputDisabled || self.companion.previewMode || _inputTextPanel == nil || _currentInputPanel != _inputTextPanel)
+        return false;
+    if (![_companion isKindOfClass:[TGGenericModernConversationCompanion class]] || TGPeerIdIsSecretChat([self peerId]))
+        return false;
+    return [(TGGenericModernConversationCompanion *)_companion canSendStickers];
+}
+
+- (void)presentDiceTooltipForEmoji:(NSString *)emoji
+{
+    NSString *hint = [TGDiceStore hintForEmoji:emoji];
+    if (hint == nil)
+        return;
+    bool canSend = [self canSendDice] && [TGDiceStore sendableEmojiForText:emoji] != nil;
+    TGUndoBarView *hintView = [[TGUndoBarView alloc] initWithText:hint icon:emoji buttonTitle:canSend ? TGLocalized(@"Conversation.SendDice") : nil];
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [self presentUndoBarView:hintView action:^
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil && [strongSelf canSendDice])
+            [strongSelf->_companion controllerWantsToSendStructuredMedia:[[TGDiceMediaAttachment alloc] initWithEmoji:emoji value:0] asReplyToMessageId:[strongSelf currentReplyMessageId]];
+    }];
+}
+
+- (void)animateDiceSuccessWithConfetti:(bool)showsConfetti
+{
+    AudioServicesPlaySystemSound(1519);
+    if (showsConfetti && ![TGOnegramPowerSaving restricts:TGOnegramPowerSavingOptionEffects])
+        [TGDiceConfettiView playInView:_view];
+}
+
+- (void)_layoutUndoBar
+{
+    if (_undoBarView.superview == nil)
+        return;
+    CGFloat width = MIN(_view.bounds.size.width - 16.0f, 480.0f);
+    CGFloat height = [_undoBarView heightForWidth:width];
+    CGFloat bottomInset = _collectionView != nil ? _collectionView.contentInset.top : [_currentInputPanel currentHeight];
+    _undoBarView.frame = CGRectMake(CGFloor((_view.bounds.size.width - width) / 2.0f), _view.bounds.size.height - bottomInset - height - 8.0f, width, height);
+}
+
+- (void)_navigateToFirstMessageSinceTimestamp:(int32_t)timestamp
+{
+    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
+    [_requestDateJumpDisposable setDisposable:[[[TGMessageSearchSignals messageIdForPeerId:[self _og_ghostPeerId] date:timestamp] deliverOn:[SQueue mainQueue]] startWithNext:^(NSNumber *messageId)
+    {
+        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
+        if (strongSelf != nil)
+            [strongSelf->_companion navigateToMessageId:messageId.intValue scrollBackMessageId:0 forceUnseenMention:false animated:true];
+    }]];
 }
 
 - (void)unseenMentionsButtonPressed {
@@ -18354,12 +19328,6 @@ static CGFloat TGConversationKeyboardHeight(CGRect bounds, CGRect frame, bool is
 
 #pragma mark - Message reactions
 
-static void OGCommitStoredMessage(TGMessage *message, int64_t peerId, int32_t mid)
-{
-    NSArray *pendingUpdates = @[ [[TGDatabaseUpdateMessageWithMessage alloc] initWithPeerId:peerId messageId:mid message:message dispatchEdited:true] ];
-    [TGDatabaseInstance() transactionUpdateMessages:pendingUpdates updateConversationDatas:nil];
-}
-
 - (void)_og_compat_refreshRecentReactionMetadata
 {
     if (_didRefreshRecentReactions)
@@ -18427,85 +19395,9 @@ static void OGCommitStoredMessage(TGMessage *message, int64_t peerId, int32_t mi
     } completed:nil];
 }
 
-- (SSignal *)_og_compat_reactionCatalogSignal
-{
-    NSArray *knownEmojis = OGCachedGlobalReactionEmojis();
-    if (knownEmojis != nil)
-        return [SSignal single:knownEmojis];
-
-    TLRPCmessages_fetchReactionCatalog_manual *availabilityRequest = [TLRPCmessages_fetchReactionCatalog_manual new];
-    [availabilityRequest setHashValue:0];
-
-    return [[[TGTelegramNetworking instance] requestSignal:availabilityRequest] mapToSignal:^SSignal *(TLReactionCatalog_manual *result)
-    {
-        if (![result isKindOfClass:[TLReactionCatalog_manual class]] || result.activeEmojis == nil)
-            return [SSignal fail:[NSError errorWithDomain:@"TGReactionPolicy" code:1 userInfo:nil]];
-        NSArray *emojis = [result.activeEmojis copy];
-        OGStoreGlobalReactionEmojis(emojis);
-        return [SSignal single:emojis];
-    }];
-}
-
-- (SSignal *)_og_compat_fullChatSignalForPeerId:(int64_t)peerId
-{
-    TLInputPeer *resolvedPeer = [TGTelegraphInstance createInputPeerForConversation:peerId accessHash:[_companion requestAccessHash]];
-    if ([resolvedPeer isKindOfClass:[TLInputPeer$inputPeerChannel class]])
-    {
-        TLInputPeer$inputPeerChannel *channelPeer = (TLInputPeer$inputPeerChannel *)resolvedPeer;
-        TLInputChannel$inputChannel *channelRef = [[TLInputChannel$inputChannel alloc] init];
-        channelRef.channel_id = channelPeer.channel_id;
-        channelRef.access_hash = channelPeer.access_hash;
-        TLRPCchannels_getFullChannel$channels_getFullChannel *channelRequest = [[TLRPCchannels_getFullChannel$channels_getFullChannel alloc] init];
-        channelRequest.channel = channelRef;
-        return [[TGTelegramNetworking instance] requestSignal:channelRequest];
-    }
-    if ([resolvedPeer isKindOfClass:[TLInputPeer$inputPeerChat class]])
-    {
-        TLRPCmessages_getFullChat$messages_getFullChat *chatRequest = [[TLRPCmessages_getFullChat$messages_getFullChat alloc] init];
-        chatRequest.chat_id = ((TLInputPeer$inputPeerChat *)resolvedPeer).chat_id;
-        return [[TGTelegramNetworking instance] requestSignal:chatRequest];
-    }
-    return nil;
-}
-
-- (SSignal *)_og_compat_reactionSettingsSignal
-{
-    SSignal *fullChatSignal = [self _og_compat_fullChatSignalForPeerId:[_companion requestPeerId]];
-    if (fullChatSignal == nil)
-        return [SSignal single:[[TGChatReactionSettings alloc] initWithMode:TGChatReactionModeAll allowCustom:true emojis:@[] customEmojiIds:@[] limit:0 paidEnabled:false]];
-    return [fullChatSignal mapToSignal:^SSignal *(TLmessages_ChatFull *result)
-    {
-        TGChatReactionSettings *settings = OGReactionSettingsForFullChat(result.full_chat);
-        if (settings == nil)
-            return [SSignal fail:[NSError errorWithDomain:@"TGReactionPolicy" code:2 userInfo:nil]];
-        return [SSignal single:settings];
-    }];
-}
-
 - (SSignal *)_og_compat_reactionPolicySignal
 {
-    NSNumber *peerKey = @([_companion requestPeerId]);
-    OGReactionPolicy *cachedPolicy = OGCachedReactionPolicy(peerKey);
-    if (cachedPolicy != nil)
-        return [SSignal single:cachedPolicy];
-
-    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-    return [[[self _og_compat_reactionSettingsSignal] mapToSignal:^SSignal *(TGChatReactionSettings *settings)
-    {
-        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-        if (settings.mode != TGChatReactionModeAll)
-            return [SSignal single:[[OGReactionPolicy alloc] initWithSettings:settings catalog:@[]]];
-        if (strongSelf == nil)
-            return [SSignal fail:[NSError errorWithDomain:@"TGReactionPolicy" code:3 userInfo:nil]];
-        return [[strongSelf _og_compat_reactionCatalogSignal] map:^id(NSArray *catalog)
-        {
-            return [[OGReactionPolicy alloc] initWithSettings:settings catalog:catalog];
-        }];
-    }] map:^id(OGReactionPolicy *policy)
-    {
-        OGStoreReactionPolicy(peerKey, policy);
-        return policy;
-    }];
+    return [TGMessageReactions policyForPeerId:[_companion requestPeerId] accessHash:[_companion requestAccessHash]];
 }
 
 - (TGMessage *)_og_compat_reactionMessageWithId:(int32_t)messageId
@@ -18520,126 +19412,20 @@ static void OGCommitStoredMessage(TGMessage *message, int64_t peerId, int32_t mi
 
 - (void)_og_compat_toggleReaction:(NSString *)reaction messageId:(int32_t)messageId
 {
-    if (reaction.length == 0 || [TGMessageReactionItem isPaidReaction:reaction])
-        return;
-    TGMessage *message = [self _og_compat_reactionMessageWithId:messageId];
-    if (message == nil)
-        return;
-    [self _og_compat_setReactions:OGReactionsByToggling(OGMessageChosenReactions(message), reaction, OGReactionUserLimit()) messageId:messageId];
+    [self _og_compat_toggleReaction:reaction messageId:messageId flight:nil large:false];
 }
 
-- (void)_og_compat_applyConfirmedReactions:(NSArray *)reactions messageId:(int32_t)messageId
+- (void)_og_compat_toggleReaction:(NSString *)reaction messageId:(int32_t)messageId flight:(TGReactionFlightView *)flight large:(bool)large
 {
-    int64_t ownerPeerId = [_companion requestPeerId];
-    TGMessage *cachedMessage = [TGDatabaseInstance() loadMessageWithMid:messageId peerId:ownerPeerId];
-    if (cachedMessage == nil)
-        return;
-
-    NSArray *previousReactions = OGMessageChosenReactions(cachedMessage);
-    NSMutableArray *storedReactions = [[NSMutableArray alloc] init];
-    for (NSString *previousReaction in previousReactions)
-    {
-        if ([TGMessageReactionItem isPaidReaction:previousReaction])
-            [storedReactions addObject:previousReaction];
-    }
-    [storedReactions addObjectsFromArray:reactions];
-
-    NSString *updatedSummary = OGReactionSummaryByApplying(OGMessageDisplayedReactionSummary(cachedMessage), OGRegularReactions(previousReactions), reactions);
-    OGStoreReactionSummary(cachedMessage, updatedSummary, [TGMessageReactionItem valueWithChosenReactions:storedReactions]);
-    OGCommitStoredMessage(cachedMessage, ownerPeerId, messageId);
+    TGMessage *message = [self _og_compat_reactionMessageWithId:messageId];
+    if (message != nil && OGReactionIndexInList(OGMessageChosenReactions(message), reaction) == NSNotFound)
+        [TGReactionFlightView landReaction:reaction messageId:message.mid peerId:message.cid flight:flight hostView:self.navigationController.view ?: self.view];
+    [TGMessageReactions toggleReaction:reaction large:large message:message peerId:[_companion requestPeerId] accessHash:[_companion requestAccessHash]];
 }
 
 - (void)_og_compat_setReactions:(NSArray *)reactions messageId:(int32_t)messageId
 {
-    if (!(messageId > 0))
-        return;
-    bool adds = false;
-    if ([TGOnegramSettings boolForKey:TGOnegramSettingConfirmReactions])
-    {
-        TGMessage *message = [self _og_compat_reactionMessageWithId:messageId];
-        NSArray *current = message == nil ? @[] : OGMessageChosenReactions(message);
-        for (NSString *reaction in OGRegularReactions(reactions))
-        {
-            if (![current containsObject:reaction])
-                adds = true;
-        }
-    }
-    if (!adds)
-    {
-        [self _og_compat_performSetReactions:reactions messageId:messageId];
-        return;
-    }
-    OGConversationControllerBox *reference = _ogLifetimeBox;
-    [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"OnegramConfirm.Reaction") cancelButtonTitle:TGLocalized(@"Common.Cancel") okButtonTitle:TGLocalized(@"OnegramConfirm.Send") completionBlock:^(bool okButtonPressed)
-    {
-        if (okButtonPressed)
-            [OGConversationControllerFromBox(reference) _og_compat_performSetReactions:reactions messageId:messageId];
-    }];
-}
-
-- (void)_og_compat_performSetReactions:(NSArray *)reactions messageId:(int32_t)messageId
-{
-
-    NSArray *requestedReactions = OGRegularReactions(reactions);
-    if (requestedReactions.count != 0)
-        [TGOnegramGhostPolicy readHistoryOfPeerIdAfterInteraction:[_companion requestPeerId]];
-    TLRPCmessages_applyReaction_manual *reactionRequest = [TLRPCmessages_applyReaction_manual new];
-    reactionRequest.flags = requestedReactions.count == 0 ? 0 : (1 << 2);
-    reactionRequest.peer = [TGTelegraphInstance createInputPeerForConversation:[_companion requestPeerId] accessHash:[_companion requestAccessHash]];
-    reactionRequest.msg_id = messageId;
-    reactionRequest.reactions = requestedReactions;
-
-    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-    [[[[TGTelegramNetworking instance] requestSignal:reactionRequest] deliverOn:[SQueue mainQueue]] startWithNext:^(TLUpdates *confirmedUpdates)
-    {
-        if (confirmedUpdates != nil)
-            [[TGTelegramNetworking instance] addUpdates:confirmedUpdates];
-        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-        [strongSelf _og_compat_applyConfirmedReactions:requestedReactions messageId:messageId];
-        [strongSelf _og_compat_refreshReactionForMessageId:messageId];
-    } error:^(id error)
-    {
-        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-        if (strongSelf == nil)
-            return;
-        
-        NSString *errorType = [[TGTelegramNetworking instance] extractNetworkErrorType:error];
-        if ([errorType isEqualToString:@"REACTION_INVALID"] || [errorType isEqualToString:@"REACTIONS_TOO_MANY"])
-            OGDiscardReactionPolicies(@([strongSelf->_companion requestPeerId]));
-        
-        NSString *failureText = requestedReactions.count == 0 ? @"Не удалось убрать реакцию" : @"Не удалось отправить реакцию";
-        if (errorType.length != 0)
-            failureText = [NSString stringWithFormat:@"%@: %@", failureText, errorType];
-        [TGCustomAlertView presentAlertWithTitle:nil message:failureText cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
-    } completed:nil];
-}
-
-- (void)_og_compat_refreshReactionForMessageId:(int32_t)messageId
-{
-    int64_t chatPeerId = [_companion requestPeerId];
-    int64_t chatAccessHash = [_companion requestAccessHash];
-    TGDownloadMessage *singleRequest = [[TGDownloadMessage alloc] initWithPeerId:chatPeerId accessHash:chatAccessHash messageId:messageId];
-    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-    [[[[TGDownloadMessagesSignal downloadMessages:@[ singleRequest ]] take:1] deliverOn:[SQueue mainQueue]] startWithNext:^(NSArray *messages)
-    {
-        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-        if (strongSelf == nil)
-            return;
-
-        NSUInteger remoteIndex = messages.count == 0 ? NSNotFound : [messages indexOfObjectPassingTest:^BOOL(TGMessage *candidate, __unused NSUInteger index, __unused BOOL *stop)
-        {
-            return candidate.mid == messageId;
-        }];
-        TGMessage *cachedMessage = remoteIndex == NSNotFound ? nil : [TGDatabaseInstance() loadMessageWithMid:messageId peerId:chatPeerId];
-        if (cachedMessage == nil)
-            return;
-
-        TGMessage *remoteMessage = messages[remoteIndex];
-        OGStoreReactionSummary(cachedMessage, OGMessageDisplayedReactionSummary(remoteMessage), OGMessageChosenReactionValue(remoteMessage));
-        OGCommitStoredMessage(cachedMessage, chatPeerId, messageId);
-    } error:^(id error)
-    {
-    } completed:nil];
+    [TGMessageReactions setReactions:reactions large:false messageId:messageId message:[self _og_compat_reactionMessageWithId:messageId] peerId:[_companion requestPeerId] accessHash:[_companion requestAccessHash]];
 }
 
 - (void)_og_compat_presentCustomReactionPickerForMessageId:(int32_t)messageId
@@ -19074,6 +19860,16 @@ static void OGCommitStoredMessage(TGMessage *message, int64_t peerId, int32_t mi
             {
                 if (menuMessageItem != nil)
                     [self _og_saveMusicOfMessageToProfile:menuMessageItem->_message];
+            }
+            else if ([menuAction isEqualToString:@"saveNotificationSound"])
+            {
+                if (menuMessageItem != nil)
+                    [self _og_saveNotificationSoundOfMessage:menuMessageItem->_message];
+            }
+            else if ([menuAction isEqualToString:@"remind"])
+            {
+                if (menuMessageItem != nil)
+                    [TGReminderMenu presentForMessageIds:[self _og_messageIdsGroupedWithMessage:menuMessageItem->_message] peerId:menuMessageItem->_message.cid inView:self.view];
             }
             else if ([menuAction isEqualToString:@"saveToGallery"])
             {
@@ -20015,29 +20811,14 @@ static void OGCommitStoredMessage(TGMessage *message, int64_t peerId, int32_t mi
 }
 
 - (void)searchBarCalendarPressed {
-    OGConversationControllerBox *weakSelf = _ogLifetimeBox;
-    _pickerSheet = [[TGPickerSheet alloc] initWithDateSelection:^(NSTimeInterval date) {
-        TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-        if (strongSelf != nil) {
-            int64_t peerId = ((TGGenericModernConversationCompanion *)strongSelf->_companion).conversationId;
-            [_requestDateJumpDisposable setDisposable:[[TGMessageSearchSignals messageIdForPeerId:peerId date:(int32_t)date] startWithNext:^(NSNumber *nMessageId) {
-                TGModernConversationController *strongSelf = OGConversationControllerFromBox(weakSelf);
-                if (strongSelf != nil) {
-                    [strongSelf->_companion navigateToMessageId:[nMessageId intValue] scrollBackMessageId:0 forceUnseenMention:false animated:true];
-                }
-            }]];
-            
-        }
-    } banTimeout:false];
-    _pickerSheet.emptyValue = @"";
-    
-    if (TGAppDelegateInstance.rootController.currentSizeClass == UIUserInterfaceSizeClassCompact) {
-        [_pickerSheet show];
-    } else {
-        if (_customInputPanel != nil) {
-            [_pickerSheet showFromRect:[_customInputPanel convertRect:_customInputPanel.bounds toView:self.view] inView:self.view];
-        }
+    int32_t visibleDate = 0;
+    for (TGModernCollectionCell *cell in [_collectionView visibleCells])
+    {
+        TGMessageModernConversationItem *item = cell.boundItem;
+        if (item != nil)
+            visibleDate = MAX(visibleDate, (int32_t)item->_message.date);
     }
+    [self _presentCalendarWithInitialTimestamp:visibleDate];
 }
 
 - (void)searchBarSearchByNamePressed {
@@ -21559,6 +22340,14 @@ static void OGCommitStoredMessage(TGMessage *message, int64_t peerId, int32_t mi
 
 - (void)backPressed {
     [self.navigationController popViewControllerAnimated:true];
+}
+
+- (bool)allowsFullWidthPopGestureAtPoint:(CGPoint)point
+{
+    if (_isRecording || _editingMode || _companion.previewMode || _inputTextPanel.isCustomKeyboardExpanded)
+        return false;
+    CGFloat messagesBottom = _currentInputPanel == nil ? CGRectGetMaxY(_collectionView.frame) : CGRectGetMinY(_currentInputPanel.frame);
+    return CGRectContainsPoint(_collectionView.frame, point) && point.y < messagesBottom;
 }
 
 - (void)endEditing

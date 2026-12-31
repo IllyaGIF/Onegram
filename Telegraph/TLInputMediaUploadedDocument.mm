@@ -68,7 +68,7 @@
 
 - (int32_t)TLconstructorSignature
 {
-    return 0x23ab23d2;
+    return (self.flags & (1 << 2)) != 0 ? (int32_t)0xa8763ab5 : (int32_t)0x23ab23d2;
 }
 
 - (int32_t)TLconstructorName

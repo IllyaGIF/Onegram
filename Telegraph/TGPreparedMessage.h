@@ -31,6 +31,7 @@
 @property (nonatomic) int32_t targetMessageId;
 
 @property (nonatomic) int32_t messageLifetime;
+@property (nonatomic) bool hasMediaSpoiler;
 
 @property (nonatomic, strong) TGMessage *replyMessage;
 @property (nonatomic, strong) NSString *replyQuoteText;

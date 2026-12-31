@@ -50,6 +50,8 @@
 #import "TGMaskStickersSignals.h"
 #import "TGRecentGifsSignal.h"
 #import "TGEmojiSuggestions.h"
+#import "TGEmojiGroupsSignals.h"
+#import "TGEmojiGroupsView.h"
 
 #import "TGLegacyComponentsContext.h"
 
@@ -61,6 +63,7 @@
 
 static const CGFloat preloadInset = 160.0f;
 static const CGFloat gifInset = 128.0f;
+static const CGFloat groupsPanelHeight = 40.0f;
 
 static id TGStickerKeyboardItemAtIndex(NSArray *items, NSInteger index)
 {
@@ -166,6 +169,8 @@ typedef enum {
     
     TGStickerKeyboardViewMode _mode;
     TGCustomEmojiKeyboardView *_customEmojiView;
+    bool _customEmojiSearchActive;
+    TGEmojiGroupsView *_searchGroupsView;
     
     bool _ignoreSetSection;
     
@@ -324,12 +329,22 @@ typedef enum {
             _searchCollectionView.showsVerticalScrollIndicator = false;
             _searchCollectionView.alwaysBounceVertical = true;
             _searchCollectionView.delaysContentTouches = false;
-            _searchCollectionView.contentInset = UIEdgeInsetsMake(preloadInset, 0.0f, preloadInset, 0.0f);
+            _searchCollectionView.contentInset = UIEdgeInsetsMake(preloadInset + groupsPanelHeight, 0.0f, preloadInset, 0.0f);
             [_searchCollectionView registerClass:[TGAnimatedStickerCollectionViewCell class] forCellWithReuseIdentifier:@"TGStickerCollectionViewCell"];
             [_searchCollectionView registerClass:[TGTrendingStickerPackKeyboardCell class] forCellWithReuseIdentifier:@"TGTrendingStickerPackKeyboardCell"];
             [_searchCollectionView registerClass:[TGStickerCollectionHeader class] forSupplementaryViewOfKind:PSTCollectionElementKindSectionHeader withReuseIdentifier:@"TGStickerCollectionHeader"];
             [_searchWrapperView addSubview:_searchCollectionView];
             _searchVisibleCollectionReusableHeaderViews = TGWeakValueMapTable();
+            
+            _searchGroupsView = [[TGEmojiGroupsView alloc] initWithKind:TGEmojiGroupsKindStickers];
+            _searchGroupsView.backgroundColor = self.backgroundColor;
+            __weak TGStickerKeyboardView *weakSearchSelf = self;
+            _searchGroupsView.groupSelected = ^(TGEmojiGroup *group)
+            {
+                __strong TGStickerKeyboardView *strongSelf = weakSearchSelf;
+                [strongSelf searchGroupSelected:group];
+            };
+            [_searchWrapperView addSubview:_searchGroupsView];
             
             _searchMaskView = [[UIImageView alloc] init];
             [_searchWrapperView addSubview:_searchMaskView];
@@ -557,8 +572,11 @@ typedef enum {
     _customEmojiView.presentation = presentation;
     self.backgroundColor = presentation.pallete.chatInputKeyboardBackgroundColor;
     _searchWrapperView.backgroundColor = self.backgroundColor;
+    _searchGroupsView.backgroundColor = self.backgroundColor;
+    _searchGroupsView.iconColor = presentation.pallete.chatInputKeyboardHeaderColor;
+    _searchGroupsView.selectionColor = [presentation.pallete.chatInputKeyboardHeaderColor colorWithAlphaComponent:0.25f];
     _topStripe.backgroundColor = presentation.pallete.chatInputKeyboardBorderColor;
-    _topStripe.hidden = [TGPresentation currentStyle];
+    _topStripe.hidden = [TGPresentation floatingStyle];
     
     _stickersPlaceholderImageView.image = presentation.images.chatStickersPlaceholderImage;
     _stickersPlaceholderLabel.textColor = presentation.pallete.chatInputButtonColor;
@@ -1059,7 +1077,7 @@ typedef enum {
 
 - (void)layoutForSize:(CGSize)size
 {
-    if (!_collectionView.blockScrolling)
+    if (!_collectionView.blockScrolling && !_customEmojiSearchActive)
     {
         _tabPanel.frame = CGRectMake(0.0f, 0.0f, size.width, _tabPanel.frame.size.height);
         [self setMaskWithTabPanelOffset:_tabPanel.frame.origin.y];
@@ -1069,7 +1087,8 @@ typedef enum {
     CGFloat width = size.width - _safeAreaInset.left - _safeAreaInset.right;
     
     _searchBar.frame = CGRectMake(0.0f, -50.0f, width, [_searchBar baseHeight]);
-    _searchMaskView.frame = CGRectMake(0.0f, 0.0, self.frame.size.width, 10.0f);
+    _searchGroupsView.frame = CGRectMake(0.0f, 0.0f, width, groupsPanelHeight);
+    _searchMaskView.frame = CGRectMake(0.0f, groupsPanelHeight, self.frame.size.width, 10.0f);
     
     [self layoutPagesForSize:size];
     [_collectionLayout invalidateLayout];
@@ -3027,8 +3046,40 @@ typedef enum {
         if (strongSelf != nil && strongSelf->_customEmojiSelected != nil)
             strongSelf->_customEmojiSelected(item, image);
     };
+    _customEmojiView.searchActivityChanged = ^(bool active)
+    {
+        __strong TGStickerKeyboardView *strongSelf = weakSelf;
+        [strongSelf customEmojiSearchActivityChanged:active];
+    };
     [self insertSubview:_customEmojiView belowSubview:_tabPanel];
     [self layoutPagesForSize:self.bounds.size];
+}
+
+- (void)customEmojiSearchActivityChanged:(bool)active
+{
+    if (_customEmojiSearchActive == active)
+        return;
+    _customEmojiSearchActive = active;
+    _searchActive = active;
+    [UIView animateWithDuration:0.3 animations:^
+    {
+        CGRect frame = _tabPanel.frame;
+        frame.origin.y = active ? -_tabPanel.frame.size.height : 0.0f;
+        _tabPanel.frame = frame;
+        [self setMaskWithTabPanelOffset:_tabPanel.frame.origin.y];
+        _customEmojiView.contentInset = UIEdgeInsetsMake(active ? 0.0f : _tabPanel.frame.size.height, 0.0f, 0.0f, 0.0f);
+    }];
+    if (active)
+    {
+        _autorotationWasEnabled = [TGViewController autorotationAllowed];
+        [TGViewController disableAutorotation];
+    }
+    else if (_autorotationWasEnabled)
+        [TGViewController enableAutorotation];
+    if (self.requestedCollapse != nil)
+        self.requestedCollapse(active);
+    if (self.requestedExpand != nil)
+        self.requestedExpand(active);
 }
 
 - (void)layoutPagesForSize:(CGSize)size
@@ -3278,13 +3329,15 @@ typedef enum {
     _expanded = expanded;
     [_tabPanel setExpanded:expanded];
     
-    if (!_collectionView.blockScrolling)
+    if (!_collectionView.blockScrolling && !_customEmojiSearchActive)
     {
         _tabPanel.frame = CGRectMake(_tabPanel.frame.origin.x, 0.0f, _tabPanel.frame.size.width, _tabPanel.frame.size.height);
         [self setMaskWithTabPanelOffset:_tabPanel.frame.origin.y];
     }
     
-    if (_searchBar != nil)
+    if (!expanded && _customEmojiSearchActive)
+        [_customEmojiView endSearch];
+    else if (_searchBar != nil)
     {
         if (!expanded)
             [self searchEnded];
@@ -3372,6 +3425,7 @@ typedef enum {
         self.requestedExpand(true);
  
     _searchWrapperView.hidden = false;
+    [_searchGroupsView loadIfNeeded];
     
     return true;
 }
@@ -3389,6 +3443,8 @@ typedef enum {
 {
     if (!searchBar.maybeCustomTextField.isFirstResponder)
         return;
+    
+    [_searchGroupsView clearSelection];
     
     SSignal *signal = [SSignal complete];
     if ([searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0)
@@ -3414,6 +3470,51 @@ typedef enum {
     
     if (self.requestedExpand != nil)
         self.requestedExpand(false);
+}
+
+- (void)searchGroupSelected:(TGEmojiGroup *)group
+{
+    [_queryDisposable setDisposable:nil];
+    [_searchBar setText:@""];
+    if (group == nil)
+    {
+        [self setSearchQuery:nil];
+        return;
+    }
+    if ([_searchBar isFirstResponder])
+        [_searchBar resignFirstResponder];
+    [_searchCollectionView setContentOffset:CGPointMake(0.0f, -_searchCollectionView.contentInset.top) animated:false];
+    _searchEmojiQuery = nil;
+    [_searchEmojiStickers set:[SSignal single:nil]];
+    _searchBar.showActivity = true;
+    __weak TGStickerKeyboardView *weakSelf = self;
+    void (^applyStickers)(NSArray *) = ^(NSArray *stickers)
+    {
+        __strong TGStickerKeyboardView *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_searchBar.showActivity = false;
+        NSArray *packs = @[];
+        if (stickers.count != 0)
+            packs = @[[[TGStickerPack alloc] initWithPackReference:nil title:nil stickerAssociations:nil documents:stickers packHash:0 hidden:false isMask:false isFeatured:false installedDate:0]];
+        [strongSelf setSearchLocalStickerPacks:packs remoteStickerPacks:@[]];
+    };
+    [_searchDisposable setDisposable:[[[TGEmojiGroupsSignals stickersInGroup:group] deliverOn:[SQueue mainQueue]] startWithNext:^(NSArray *stickers)
+    {
+        applyStickers(stickers);
+    } error:^(__unused id error)
+    {
+        applyStickers(@[]);
+    } completed:nil]];
+}
+
+- (SSignal *)foundStickersForQuery:(NSString *)query emoticons:(NSArray *)emoticons
+{
+    SSignal *found = [[TGEmojiGroupsSignals stickersForQuery:query emoticons:emoticons] catch:^SSignal *(__unused id error)
+    {
+        return [SSignal single:@[]];
+    }];
+    return [[SSignal single:@[]] then:found];
 }
 
 - (void)setSearchQuery:(NSString *)query
@@ -3529,14 +3630,12 @@ typedef enum {
                 [strongSelf->_searchEmojiStickers set:[TGStickersSignals stickersForEmojis:emojis includeRemote:true updateRemoteCached:false]];
             }
             
+            SSignal *foundStickers = [strongSelf foundStickersForQuery:query emoticons:emojis];
             SSignal *signal = [[[strongSelf->_searchEmojiStickers.signal filter:^bool(id value) {
                 return value != nil;
             }] take:1] mapToSignal:^SSignal *(NSDictionary *emojiResults)
             {
-                return [[TGStickersSignals searchStickersWithQuery:query] map:^id(NSDictionary *searchResults)
-                {
-                    return @[ emojiResults, searchResults ];
-                }];
+                return [SSignal combineSignals:@[ [SSignal single:emojiResults], foundStickers, [TGStickersSignals searchStickersWithQuery:query] ]];
             }];
             
             [strongSelf->_searchDisposable setDisposable:[[[signal deliverOn:[SQueue mainQueue]] onDispose:^
@@ -3553,8 +3652,11 @@ typedef enum {
                     NSDictionary *searchResults = next.lastObject;
                     
                     NSMutableArray *localPacks = [[NSMutableArray alloc] init];
+                    NSMutableSet *displayedStickerIds = [[NSMutableSet alloc] init];
                     for (NSDictionary *set in emojiResults[@"emojis"])
                     {
+                        for (TGDocumentMediaAttachment *sticker in set[@"documents"])
+                            [displayedStickerIds addObject:@(sticker.documentId)];
                         NSString *emoji = set[@"emoji"];
                         NSArray *stickers = set[@"documents"];
                         if (stickers.count == 0)
@@ -3563,6 +3665,15 @@ typedef enum {
                         TGStickerPack *pack = [[TGStickerPack alloc] initWithPackReference:nil title:emoji stickerAssociations:nil documents:stickers packHash:0 hidden:false isMask:false isFeatured:false installedDate:0];
                         [localPacks addObject:pack];
                     }
+                    
+                    NSMutableArray *foundStickers = [[NSMutableArray alloc] init];
+                    for (TGDocumentMediaAttachment *sticker in next[1])
+                    {
+                        if (![displayedStickerIds containsObject:@(sticker.documentId)])
+                            [foundStickers addObject:sticker];
+                    }
+                    if (foundStickers.count != 0)
+                        [localPacks addObject:[[TGStickerPack alloc] initWithPackReference:nil title:nil stickerAssociations:nil documents:foundStickers packHash:0 hidden:false isMask:false isFeatured:false installedDate:0]];
                     
                     [localPacks addObjectsFromArray:searchResults[@"local"]];
                     [strongSelf setSearchLocalStickerPacks:localPacks remoteStickerPacks:searchResults[@"remote"]];
@@ -3590,6 +3701,7 @@ typedef enum {
 - (void)searchEnded
 {
     _searchActive = false;
+    [_searchGroupsView clearSelection];
     _searchWrapperView.hidden = true;
     [self setNeedsStickerAnimationUpdate];
     

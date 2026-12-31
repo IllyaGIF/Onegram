@@ -404,11 +404,7 @@ static UIImage *TGClassicIOS6AvatarPlaceholder(NSDictionary *args, CGSize size)
         UIGraphicsEndImageContext();
         
         if (image != nil)
-        {
-            TG_SYNCHRONIZED_BEGIN(imageCache);
-            [TGPlaceholderImageDataSource imageCache][[self cacheKeyForArgs:args]] = image;
-            TG_SYNCHRONIZED_END(imageCache);
-        }
+            return [self rememberPlaceholder:image forArgs:args];
     }
     else if ([type isEqualToString:@"group-avatar"])
     {
@@ -452,11 +448,7 @@ static UIImage *TGClassicIOS6AvatarPlaceholder(NSDictionary *args, CGSize size)
         UIGraphicsEndImageContext();
         
         if (image != nil)
-        {
-            TG_SYNCHRONIZED_BEGIN(imageCache);
-            [TGPlaceholderImageDataSource imageCache][[self cacheKeyForArgs:args]] = image;
-            TG_SYNCHRONIZED_END(imageCache);
-        }
+            return [self rememberPlaceholder:image forArgs:args];
     }
     else if ([type isEqualToString:@"saved-messages"])
     {
@@ -503,11 +495,7 @@ static UIImage *TGClassicIOS6AvatarPlaceholder(NSDictionary *args, CGSize size)
         UIGraphicsEndImageContext();
         
         if (image != nil)
-        {
-            TG_SYNCHRONIZED_BEGIN(imageCache);
-            [TGPlaceholderImageDataSource imageCache][[self cacheKeyForArgs:args]] = image;
-            TG_SYNCHRONIZED_END(imageCache);
-        }
+            return [self rememberPlaceholder:image forArgs:args];
     }
     
     return nil;

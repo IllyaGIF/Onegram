@@ -16,6 +16,9 @@
 #import "TGButtonCollectionItem.h"
 #import "TGCommentCollectionItem.h"
 #import "TGSwitchCollectionItem.h"
+#import "TGVariantCollectionItem.h"
+#import "TGSecretChatMaps.h"
+#import "TGBotListSettingsController.h"
 
 #import "TGCustomAlertView.h"
 #import "TGCustomActionSheet.h"
@@ -26,6 +29,7 @@
 @interface TGPrivateDataSettingsController () <ASWatcher>
 {
     TGSwitchCollectionItem *_linkPreviewsItem;
+    TGVariantCollectionItem *_mapPreviewsItem;
     TGButtonCollectionItem *_resetContactsItem;
     TGSwitchCollectionItem *_syncContactsItem;
     
@@ -37,6 +41,7 @@
     SMetaDisposable *_deleteDraftsDisposable;
     
     TGShareSheetWindow *_attachmentSheetWindow;
+    TGCollectionMenuSection *_botsSection;
 }
 
 @property (nonatomic, strong) ASHandle *actionHandle;
@@ -99,6 +104,13 @@
                                                                                                        ]];
         [self.menuSections addSection:secretChatsSection];
         
+        _mapPreviewsItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"SecretChatMaps.Title") variant:[TGSecretChatMaps titleForSource:[TGSecretChatMaps source]] action:@selector(mapPreviewsPressed)];
+        _mapPreviewsItem.deselectAutomatically = true;
+        [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
+            _mapPreviewsItem,
+            [[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"SecretChatMaps.Info")]
+        ]]];
+        
         _recentPeersDisposables = [[SDisposableSet alloc] init];
         SSignal *updatedRecentPeers = [[TGRecentPeersSignals updateRecentPeers] mapToSignal:^SSignal *(__unused id next) {
             return [SSignal complete];
@@ -130,6 +142,39 @@
     [_recentPeersDisposables dispose];
     [_toggleRecentPeersDisposable dispose];
     [_deleteDraftsDisposable dispose];
+}
+
+- (void)viewWillAppear:(BOOL)animated
+{
+    [super viewWillAppear:animated];
+    [self updateBotsSection];
+}
+
+- (void)updateBotsSection
+{
+    bool hasBots = [TGBotListSettingsController configurableBots].count != 0;
+    if (hasBots == (_botsSection != nil))
+        return;
+    if (hasBots)
+    {
+        TGVariantCollectionItem *botsItem = [[TGVariantCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.BotListSettings") variant:nil action:@selector(botListPressed)];
+        botsItem.deselectAutomatically = true;
+        _botsSection = [[TGCollectionMenuSection alloc] initWithItems:@[botsItem]];
+        [self.menuSections addSection:_botsSection];
+    }
+    else
+    {
+        NSUInteger sectionIndex = [self.menuSections.sections indexOfObject:_botsSection];
+        if (sectionIndex != NSNotFound)
+            [self.menuSections deleteSection:sectionIndex];
+        _botsSection = nil;
+    }
+    [self.collectionView reloadData];
+}
+
+- (void)botListPressed
+{
+    [self.navigationController pushViewController:[[TGBotListSettingsController alloc] init] animated:true];
 }
 
 - (void)actionStageActionRequested:(NSString *)action options:(id)options
@@ -174,6 +219,22 @@
             }
         }
     }
+}
+
+- (void)mapPreviewsPressed
+{
+    NSArray *actions = @[
+        [[TGActionSheetAction alloc] initWithTitle:[TGSecretChatMaps titleForSource:TGSecretChatMapSourceOpenStreetMap] action:@"openStreetMap"],
+        [[TGActionSheetAction alloc] initWithTitle:[TGSecretChatMaps titleForSource:TGSecretChatMapSourceNone] action:@"none"],
+        [[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]
+    ];
+    [[[TGCustomActionSheet alloc] initWithTitle:TGLocalized(@"SecretChatMaps.Title") actions:actions actionBlock:^(TGPrivateDataSettingsController *target, NSString *action)
+    {
+        if ([action isEqualToString:@"cancel"])
+            return;
+        [TGSecretChatMaps setSource:[action isEqualToString:@"openStreetMap"] ? TGSecretChatMapSourceOpenStreetMap : TGSecretChatMapSourceNone];
+        target->_mapPreviewsItem.variant = [TGSecretChatMaps titleForSource:[TGSecretChatMaps source]];
+    } target:self] showInView:self.view];
 }
 
 - (void)clearPaymentsDataWithShipping:(bool)shipping payment:(bool)payment {

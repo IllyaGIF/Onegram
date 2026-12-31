@@ -21,6 +21,7 @@ namespace {
 
 u32 g_timebaseNumerator = 0;
 u32 g_timebaseDenominator = 0;
+u64 g_timebaseReciprocal = 0;
 
 void loadTimebase(u32& numerator, u32& denominator)
 {
@@ -31,10 +32,28 @@ void loadTimebase(u32& numerator, u32& denominator)
     }
     mach_timebase_info_data_t info;
     mach_timebase_info(&info);
+    const u64 ticks = info.denom ? info.denom * static_cast<u64>(1000) : 1000;
     numerator = info.denom ? info.numer : 1;
-    denominator = info.denom ? info.denom * 1000 : 1000;
+    u64 divisor = ticks, remainder = numerator;
+    while (remainder) {
+        const u64 next = divisor % remainder;
+        divisor = remainder;
+        remainder = next;
+    }
+    numerator = static_cast<u32>(numerator / divisor);
+    denominator = static_cast<u32>(ticks / divisor);
+    g_timebaseReciprocal = ~static_cast<u64>(0) / denominator + 1;
     __atomic_store_n(&g_timebaseNumerator, numerator, __ATOMIC_RELAXED);
     __atomic_store_n(&g_timebaseDenominator, denominator, __ATOMIC_RELEASE);
+}
+
+u64 multiplyHigh(u64 left, u64 right)
+{
+    const u32 leftLow = static_cast<u32>(left), leftHigh = static_cast<u32>(left >> 32);
+    const u32 rightLow = static_cast<u32>(right), rightHigh = static_cast<u32>(right >> 32);
+    const u64 carried = (static_cast<u64>(leftLow) * rightLow >> 32) + static_cast<u64>(leftHigh) * rightLow;
+    const u64 middle = static_cast<u64>(leftLow) * rightHigh + static_cast<u32>(carried);
+    return static_cast<u64>(leftHigh) * rightHigh + (carried >> 32) + (middle >> 32);
 }
 
 }
@@ -44,11 +63,11 @@ u64 monotonicMicroseconds()
     u32 numerator;
     u32 denominator;
     loadTimebase(numerator, denominator);
-    u64 ticks = mach_absolute_time();
-    if (numerator == 1)
-        return ticks / denominator;
-    u64 whole = ticks / denominator;
-    u64 remainder = ticks % denominator;
+    const u64 ticks = mach_absolute_time();
+    if (MH_LIKELY(numerator == 1))
+        return multiplyHigh(ticks, g_timebaseReciprocal);
+    const u64 whole = ticks / denominator;
+    const u64 remainder = ticks % denominator;
     return whole * numerator + remainder * numerator / denominator;
 }
 

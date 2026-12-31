@@ -21,9 +21,12 @@ public:
     bool isPending() const { return m_pending; }
     void present();
     void setViewportScroll(float x, float y);
+    void setRevealedHeight(float height);
     bool setScrollOffset(mh::u64 scroller, float x, float y);
     void finishScroll(mh::u64 scroller, mh::u32 pan);
     mh::page::TouchDecision decidePan(const mh::page::TouchQuery& query) const;
+    bool holdsX() const { return m_touchMap && m_touchMap->holdsX; }
+    bool holdsY() const { return m_touchMap && m_touchMap->holdsY; }
 
 private:
     bool scrollPosition(mh::u64 scroller, float& x, float& y) const override;
@@ -48,6 +51,8 @@ private:
         mh::Ref<mh::paint::SurfaceAnimation> animation;
         mh::paint::ScrollBinding binding;
         bool attached { false };
+        mh::Ref<mh::image::LiveSurface> live;
+        mh::u32 backdrop { 0 };
     };
 
     struct ScrollOverride {
@@ -91,6 +96,7 @@ private:
     mh::Vector<ScrollOverride> m_scrolls;
     mh::PlanePoint m_viewportScroll { 0, 0 };
     bool m_viewportKnown { false };
+    float m_revealedHeight { 0 };
     mh::u32 m_finishedPan { 0 };
     float m_scale { 1 };
     int m_tileSize { 256 };

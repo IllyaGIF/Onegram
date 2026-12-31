@@ -6,13 +6,19 @@
 @interface TGOnegramGeneralSettingsController : TGOnegramSettingsController
 @end
 
-@interface TGOnegramChatListSettingsController : TGOnegramSettingsController
+@interface TGOnegramAppearanceSettingsController : TGOnegramSettingsController
 @end
 
-@interface TGOnegramMessagesSettingsController : TGOnegramSettingsController
+@interface TGOnegramChatsSettingsController : TGOnegramSettingsController
 @end
 
-@interface TGOnegramTranslatorSettingsController : TGOnegramSettingsController
+@interface TGOnegramMessageMenuSettingsController : TGOnegramSettingsController
+@end
+
+@interface TGOnegramOtherSettingsController : TGOnegramSettingsController
+@end
+
+@interface TGOnegramAISettingsController : TGOnegramSettingsController
 @end
 
 @interface TGOnegramTabBarSettingsController : TGOnegramSettingsController
@@ -52,6 +58,11 @@ extern "C" {
 NSArray *TGOnegramDoubleTapActions(bool outgoing);
 NSArray *TGOnegramMenuActionIdentifiers(void);
 NSArray *TGOnegramMenuExtraActionIdentifiers(void);
+
+NSArray *TGOnegramSettingsSearchPageNames(void);
+bool TGOnegramSettingsPageHasSearchableItems(NSString *name);
+TGOnegramSettingsController *TGOnegramSettingsPageNamed(NSString *name);
+TGOnegramSettingsController *TGOnegramSettingsPageForLinkAlias(NSString *linkAlias);
 
 #ifdef __cplusplus
 }

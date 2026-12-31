@@ -24,6 +24,7 @@ Copyright (c) 2014-2017 John Preston, https://desktop.telegram.org
 #include "emoji_suggestions_data.h"
 
 #include <map>
+#include <dispatch/dispatch.h>
 
 namespace Ui {
 namespace Emoji {
@@ -6308,10 +6309,7 @@ std::map<internal::checksum, const Replacement*> &ReplacementsHash = *new std::m
 
 }
 
-void InitReplacements() {
-	if (!Replacements.empty()) {
-		return;
-	}
+static void FillReplacements(void *) {
 	auto data = ReplacementData;
 	auto takeString = [&data](int size) {
 		auto result = utf16string(data, size);
@@ -6352,15 +6350,19 @@ void InitReplacements() {
 	}
 }
 
+void InitReplacements() {
+	static dispatch_once_t once;
+	dispatch_once_f(&once, 0, &FillReplacements);
+}
+
 const std::vector<const Replacement*> *GetReplacements(utf16char first) {
-	if (ReplacementsMap.empty()) {
-		InitReplacements();
-	}
+	InitReplacements();
 	auto it = ReplacementsMap.find(first);
 	return (it == ReplacementsMap.end()) ? 0 : &it->second;
 }
 
 utf16string GetReplacementEmoji(utf16string replacement) {
+	InitReplacements();
 	auto code = internal::countChecksum(replacement.data(), replacement.size() * sizeof(utf16char));
 	auto it = ReplacementsHash.find(code);
 	return (it == ReplacementsHash.end()) ? utf16string() : it->second->emoji;

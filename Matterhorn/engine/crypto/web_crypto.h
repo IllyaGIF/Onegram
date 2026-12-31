@@ -1,9 +1,9 @@
 #pragma once
 
-struct JSContext;
+#include "js/js.h"
 
 namespace mh::crypto {
 
-bool installWebCrypto(JSContext* context);
+bool installWebCrypto(js::Context* context, js::Value platform, bool secure);
 
 }

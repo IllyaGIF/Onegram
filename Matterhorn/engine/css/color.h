@@ -10,6 +10,7 @@ struct ColorContext {
 };
 
 bool namedColor(StringView name, u32& rgba);
+StringView writtenColorName(const Value& value);
 bool parseColorToSrgb(StringView source, u32& rgba);
 bool isSystemColor(Keyword keyword);
 u32 systemColor(Keyword keyword, bool dark);

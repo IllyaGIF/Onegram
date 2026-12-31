@@ -406,13 +406,15 @@ static inline int TGModernConversationStatusFlags(TGMessageModernConversationIte
     return [item deliveryStatusFlags] & ~assignedStatusFlags;
 }
 
+static const NSInteger TGModernConversationTopItemZIndex = 1 << 20;
+
 static inline NSInteger TGModernConversationAlbumItemZIndex(int position, NSInteger itemIndex, NSInteger albumCount)
 {
     int leadingCorner = TGMessageGroupPositionTop | TGMessageGroupPositionLeft;
     NSInteger depth = itemIndex;
     if ((position & leadingCorner) == leadingCorner)
         depth += albumCount;
-    return NSIntegerMax - depth;
+    return TGModernConversationTopItemZIndex - depth;
 }
 
 static inline CGFloat addDate(CGFloat currentHeight, CGFloat containerWidth, int date, CGFloat height, std::vector<TGDecorationViewAttrubutes> *pAttributes)
@@ -868,14 +870,14 @@ static inline CGFloat addUnreadHeader(CGFloat currentHeight, CGFloat containerWi
             {
                 TGModernConversationPreparedFrame &frame = preparedLayout->_frames[(NSUInteger)index];
                 frame.frame = CGRectMake(0, currentHeight, itemSize.width, itemSize.height);
-                frame.zIndex = NSIntegerMax - index;
+                frame.zIndex = TGModernConversationTopItemZIndex - index;
                 frame.valid = true;
             }
             if (collectAttributes)
             {
                 PSUICollectionViewLayoutAttributes *attributes = [PSUICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:TGModernConversationLayoutIndexPath(index)];
                 attributes.frame = CGRectMake(0, currentHeight, itemSize.width, itemSize.height);
-                attributes.zIndex = NSIntegerMax - index;
+                attributes.zIndex = TGModernConversationTopItemZIndex - index;
                 [layoutAttributes addObject:attributes];
             }
         

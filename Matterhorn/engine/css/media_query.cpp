@@ -161,7 +161,13 @@ bool consumeFeatureValue(ValueStream& stream, FeatureType type, Value& value)
     switch (type) {
     case FeatureType::Length: {
         LengthOptions options;
-        return consumeLength(stream, value, options);
+        if (consumeLength(stream, value, options))
+            return true;
+        Value zero;
+        if (!consumeNumber(stream, zero) || zero.kind != ValueKind::Number || zero.number != 0)
+            return false;
+        value = Value::dimension(0, Unit::Px);
+        return true;
     }
     case FeatureType::Ratio:
         return consumeRatio(stream, value);
@@ -382,6 +388,20 @@ const Condition* parseStyleQuery(ValueStream& inner)
     return condition;
 }
 
+bool isAnyValue(const TokenList& tokens, TokenRange range)
+{
+    for (u32 index = range.begin; index < range.end;) {
+        const Token& token = tokens[index];
+        if (token.type == TokenType::BadString || token.type == TokenType::BadUrl || token.type == TokenType::RightParen
+            || token.type == TokenType::RightBracket || token.type == TokenType::RightBrace)
+            return false;
+        if (token.opensBlock() && !isAnyValue(tokens, TokenRange { index + 1, token.match < range.end ? token.match : range.end }))
+            return false;
+        index = token.opensBlock() ? (token.match < range.end ? token.match + 1 : range.end) : index + 1;
+    }
+    return true;
+}
+
 const Condition* parseInParens(ValueStream& stream, ConditionDomain domain)
 {
     const Token& token = stream.peek();
@@ -397,7 +417,7 @@ const Condition* parseInParens(ValueStream& stream, ConditionDomain domain)
         const Condition* feature = parseFeature(inner, domain);
         if (feature)
             return feature;
-        return makeCondition(arena, ConditionKind::False);
+        return isAnyValue(stream.tokens(), stream.blockContents(token)) ? makeCondition(arena, ConditionKind::False) : nullptr;
     }
     if (token.type == TokenType::Function) {
         stream.next();
@@ -411,13 +431,52 @@ const Condition* parseInParens(ValueStream& stream, ConditionDomain domain)
             if (nested && nestedStream.atEnd())
                 return nested;
         }
-        return makeCondition(arena, ConditionKind::False);
+        return isAnyValue(stream.tokens(), stream.blockContents(token)) ? makeCondition(arena, ConditionKind::False) : nullptr;
     }
     return nullptr;
 }
 
+double lengthToPixels(const Value& value, const MediaEnvironment& environment, const ContainerDimensions* sizes);
+
+struct LengthContext {
+    const MediaEnvironment& environment;
+    const ContainerDimensions* sizes;
+};
+
+double calcLeaf(const Value& leaf, const void* context)
+{
+    const auto& lengths = *static_cast<const LengthContext*>(context);
+    return lengthToPixels(leaf, lengths.environment, lengths.sizes);
+}
+
+double calcToPixels(const Value& value, const MediaEnvironment& environment, const ContainerDimensions* sizes)
+{
+    const LengthContext context { environment, sizes };
+    return evaluateCalc(static_cast<const CalcValue*>(value.pointer)->root, calcLeaf, &context);
+}
+
+bool calcUsesViewport(const CalcNode* node)
+{
+    if (node->op == CalcOp::Leaf)
+        return node->leaf.kind == ValueKind::Dimension && node->leaf.unit >= Unit::Vw && node->leaf.unit <= Unit::Vb;
+    for (u32 index = 0; index < node->childCount; ++index) {
+        if (calcUsesViewport(node->children[index]))
+            return true;
+    }
+    return false;
+}
+
+bool valueUsesViewport(const Value& value)
+{
+    if (value.kind == ValueKind::Calc)
+        return calcUsesViewport(static_cast<const CalcValue*>(value.pointer)->root);
+    return value.kind == ValueKind::Dimension && value.unit >= Unit::Vw && value.unit <= Unit::Vb;
+}
+
 double lengthToPixels(const Value& value, const MediaEnvironment& environment, const ContainerDimensions* sizes)
 {
+    if (value.kind == ValueKind::Calc)
+        return calcToPixels(value, environment, sizes);
     if (value.kind != ValueKind::Dimension)
         return value.kind == ValueKind::Number ? value.number : 0;
     const float fontSize = sizes ? sizes->fontSize : environment.fontSize;
@@ -454,11 +513,15 @@ double lengthToPixels(const Value& value, const MediaEnvironment& environment, c
         return value.number * environment.viewportWidth / 100;
     case Unit::Vh:
     case Unit::Vb:
+        return value.number * environment.largeViewportHeight / 100;
+    case Unit::Svh:
         return value.number * environment.viewportHeight / 100;
+    case Unit::Dvh:
+        return value.number * environment.dynamicViewportHeight / 100;
     case Unit::Vmin:
-        return value.number * (environment.viewportWidth < environment.viewportHeight ? environment.viewportWidth : environment.viewportHeight) / 100;
+        return value.number * (environment.viewportWidth < environment.largeViewportHeight ? environment.viewportWidth : environment.largeViewportHeight) / 100;
     case Unit::Vmax:
-        return value.number * (environment.viewportWidth > environment.viewportHeight ? environment.viewportWidth : environment.viewportHeight) / 100;
+        return value.number * (environment.viewportWidth > environment.largeViewportHeight ? environment.viewportWidth : environment.largeViewportHeight) / 100;
     default:
         return value.number;
     }
@@ -470,10 +533,13 @@ double numericValue(const Value& value, FeatureType type, const MediaEnvironment
     case FeatureType::Length:
         return lengthToPixels(value, environment, sizes);
     case FeatureType::Integer:
-        return value.kind == ValueKind::Integer ? value.integer : value.number;
+        if (value.kind == ValueKind::Integer)
+            return value.integer;
+        break;
     default:
-        return value.number;
+        break;
     }
+    return value.kind == ValueKind::Calc ? calcToPixels(value, environment, sizes) : value.number;
 }
 
 bool compare(double actual, FeatureComparison comparison, double expected)
@@ -656,7 +722,7 @@ Truth evaluate(const Condition* condition, const MediaEnvironment& environment, 
     case ConditionKind::Supports:
         return condition->result ? Truth::True : Truth::False;
     case ConditionKind::False:
-        return sizes ? Truth::Unknown : Truth::False;
+        return Truth::Unknown;
     }
     return Truth::Unknown;
 }
@@ -670,7 +736,7 @@ bool usesViewport(const Condition* condition)
         if (feature == kFeatureWidth || feature == kFeatureHeight || feature == kFeatureAspectRatio || feature == kFeatureOrientation)
             return true;
         const FeatureTest& test = *condition->test;
-        return (test.first.kind == ValueKind::Dimension && (test.first.unit >= Unit::Vw && test.first.unit <= Unit::Vb)) || (test.second.kind == ValueKind::Dimension && (test.second.unit >= Unit::Vw && test.second.unit <= Unit::Vb));
+        return valueUsesViewport(test.first) || valueUsesViewport(test.second);
     }
     for (u16 index = 0; index < condition->childCount; ++index) {
         if (usesViewport(condition->children[index]))
@@ -843,6 +909,54 @@ bool mediaQueryUsesViewport(const MediaQueryList* list)
             return true;
     }
     return false;
+}
+
+float resolveImageSizes(StringView sizes, const MediaEnvironment& environment, float automaticWidth)
+{
+    Arena arena(Pool::Style, 1024);
+    TokenList tokens;
+    tokenize(sizes, arena, tokens);
+    u32 end = static_cast<u32>(tokens.size());
+    while (end && tokens[end - 1].type == TokenType::EndOfFile)
+        --end;
+    for (u32 start = 0; start < end;) {
+        u32 stop = start;
+        u32 last = end;
+        while (stop < end && tokens[stop].type != TokenType::Comma) {
+            const Token& token = tokens[stop];
+            if (token.type != TokenType::Whitespace)
+                last = stop;
+            stop = token.opensBlock() ? (token.match < end ? token.match + 1 : end) : stop + 1;
+        }
+        const u32 begin = start;
+        start = stop + 1;
+        if (last == end)
+            continue;
+        ValueStream size(tokens, sizes, TokenRange { last, stop }, arena);
+        double width = automaticWidth;
+        if (size.peek().isIdent("auto")) {
+            ValueStream before(tokens, sizes, TokenRange { begin, last }, arena);
+            if (automaticWidth < 0 || !before.atEnd())
+                continue;
+        } else {
+            Value value;
+            LengthOptions options;
+            options.range = NumberRange::FiniteNonNegative;
+            if (!consumeLength(size, value, options) || !size.atEnd())
+                continue;
+            width = lengthToPixels(value, environment, nullptr);
+            if (!isFinite(width))
+                continue;
+        }
+        ValueStream rest(tokens, sizes, TokenRange { begin, last }, arena);
+        if (!rest.atEnd()) {
+            const Condition* condition = parseConditionInternal(rest, ConditionDomain::Media, true);
+            if (!condition || !rest.atEnd() || !evaluateCondition(condition, environment))
+                continue;
+        }
+        return width > 0 ? static_cast<float>(width) : 0;
+    }
+    return environment.viewportWidth;
 }
 
 }

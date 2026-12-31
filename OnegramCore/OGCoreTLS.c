@@ -149,6 +149,8 @@ struct OGCoreTLS {
     int alert;
     int (*cancelled)(void *);
     void *cancelContext;
+    size_t (*openRecord)(void *, uint8_t *, size_t);
+    void *recordContext;
     int64_t deadline;
 };
 
@@ -684,6 +686,11 @@ static int OGCoreTLSNextRecord(OGCoreTLS *tls, uint8_t *type, uint8_t **plain, s
     if (record[1] != 3 || bodyLength > OGCoreTLSRecordLimit || record[0] < OGCoreTLSRecordChange || record[0] > OGCoreTLSRecordData) return -1;
     if (available < 5 + bodyLength) return 0;
     tls->inputStart += 5 + bodyLength;
+    if (tls->openRecord) {
+        size_t opened = tls->openRecord(tls->recordContext, record, 5 + bodyLength);
+        if (opened < 5 || opened > 5 + bodyLength) return -1;
+        bodyLength = opened - 5;
+    }
     if (record[0] == OGCoreTLSRecordChange) {
         if (bodyLength != 1 || record[5] != 1) return -1;
         *type = OGCoreTLSRecordChange;
@@ -975,7 +982,7 @@ static int OGCoreTLSAcceptChain(OGCoreTLSHandshake *handshake, const uint8_t *co
     }
     {
         X509_VERIFY_PARAM *parameters = X509_STORE_CTX_get0_param(context);
-        const char *name = options->serverName ? options->serverName : "";
+        const char *name = options->certificateName ? options->certificateName : options->serverName ? options->serverName : "";
         int named;
         X509_STORE_CTX_set_default(context, "ssl_server");
         X509_VERIFY_PARAM_set_hostflags(parameters, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
@@ -1095,6 +1102,15 @@ static int OGCoreTLSSealIdentity(OGCoreTLSHandshake *handshake, uint8_t *hello, 
     return 1;
 }
 
+static int OGCoreTLSSignHello(OGCoreTLSHandshake *handshake, uint8_t *hello, size_t length, size_t sessionOffset)
+{
+    size_t sessionLength = handshake->plan.sessionIDLength;
+    if (sessionLength != sizeof(handshake->plan.sessionID) || sessionOffset + sessionLength > length ||
+        !handshake->options->signHello(handshake->options->recordContext, hello, length, sessionOffset)) return 0;
+    memcpy(handshake->plan.sessionID, hello + sessionOffset, sessionLength);
+    return 1;
+}
+
 static int OGCoreTLSSendHello(OGCoreTLSHandshake *handshake, uint16_t retryGroup, const uint8_t *cookie, size_t cookieLength)
 {
     OGCoreTLSHelloKeys keys;
@@ -1127,6 +1143,10 @@ static int OGCoreTLSSendHello(OGCoreTLSHandshake *handshake, uint16_t retryGroup
         return OGCoreTLSFail(handshake, OGCoreTLSStatusMemory);
     }
     if (handshake->options->realityKey && !retryGroup && !OGCoreTLSSealIdentity(handshake, hello, length, sessionOffset)) {
+        free(hello);
+        return OGCoreTLSFail(handshake, OGCoreTLSStatusIdentity);
+    }
+    if (handshake->options->signHello && !retryGroup && !OGCoreTLSSignHello(handshake, hello, length, sessionOffset)) {
         free(hello);
         return OGCoreTLSFail(handshake, OGCoreTLSStatusIdentity);
     }
@@ -1769,12 +1789,14 @@ OGCoreTLS *OGCoreTLSConnect(int fd, const OGCoreTLSOptions *options, OGCoreTLSRe
         report->status = OGCoreTLSStatusMemory;
         return NULL;
     }
-    if (options->realityKey && !OGCoreTLSProfileModern(profile)) profile = OGCoreTLSProfileChrome;
+    if ((options->realityKey || options->signHello) && !OGCoreTLSProfileModern(profile)) profile = OGCoreTLSProfileChrome;
     tls->fd = fd;
     tls->alert = -1;
     tls->deadline = OGCoreTLSNow() + (int64_t)(options->timeoutSeconds > 0 ? options->timeoutSeconds : 10) * 1000;
     tls->cancelled = options->cancelled;
     tls->cancelContext = options->cancelContext;
+    tls->openRecord = options->openRecord;
+    tls->recordContext = options->recordContext;
     handshake->tls = tls;
     handshake->options = options;
     handshake->report = report;
@@ -1968,6 +1990,25 @@ int OGCoreTLSPeerAlert(const OGCoreTLS *tls)
     return tls->alert;
 }
 
+static void OGCoreTLSDispose(OGCoreTLS *tls)
+{
+    OGCoreTLSDirectionReset(&tls->incoming);
+    OGCoreTLSDirectionReset(&tls->outgoing);
+    OGCoreTLSRelease(&tls->handshake);
+    pthread_mutex_destroy(&tls->outgoingLock);
+    OPENSSL_cleanse(tls, sizeof(*tls));
+    free(tls);
+}
+
+ssize_t OGCoreTLSAbandon(OGCoreTLS *tls, uint8_t *bytes, size_t capacity)
+{
+    size_t length = tls->inputEnd - tls->inputStart;
+    ssize_t copied = length <= capacity ? (ssize_t)length : -1;
+    if (copied > 0) memcpy(bytes, tls->input + tls->inputStart, length);
+    OGCoreTLSDispose(tls);
+    return copied;
+}
+
 void OGCoreTLSClose(OGCoreTLS *tls)
 {
     if (!tls) return;
@@ -1976,10 +2017,5 @@ void OGCoreTLSClose(OGCoreTLS *tls)
         setsockopt(tls->fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
         OGCoreTLSSendAlert(tls, 1, 0);
     }
-    OGCoreTLSDirectionReset(&tls->incoming);
-    OGCoreTLSDirectionReset(&tls->outgoing);
-    OGCoreTLSRelease(&tls->handshake);
-    pthread_mutex_destroy(&tls->outgoingLock);
-    OPENSSL_cleanse(tls, sizeof(*tls));
-    free(tls);
+    OGCoreTLSDispose(tls);
 }

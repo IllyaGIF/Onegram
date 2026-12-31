@@ -68,6 +68,7 @@
     NSMutableDictionary *_entities;
     NSMutableDictionary *_adjustments;
     NSMutableDictionary *_timers;
+    NSMutableSet *_spoilerItemIds;
     NSNumber *_timer;
  
     SQueue *_queue;
@@ -97,6 +98,7 @@
     SPipe *_adjustmentsPipe;
     SPipe *_captionPipe;
     SPipe *_timerPipe;
+    SPipe *_spoilerPipe;
     SPipe *_fullSizePipe;
     SPipe *_cropPipe;
     
@@ -119,6 +121,7 @@
         _entities = [[NSMutableDictionary alloc] init];
         _adjustments = [[NSMutableDictionary alloc] init];
         _timers = [[NSMutableDictionary alloc] init];
+        _spoilerItemIds = [[NSMutableSet alloc] init];
         
         _imageCache = [[TGMemoryImageCache alloc] initWithSoftMemoryLimit:[[self class] imageSoftMemoryLimit]
                                                           hardMemoryLimit:[[self class] imageHardMemoryLimit]];
@@ -159,6 +162,7 @@
         _adjustmentsPipe = [[SPipe alloc] init];
         _captionPipe = [[SPipe alloc] init];
         _timerPipe = [[SPipe alloc] init];
+        _spoilerPipe = [[SPipe alloc] init];
         _fullSizePipe = [[SPipe alloc] init];
         _cropPipe = [[SPipe alloc] init];
     }
@@ -544,6 +548,39 @@
     }];
     
     return [[SSignal single:[self timerForItem:item]] then:updateSignal];
+}
+
+- (bool)hasSpoilerForItem:(NSObject<TGMediaEditableItem> *)item
+{
+    NSString *itemId = [self _contextualIdForItemId:item.uniqueIdentifier];
+    return itemId != nil && [_spoilerItemIds containsObject:itemId];
+}
+
+- (void)setHasSpoiler:(bool)hasSpoiler forItem:(NSObject<TGMediaEditableItem> *)item
+{
+    NSString *itemId = [self _contextualIdForItemId:item.uniqueIdentifier];
+    if (itemId == nil)
+        return;
+    
+    if (hasSpoiler)
+        [_spoilerItemIds addObject:itemId];
+    else
+        [_spoilerItemIds removeObject:itemId];
+    
+    _spoilerPipe.sink(itemId);
+}
+
+- (SSignal *)spoilerSignalForItem:(NSObject<TGMediaEditableItem> *)item
+{
+    NSString *itemId = [self _contextualIdForItemId:item.uniqueIdentifier];
+    SSignal *updateSignal = [[_spoilerPipe.signalProducer() filter:^bool(NSString *updatedItemId)
+    {
+        return [updatedItemId isEqualToString:itemId];
+    }] map:^NSNumber *(__unused NSString *updatedItemId)
+    {
+        return @([_spoilerItemIds containsObject:itemId]);
+    }];
+    return [[SSignal single:@([self hasSpoilerForItem:item])] then:updateSignal];
 }
 
 - (SSignal *)timersUpdatedSignal

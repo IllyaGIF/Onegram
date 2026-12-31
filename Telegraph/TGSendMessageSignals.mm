@@ -17,6 +17,8 @@
 #import "TLRPCmessages_sendMedia_manual.h"
 #import "TLRPCmessages_sendMultiMedia.h"
 #import "TLRPCmessages_forwardMessages.h"
+#import "TGForwardOptions.h"
+#import "TGMessageRangeLoader.h"
 
 #import "TLInputMediaUploadedPhoto.h"
 #import "TLInputMediaUploadedDocument.h"
@@ -59,6 +61,36 @@ static bool OGCompatChannelInfoIsGroup(NSDictionary *info)
         if ([TGPaidMessagesSignals isPaidMessagesError:errorType])
             [TGPaidMessagesConfirmation handleSendError:errorType peerId:peerId];
     }];
+}
+
++ (NSArray *)messagePartRangesForText:(NSString *)text
+{
+    static const NSUInteger messagePartLimit = 4096;
+    NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSMutableArray *ranges = [[NSMutableArray alloc] init];
+    NSUInteger start = 0;
+    while (start < text.length)
+    {
+        NSUInteger end = text.length;
+        if (end - start > messagePartLimit)
+        {
+            end = [text rangeOfComposedCharacterSequenceAtIndex:start + messagePartLimit].location;
+            NSUInteger halfLimit = messagePartLimit / 2;
+            NSRange searchRange = NSMakeRange(start + halfLimit, end > start + halfLimit ? end - start - halfLimit : 0);
+            NSRange breakRange = [text rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet] options:NSBackwardsSearch range:searchRange];
+            if (breakRange.location == NSNotFound)
+                breakRange = [text rangeOfCharacterFromSet:whitespace options:NSBackwardsSearch range:searchRange];
+            if (breakRange.location != NSNotFound)
+                end = NSMaxRange(breakRange);
+            if (end <= start)
+                end = start + messagePartLimit;
+        }
+        NSRange range = NSMakeRange(start, end - start);
+        if ([[text substringWithRange:range] stringByTrimmingCharactersInSet:whitespace].length != 0)
+            [ranges addObject:[NSValue valueWithRange:range]];
+        start = end;
+    }
+    return ranges;
 }
 
 + (SSignal *)sendTextMessageWithPeerId:(int64_t)peerId text:(NSString *)text  replyToMid:(int32_t)replyToMid
@@ -662,8 +694,16 @@ static bool OGCompatChannelInfoIsGroup(NSDictionary *info)
     }];
 }
 
-+ (SSignal *)forwardMessageWithMessageIds:(NSArray *)messageIds peerId:(int64_t)peerId accessHash:(int64_t)accessHash fromPeerId:(int64_t)fromPeerId fromPeerAccessHash:(int64_t)fromPeerAccessHash grouped:(bool)grouped
++ (SSignal *)forwardMessageWithMessageIds:(NSArray *)messageIds peerId:(int64_t)peerId accessHash:(int64_t)accessHash fromPeerId:(int64_t)fromPeerId fromPeerAccessHash:(int64_t)fromPeerAccessHash grouped:(bool)grouped options:(TGForwardOptions *)options
 {
+    if (messageIds.count > TGServerMessageBatchSize)
+    {
+        SSignal *signal = [SSignal complete];
+        for (NSArray *batch in TGServerMessageBatches(messageIds))
+            signal = [signal then:[self forwardMessageWithMessageIds:batch peerId:peerId accessHash:accessHash fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped options:options]];
+        return signal;
+    }
+    
     SSignal *(^sendMessage)() = ^SSignal *()
     {
         TLRPCmessages_forwardMessages$messages_forwardMessages *forwardMessages = [[TLRPCmessages_forwardMessages$messages_forwardMessages alloc] init];
@@ -691,14 +731,15 @@ static bool OGCompatChannelInfoIsGroup(NSDictionary *info)
         
         TLMetaRpc *request = forwardMessages;
         int64_t allowedStars = [TGPaidMessagesSignals allowedStarsForPeerId:peerId];
-        if (allowedStars > 0)
+        if (allowedStars > 0 || options.requestFlags != 0)
         {
             TGIOS6ForwardMessagesToThreadRpc *paidForwardMessages = [[TGIOS6ForwardMessagesToThreadRpc alloc] init];
+            paidForwardMessages.flags = options.requestFlags;
             paidForwardMessages.fromPeer = forwardMessages.from_peer;
             paidForwardMessages.toPeer = forwardMessages.to_peer;
             paidForwardMessages.messageIds = messageIds;
             paidForwardMessages.randomIds = randomIds;
-            paidForwardMessages.allowPaidStars = allowedStars * (int64_t)messageIds.count;
+            paidForwardMessages.allowPaidStars = MAX((int64_t)0, allowedStars) * (int64_t)messageIds.count;
             request = paidForwardMessages;
         }
         
@@ -716,6 +757,10 @@ static bool OGCompatChannelInfoIsGroup(NSDictionary *info)
 }
 
 + (SSignal *)forwardMessagesWithMessageIds:(NSArray *)messageIds toPeerIds:(NSArray *)peerIds fromPeerId:(int64_t)fromPeerId fromPeerAccessHash:(int64_t)fromPeerAccessHash grouped:(bool)grouped {
+    return [self forwardMessagesWithMessageIds:messageIds toPeerIds:peerIds fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped options:nil];
+}
+
++ (SSignal *)forwardMessagesWithMessageIds:(NSArray *)messageIds toPeerIds:(NSArray *)peerIds fromPeerId:(int64_t)fromPeerId fromPeerAccessHash:(int64_t)fromPeerAccessHash grouped:(bool)grouped options:(TGForwardOptions *)options {
     NSMutableArray *signals = [[NSMutableArray alloc] init];
     
     for (NSNumber *nPeerId in peerIds) {
@@ -723,7 +768,7 @@ static bool OGCompatChannelInfoIsGroup(NSDictionary *info)
         if (TGPeerIdIsChannel([nPeerId longLongValue])) {
             accessHash = ((TGConversation *)[TGDatabaseInstance() loadChannels:@[nPeerId]][nPeerId]).accessHash;
         }
-        SSignal *signal = [self forwardMessageWithMessageIds:messageIds peerId:[nPeerId longLongValue] accessHash:accessHash fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped];
+        SSignal *signal = [self forwardMessageWithMessageIds:messageIds peerId:[nPeerId longLongValue] accessHash:accessHash fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped options:options];
         [signals addObject:signal];
     }
     

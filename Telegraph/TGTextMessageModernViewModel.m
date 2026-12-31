@@ -1,5 +1,6 @@
 #import "TGOnegramSettings.h"
 #import "TGTextMessageModernViewModel.h"
+#import "TGStoryMediaAttachment.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -29,6 +30,7 @@
 #import "TGGlossyMessagesStyle.h"
 #import "TGMessagesStyle.h"
 #import "TGCustomEmojiTextAttributes.h"
+#import "TGFormattedDate.h"
 #import "TGRichMessageInlineImageStore.h"
 #import "../OnegramUI/Core/OGConversationAppearance.h"
 #import "TGOnegramMessageFilters.h"
@@ -112,8 +114,12 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
             textCheckingResults = nil;
         } else {
             textCheckingResults = message.textCheckingResults;
-            _text = TGOnegramDisplayText(message.text);
+            _customEmojiEntities = message.entities;
+            _text = TGOnegramDisplayText([TGStoryMediaAttachment displayTextForMessage:message]);
             NSString *filteredText = _text;
+            NSArray *renderedEntities = [TGTextMessageModernViewModel renderDatesOfMessage:message text:&filteredText results:&textCheckingResults];
+            if (renderedEntities != nil)
+                _customEmojiEntities = renderedEntities;
             _ogFilterCollapsed = [self og_applyFilterToMessage:message text:&filteredText results:&textCheckingResults];
             if (!_ogFilterCollapsed)
                 [TGTextMessageModernViewModel og_appendFactCheckOfMessage:message text:&filteredText results:&textCheckingResults];
@@ -140,7 +146,7 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
         }
         if (message.isBroadcast)
             _textModel.additionalTrailingWidth += 10.0f;
-        _customEmojiEntities = hasGame || _ogFilterCollapsed ? nil : TGCustomEmojiEntities(message.entities);
+        _customEmojiEntities = hasGame || _ogFilterCollapsed ? nil : TGCustomEmojiEntities(_customEmojiEntities);
         [self updateCustomEmojiAttributes];
         [_contentModel addSubmodel:_textModel];
 
@@ -198,6 +204,14 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
         return true;
     }
     return false;
+}
+
++ (NSArray *)renderDatesOfMessage:(TGMessage *)message text:(NSString **)text results:(NSArray **)results
+{
+    NSArray *renderedEntities = [TGFormattedDate entitiesByRenderingDatesInText:text entities:message.entities];
+    if (renderedEntities != nil)
+        *results = [TGMessage textCheckingResultsForText:*text highlightMentionsAndTags:true highlightCommands:true entities:renderedEntities];
+    return renderedEntities;
 }
 
 + (void)og_appendFactCheckOfMessage:(TGMessage *)message text:(NSString **)text results:(NSArray **)results
@@ -428,9 +442,9 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
             {
                 if (linkCandidate != nil) {
                     if (_webPage != nil) {
-                        [_context.companionHandle requestAction:@"openLinkWithOptionsRequested" options:@{@"url": linkCandidate, @"webPage": _webPage}];
+                        [_context.companionHandle requestAction:@"openLinkWithOptionsRequested" options:@{@"url": linkCandidate, @"webPage": _webPage, @"mid": @(_mid)}];
                     } else {
-                        [_context.companionHandle requestAction:@"openLinkWithOptionsRequested" options:@{@"url": linkCandidate}];
+                        [_context.companionHandle requestAction:@"openLinkWithOptionsRequested" options:@{@"url": linkCandidate, @"mid": @(_mid)}];
                     }
                 }
                 else
@@ -1039,6 +1053,7 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
         *needsContentsUpdate = updateContents;
     
     CGSize size = _textModel.frame.size;
+    size.height += [self timeRowSpacingForTextModel:_textModel];
     if (messagesStyle && size.height > FLT_EPSILON)
         size.height = [TGMessagesStyle textBottomForLayoutHeight:size.height font:_textModel.font outgoing:!_incomingAppearance];
     if (_emojiOnly) {
@@ -1068,7 +1083,7 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
     bool hasGame = false;
     bool hasInvoice = false;
     NSArray *updatedTextCheckingResults = message.textCheckingResults;
-    NSString *updatedText = TGOnegramDisplayText(message.text);
+    NSString *updatedText = TGOnegramDisplayText([TGStoryMediaAttachment displayTextForMessage:message]);
 
     for (id attachment in message.mediaAttachments) {
         if ([attachment isKindOfClass:[TGGameMediaAttachment class]]) {
@@ -1081,6 +1096,7 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
         }
     }
     
+    NSArray *renderedEntities = hasGame ? nil : [TGTextMessageModernViewModel renderDatesOfMessage:message text:&updatedText results:&updatedTextCheckingResults];
     bool filterCollapsed = hasGame ? false : [self og_applyFilterToMessage:message text:&updatedText results:&updatedTextCheckingResults];
     if (!hasGame && !filterCollapsed)
         [TGTextMessageModernViewModel og_appendFactCheckOfMessage:message text:&updatedText results:&updatedTextCheckingResults];
@@ -1101,7 +1117,7 @@ static CGFloat TGClassicTextLineHeight(CTFontRef font)
         forceUpdateText = true;
     }
     
-    NSArray *updatedCustomEmojiEntities = hasGame || _ogFilterCollapsed ? nil : TGCustomEmojiEntities(message.entities);
+    NSArray *updatedCustomEmojiEntities = hasGame || _ogFilterCollapsed ? nil : TGCustomEmojiEntities(renderedEntities ?: message.entities);
     bool customEmojiChanged = !(updatedCustomEmojiEntities == _customEmojiEntities || [updatedCustomEmojiEntities isEqualToArray:_customEmojiEntities]);
     if (customEmojiChanged) {
         _customEmojiEntities = updatedCustomEmojiEntities;

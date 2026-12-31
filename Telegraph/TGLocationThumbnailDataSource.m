@@ -12,10 +12,43 @@
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGLocationUtils.h"
 
-#import "TGMapSnapshotterActor.h"
+#import "TGOpenStreetMapTileStore.h"
+#import "TGOnegramSettings.h"
+#import "TGSecretChatMaps.h"
+#import "../submodules/LegacyComponents/SSignalKitCompat/SSignalKit.h"
 #import "TGMediaStoreContext.h"
 
 #import "TGPresentation.h"
+#import "../OnegramPlatform/OGPlatformText.h"
+
+static const NSInteger TGLocationThumbnailZoom = 15;
+static const CGFloat TGLocationThumbnailVerticalMargin = 12.0f;
+static const CGFloat TGLocationThumbnailAttributionMaximumFontSize = 9.0f;
+static const CGFloat TGLocationThumbnailAttributionInset = 6.0f;
+
+@interface TGLocationThumbnailTask : TGMediaPreviewTask
+
+@property (nonatomic, strong, readonly) SMetaDisposable *mapDisposable;
+
+@end
+
+@implementation TGLocationThumbnailTask
+
+- (instancetype)init
+{
+    self = [super init];
+    if (self != nil)
+        _mapDisposable = [[SMetaDisposable alloc] init];
+    return self;
+}
+
+- (void)cancel
+{
+    [_mapDisposable dispose];
+    [super cancel];
+}
+
+@end
 
 static TGWorkerPool *workerPool()
 {
@@ -61,51 +94,41 @@ static ASQueue *taskManagementQueue()
     return [uri hasPrefix:@"map-thumbnail://"];
 }
 
-+ (TGMapSnapshotOptions *)snapshotOptionsForUri:(NSString *)uri size:(out CGSize *)size
++ (CGSize)mapSizeForUri:(NSString *)uri
 {
     NSDictionary *args = [TGStringUtils argumentDictionaryInUrlString:[uri substringFromIndex:@"map-thumbnail://?".length]];
-    
-    CGSize imageSize = CGSizeMake([args[@"width"] intValue], [args[@"height"] intValue]);
-    NSInteger offset = [args[@"offset"] integerValue];
-    
-    if (size != NULL)
-       *size = imageSize;
-    
-    TGMapSnapshotOptions *options = [[TGMapSnapshotOptions alloc] init];
-
-    CLLocationDegrees latitude = [TGLocationUtils adjustGMapLatitude:[args[@"latitude"] doubleValue] withPixelOffset:offset zoom:15];
-    options.region = MKCoordinateRegionMake(CLLocationCoordinate2DMake(latitude, [args[@"longitude"] doubleValue]), MKCoordinateSpanMake(0.003, 0.003));
-    options.imageSize = CGSizeMake(imageSize.width + 1, imageSize.height + 24);
-    
-    return options;
+    return CGSizeMake([args[@"width"] intValue], [args[@"height"] intValue]);
 }
 
-+ (NSString *)mapAddressForUri:(NSString *)uri size:(out CGSize *)size
++ (CLLocationCoordinate2D)mapCenterForUri:(NSString *)uri
 {
     NSDictionary *args = [TGStringUtils argumentDictionaryInUrlString:[uri substringFromIndex:@"map-thumbnail://?".length]];
-    
-    CGSize imageSize = CGSizeMake([args[@"width"] intValue], [args[@"height"] intValue]);
-    NSInteger offset = [args[@"offset"] integerValue];
-    
-    if (size != NULL)
-       *size = imageSize;
-    
-    CLLocationDegrees latitude = [TGLocationUtils adjustGMapLatitude:[args[@"latitude"] doubleValue] withPixelOffset:offset zoom:15];
-    
-    return [[NSString alloc] initWithFormat:@"https://maps.googleapis.com/maps/api/staticmap?center=%.5f,%.5f&zoom=15&size=%dx%d&sensor=false&scale=%d&format=jpg&mobile=true", latitude, [args[@"longitude"] doubleValue], (int)(imageSize.width), (int)(imageSize.height + 24), 2];
+    CLLocationDegrees latitude = [TGLocationUtils adjustGMapLatitude:[args[@"latitude"] doubleValue] withPixelOffset:[args[@"offset"] integerValue] zoom:TGLocationThumbnailZoom];
+    return CLLocationCoordinate2DMake(latitude, [args[@"longitude"] doubleValue]);
 }
 
-+ (NSString *)sourceMapIdentifierForUri:(NSString *)uri size:(out CGSize *)size
++ (CGSize)sourceMapSizeForSize:(CGSize)size
 {
-    if (iosMajorVersion() >= 7)
-        return [[self snapshotOptionsForUri:uri size:size] uniqueIdentifier];
-    else
-        return [self mapAddressForUri:uri size:size];
+    return CGSizeMake(size.width + 1.0f, size.height + TGLocationThumbnailVerticalMargin * 2.0f);
+}
+
++ (NSData *)sourceMapKeyForUri:(NSString *)uri
+{
+    CLLocationCoordinate2D center = [self mapCenterForUri:uri];
+    CGSize size = [self mapSizeForUri:uri];
+    return [[[NSString alloc] initWithFormat:@"openstreetmap://%.5f,%.5f,%d,%dx%d", center.latitude, center.longitude, (int)TGLocationThumbnailZoom, (int)size.width, (int)size.height] dataUsingEncoding:NSUTF8StringEncoding];
+}
+
++ (bool)isMapLoadingAllowedForArguments:(NSDictionary *)args
+{
+    if ([TGSecretChatMaps isBlockedThumbnailArguments:args])
+        return false;
+    return iosMajorVersion() >= 7 || [TGOnegramSettings boolForKey:TGOnegramSettingOpenStreetMap];
 }
 
 - (id)loadDataAsyncWithUri:(NSString *)uri progress:(void (^)(float))progress partialCompletion:(void (^)(TGDataResource *resource))__unused partialCompletion completion:(void (^)(TGDataResource *))completion
 {
-    TGMediaPreviewTask *previewTask = [[TGMediaPreviewTask alloc] init];
+    TGLocationThumbnailTask *previewTask = [[TGLocationThumbnailTask alloc] init];
     
     NSDictionary *args = [TGStringUtils argumentDictionaryInUrlString:[uri substringFromIndex:@"map-thumbnail://?".length]];
     bool isFlat = [args[@"flat"] boolValue];
@@ -131,53 +154,31 @@ static ASQueue *taskManagementQueue()
         {
             [previewTask executeWithWorkerTask:workerTask workerPool:workerPool()];
         }
+        else if (![TGLocationThumbnailDataSource isMapLoadingAllowedForArguments:args])
+        {
+            if (completion != nil)
+                completion([TGLocationThumbnailDataSource resultForUnavailableImage:isFlat cornerRadius:cornerRadius]);
+        }
         else
         {
-            if (iosMajorVersion() >= 7)
+            CGSize sourceSize = [TGLocationThumbnailDataSource sourceMapSizeForSize:[TGLocationThumbnailDataSource mapSizeForUri:uri]];
+            SSignal *imageSignal = [[TGOpenStreetMapTileStore instance] mapImageWithCenter:[TGLocationThumbnailDataSource mapCenterForUri:uri] zoom:TGLocationThumbnailZoom size:sourceSize];
+            [previewTask.mapDisposable setDisposable:[imageSignal startWithNext:^(UIImage *image)
             {
-                CGSize size = CGSizeZero;
-                [previewTask executeWithMapSnapshotOptions:[TGLocationThumbnailDataSource snapshotOptionsForUri:uri size:&size] completionWithImage:^(UIImage *image)
+                NSData *imageData = UIImagePNGRepresentation(image);
+                [taskManagementQueue() dispatchOnQueue:^
                 {
-                    if (image != nil)
-                    {
-                        TGWorkerTask *modernWorkerTask = [[TGWorkerTask alloc] initWithBlock:^(bool (^isCancelled)())
-                        {
-                            TGDataResource *result = [TGLocationThumbnailDataSource _performLoad:uri image:image size:size isCancelled:isCancelled];
-                            
-                            if (result != nil && progress != nil)
-                                progress(1.0f);
-                            
-                            if (isCancelled != nil && isCancelled())
-                                return;
-                            
-                            if (completion != nil)
-                                completion(result != nil ? result : [TGLocationThumbnailDataSource resultForUnavailableImage:isFlat cornerRadius:cornerRadius]);
-                        }];
-                        
-                        [previewTask executeWithWorkerTask:modernWorkerTask workerPool:workerPool()];
-                    }
-                    else
-                    {
-                        if (completion != nil)
-                            completion([TGLocationThumbnailDataSource resultForUnavailableImage:isFlat cornerRadius:cornerRadius]);
-                    }
-                } workerTask:workerTask];
-            }
-            else
+                    if ([previewTask isCancelled])
+                        return;
+                    if (imageData != nil)
+                        [[[TGMediaStoreContext instance] temporaryFilesCache] setValue:imageData forKey:[TGLocationThumbnailDataSource sourceMapKeyForUri:uri]];
+                    [previewTask executeWithWorkerTask:workerTask workerPool:workerPool()];
+                }];
+            } error:^(__unused id error)
             {
-                [previewTask executeWithTargetFilePath:nil uri:[TGLocationThumbnailDataSource mapAddressForUri:uri size:NULL] options:nil completion:^(bool success)
-                {
-                    if (success)
-                    {
-                        [previewTask executeWithWorkerTask:workerTask workerPool:workerPool()];
-                    }
-                    else
-                    {
-                        if (completion != nil)
-                            completion([TGLocationThumbnailDataSource resultForUnavailableImage:isFlat cornerRadius:cornerRadius]);
-                    }
-                } workerTask:workerTask];
-            }
+                if (completion != nil)
+                    completion([TGLocationThumbnailDataSource resultForUnavailableImage:isFlat cornerRadius:cornerRadius]);
+            } completed:nil]];
         }
     }];
     
@@ -248,8 +249,7 @@ static ASQueue *taskManagementQueue()
             placeholderBySize = [[NSMutableDictionary alloc] init];
         });
         
-        CGSize size = CGSizeZero;
-        [TGLocationThumbnailDataSource mapAddressForUri:uri size:&size];
+        CGSize size = [TGLocationThumbnailDataSource mapSizeForUri:uri];
         NSString *sizeString = [[NSString alloc] initWithFormat:@"%@-%@", NSStringFromCGSize(size), isFlat ? @"flat" : @"normal"];
         UIImage *placeholder = placeholderBySize[sizeString];
         if (placeholder != nil)
@@ -283,7 +283,7 @@ static ASQueue *taskManagementQueue()
     if (cachedImage != nil)
         return [[TGDataResource alloc] initWithImage:cachedImage decoded:true];
     
-    if (!canWait)
+    if (!canWait || ![TGLocationThumbnailDataSource _isDataLocallyAvailableForUri:uri])
         return nil;
     
     return [TGLocationThumbnailDataSource _performLoad:uri isCancelled:nil];
@@ -291,8 +291,7 @@ static ASQueue *taskManagementQueue()
 
 + (bool)_isDataLocallyAvailableForUri:(NSString *)uri
 {
-    NSString *mapAddress = [self sourceMapIdentifierForUri:uri size:NULL];
-    return [[[TGMediaStoreContext instance] temporaryFilesCache] containsValueForKey:[mapAddress dataUsingEncoding:NSUTF8StringEncoding]];
+    return [[[TGMediaStoreContext instance] temporaryFilesCache] containsValueForKey:[self sourceMapKeyForUri:uri]];
 }
 
 + (TGDataResource *)_performLoad:(NSString *)uri isCancelled:(bool (^)())isCancelled
@@ -300,13 +299,31 @@ static ASQueue *taskManagementQueue()
     if (isCancelled && isCancelled())
         return nil;
     
-    CGSize size = CGSizeZero;
-    NSString *imageUrl = [TGLocationThumbnailDataSource sourceMapIdentifierForUri:uri size:&size];
-    
-    NSData *thumbnailSourceData = [[[TGMediaStoreContext instance] temporaryFilesCache] getValueForKey:[imageUrl dataUsingEncoding:NSUTF8StringEncoding]];
+    NSData *thumbnailSourceData = [[[TGMediaStoreContext instance] temporaryFilesCache] getValueForKey:[self sourceMapKeyForUri:uri]];
     UIImage *image = [[UIImage alloc] initWithData:thumbnailSourceData];
+    if (image == nil)
+        return nil;
     
-    return [self _performLoad:uri image:image size:size isCancelled:isCancelled];
+    return [self _performLoad:uri image:image size:[self mapSizeForUri:uri] isCancelled:isCancelled];
+}
+
++ (void)drawAttributionInSize:(CGSize)size dark:(bool)dark
+{
+    NSString *text = @"© OpenStreetMap";
+    const CGFloat averageGlyphWidth = 0.6f;
+    CGFloat availableWidth = size.width - TGLocationThumbnailAttributionInset * 2.0f;
+    CGFloat fontSize = MIN(TGLocationThumbnailAttributionMaximumFontSize, availableWidth / (averageGlyphWidth * text.length));
+    if (fontSize <= 0.0f)
+        return;
+    
+    UIFont *font = TGSystemFontOfSize(fontSize);
+    CGSize textSize = OGPlatformTextSize(text, font, size, UILineBreakModeClip);
+    CGPoint origin = CGPointMake(TGLocationThumbnailAttributionInset, CGFloor(size.height - textSize.height - TGLocationThumbnailAttributionInset / 2.0f));
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    [[UIColor colorWithWhite:dark ? 0.0f : 1.0f alpha:0.6f] setFill];
+    UIRectFillUsingBlendMode(CGRectMake(origin.x - 2.0f, origin.y, textSize.width + 4.0f, textSize.height), kCGBlendModeNormal);
+    CGContextSetFillColorWithColor(context, [UIColor colorWithWhite:dark ? 0.85f : 0.2f alpha:1.0f].CGColor);
+    [text drawAtPoint:origin withFont:font];
 }
 
 + (TGDataResource *)_performLoad:(NSString *)uri image:(UIImage *)image size:(CGSize)size isCancelled:(bool (^)())isCancelled
@@ -318,7 +335,7 @@ static ASQueue *taskManagementQueue()
     
     UIGraphicsBeginImageContextWithOptions(size, true, 0.0f);
     
-    CGRect imageRect = CGRectMake(0.0f, -12.0f, size.width + 1.0f, size.height + 24.0f);
+    CGRect imageRect = CGRectMake(0.0f, -TGLocationThumbnailVerticalMargin, size.width + 1.0f, size.height + TGLocationThumbnailVerticalMargin * 2.0f);
     [image drawInRect:imageRect blendMode:kCGBlendModeCopy alpha:1.0f];
     
     TGPresentation *presentation = TGPresentation.current;
@@ -328,6 +345,7 @@ static ASQueue *taskManagementQueue()
         CGContextRef context = UIGraphicsGetCurrentContext();
         CGContextFillRect(context, CGRectMake(0.0f, 0.0f, size.width, size.height));
     }
+    [self drawAttributionInSize:size dark:presentation.pallete.isDark];
     
     image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();

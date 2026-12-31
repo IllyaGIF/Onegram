@@ -1,5 +1,6 @@
 #import "TGPresentationImages.h"
 #import "TGPresentationPallete.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 #import "TGPresentationAssets.h"
 #import "TGPresentation.h"
 #import "TGGlossyMessagesStyle.h"
@@ -47,7 +48,7 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
     CGSize size = CGSizeMake(CGFloor([title sizeWithFont:font].width) + 15.0f, background.size.height);
     
     UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
-    [background drawInRect:CGRectMake(0.0f, 0.0f, size.width, size.height) blendMode:kCGBlendModeCopy alpha:1.0f];
+    OGPlatformDrawStretchableImage(background, CGRectMake(0.0f, 0.0f, size.width, size.height), kCGBlendModeCopy);
     CGContextRef context = UIGraphicsGetCurrentContext();
     CGContextSetShadowWithColor(context, CGSizeMake(0.0f, -1.0f), 0.0f, UIColorRGB(0xcc1e2c).CGColor);
     CGContextSetFillColorWithColor(context, [UIColor whiteColor].CGColor);
@@ -319,6 +320,16 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
 {
     return [self imageWithKey:@"dialogMutedBadge" generator:^UIImage *{
         return TGPresentationClassicDialogBadge(self.pallete.dialogBadgeMutedColor) ?: [TGPresentationAssets badgeWithDiameter:20.0f color:self.pallete.dialogBadgeMutedColor border:0.0f borderColor:nil];
+    }];
+}
+
+- (UIImage *)dialogCardImageWithColor:(UIColor *)color sideInset:(CGFloat)sideInset gap:(CGFloat)gap first:(bool)first last:(bool)last
+{
+    NSString *key = [NSString stringWithFormat:@"dialogCard%06x_%.1f_%.1f_%d%d", TGColorHexCode(color), sideInset, gap, first ? 1 : 0, last ? 1 : 0];
+    return [self imageWithKey:key generator:^UIImage *{
+        static const CGFloat outerRadius = 28.0f;
+        static const CGFloat innerRadius = 14.0f;
+        return [TGPresentationAssets cardImageWithColor:color pageColor:self.pallete.collectionMenuBackgroundColor sideInset:sideInset gap:gap topRadius:first ? outerRadius : innerRadius bottomRadius:last ? outerRadius : innerRadius];
     }];
 }
 
@@ -613,6 +624,27 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
     }];
 }
 
+- (UIImage *)chatReactionsImage
+{
+    return [self imageWithKey:@"chatReactions" generator:^UIImage *{
+        if ([TGPresentation classicTelegramStyle])
+        {
+            CGSize size = CGSizeMake(36.0f, 36.0f);
+            UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
+            [[UIColor colorWithWhite:0.0f alpha:0.4f] setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.0f, 0.0f, size.width, size.height) cornerRadius:5.0f] fill];
+            [TGPresentationAssets drawReactionsGlyphInContext:UIGraphicsGetCurrentContext() size:size color:[UIColor whiteColor]];
+            UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+            UIGraphicsEndImageContext();
+            return image;
+        }
+        UIImage *brandedImage = [TGPresentation brandedIOS6Style] ? [TGPresentation brandedIOS6ReactionsButtonImage] : nil;
+        if (brandedImage != nil)
+            return brandedImage;
+        return [TGPresentationAssets chatReactionsButton:self.pallete.chatInputButtonColor backgroundColor:self.pallete.barBackgroundColor borderColor:self.pallete.barSeparatorColor];
+    }];
+}
+
 - (UIImage *)chatMentionsImage
 {
     return [self imageWithKey:@"chatMentions" generator:^UIImage *{
@@ -802,7 +834,7 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
         UIImage *artwork = [self classicBarArtworkNamed:@"SearchInputField"];
         CGSize size = CGSizeMake(MAX(width, artwork.size.width), artwork.size.height);
         UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
-        [[artwork stretchableImageWithLeftCapWidth:(int)(artwork.size.width / 2.0f) topCapHeight:0] drawInRect:CGRectMake(0.0f, 0.0f, size.width, size.height)];
+        OGPlatformDrawStretchableImage([artwork stretchableImageWithLeftCapWidth:(int)(artwork.size.width / 2.0f) topCapHeight:0], CGRectMake(0.0f, 0.0f, size.width, size.height), kCGBlendModeNormal);
         UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
         return image;
@@ -904,7 +936,7 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
     CGRect glyphFrame = CGRectMake(CGFloor((size.width - glyphSize.width) / 2.0f), CGFloor((size.height - glyphSize.height) / 2.0f), glyphSize.width, glyphSize.height);
     
     UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
-    [background drawInRect:CGRectMake(0.0f, 0.0f, size.width, size.height)];
+    OGPlatformDrawStretchableImage(background, CGRectMake(0.0f, 0.0f, size.width, size.height), kCGBlendModeNormal);
     CGContextSetShadowWithColor(UIGraphicsGetCurrentContext(), CGSizeMake(0.0f, -1.0f), 0.0f, [UIColor colorWithWhite:0.0f alpha:0.2f].CGColor);
     [TGTintedImage(glyph, [UIColor whiteColor]) drawInRect:glyphFrame];
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
@@ -2053,6 +2085,22 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
     }];
 }
 
+- (NSString *)materialBubbleKeyOutgoing:(bool)outgoing mergedTop:(bool)mergedTop tall:(bool)tall highlighted:(bool)highlighted
+{
+    return [NSString stringWithFormat:@"materialBubble%d%d%d%d", outgoing ? 1 : 0, mergedTop ? 1 : 0, tall ? 1 : 0, highlighted ? 1 : 0];
+}
+
+- (UIImage *)materialBubbleImageOutgoing:(bool)outgoing mergedTop:(bool)mergedTop tall:(bool)tall highlighted:(bool)highlighted
+{
+    return [self imageWithKey:[self materialBubbleKeyOutgoing:outgoing mergedTop:mergedTop tall:tall highlighted:highlighted] generator:^UIImage *{
+        CGFloat radius = tall ? 22.0f : 15.0f;
+        if (_bubbleRadius >= 0)
+            radius = MIN(radius, (CGFloat)_bubbleRadius);
+        UIColor *color = outgoing ? (highlighted ? self.pallete.chatOutgoingHighlightedBubbleColor : self.pallete.chatOutgoingBubbleColor) : (highlighted ? self.pallete.chatIncomingHighlightedBubbleColor : self.pallete.chatIncomingBubbleColor);
+        return [TGPresentationAssets materialBubbleImageWithColor:color outgoing:outgoing mergedTop:mergedTop radius:radius];
+    }];
+}
+
 - (UIImage *)messagesBubbleImageOutgoing:(bool)outgoing tail:(bool)tail narrow:(bool)narrow
 {
     if ([TGPresentation glossyMessagesStyle])
@@ -2124,6 +2172,8 @@ static UIImage *TGPresentationClassicUnsentBadge(UIColor *tintColor)
     
     for (NSString *key in keys)
         [_cache removeObjectForKey:key];
+    for (int variant = 0; variant < 16; variant++)
+        [_cache removeObjectForKey:[self materialBubbleKeyOutgoing:variant & 1 mergedTop:variant & 2 tall:variant & 4 highlighted:variant & 8]];
     
     [TGCheckButtonView resetCache];
 }

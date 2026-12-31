@@ -117,6 +117,25 @@ bool computeReferrer(const Url& referrer, const Url& target, ReferrerPolicy poli
     return true;
 }
 
+bool hidesOrigin(const Url& origin, const Url& target, ReferrerPolicy policy)
+{
+    switch (policy) {
+    case ReferrerPolicy::NoReferrer:
+        return true;
+    case ReferrerPolicy::NoReferrerWhenDowngrade:
+    case ReferrerPolicy::StrictOrigin:
+    case ReferrerPolicy::StrictOriginWhenCrossOrigin:
+        return origin.scheme() == "https" && target.scheme() != "https";
+    case ReferrerPolicy::SameOrigin:
+        return !isSameOrigin(origin, target);
+    case ReferrerPolicy::Origin:
+    case ReferrerPolicy::OriginWhenCrossOrigin:
+    case ReferrerPolicy::UnsafeUrl:
+        return false;
+    }
+    return false;
+}
+
 ReferrerPolicy parseReferrerPolicy(StringView value, ReferrerPolicy fallback)
 {
     ReferrerPolicy result = fallback;
@@ -167,6 +186,8 @@ StringView destinationName(RequestDestination destination)
         return "font";
     case RequestDestination::Media:
         return "video";
+    case RequestDestination::Track:
+        return "track";
     case RequestDestination::Manifest:
         return "manifest";
     case RequestDestination::Worker:
@@ -221,6 +242,7 @@ StringView acceptFor(RequestDestination destination)
     case RequestDestination::Media:
     case RequestDestination::Manifest:
     case RequestDestination::Worker:
+    case RequestDestination::Track:
         return "*/*";
     }
     return "*/*";

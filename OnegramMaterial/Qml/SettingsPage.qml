@@ -29,8 +29,27 @@ Item {
         }
     }
 
+    Connections {
+        target: page.host
+
+        function onTabReselected(tab) {
+            if (tab === 2)
+                startAnimation.restart();
+        }
+    }
+
+    NumberAnimation {
+        id: startAnimation
+        target: flickable
+        property: "contentY"
+        to: 0
+        duration: 250
+        easing.type: Easing.OutCubic
+    }
+
     Flickable {
         id: flickable
+        onMovementStarted: startAnimation.stop()
         anchors.fill: parent
         clip: true
         contentWidth: width
@@ -45,6 +64,39 @@ Item {
             ProfileCard {
                 Layout.fillWidth: true
                 host: page.host
+            }
+
+            TouchRow {
+                objectName: "settingsSearch"
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                verticalPadding: 4
+                leftPadding: 16
+                rightPadding: 16
+                corners: MD.Util.corners(24, 24, 24, 24)
+                containerColor: MD.Token.color.surface_container_high
+                onClicked: page.host.shell.trigger("openSettingsSearch", {})
+
+                contentItem: RowLayout {
+                    implicitHeight: 40
+                    spacing: 16
+
+                    RowIcon {
+                        text: MD.Token.icon.search
+                        size: 24
+                        color: MD.Token.color.on_surface_variant
+                    }
+
+                    MD.Text {
+                        Layout.fillWidth: true
+                        text: page.host.tr("Common.Search", "Search")
+                        typescale: MD.Token.typescale.body_large
+                        color: MD.Token.color.on_surface_variant
+                        maximumLineCount: 1
+                        wrapMode: Text.NoWrap
+                    }
+                }
             }
 
             Repeater {

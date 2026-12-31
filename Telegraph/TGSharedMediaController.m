@@ -1,4 +1,5 @@
 #import "TGSharedMediaController.h"
+#import "TGOnegramSettings.h"
 #import "../OnegramPlatform/OGPlatformUIKit.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
@@ -104,6 +105,8 @@
 #import "TGPresentation.h"
 #import "TGPreviewPresentationHelper.h"
 #import "TGPluginHost.h"
+#import "TGCopyProtection.h"
+#import "TGScreenshotProtection.h"
 
 @interface TGSharedMediaController () <ASWatcher, PSUICollectionViewDataSource, TGSharedMediaCollectionViewDelegate, TGSearchBarDelegate>
 {
@@ -208,9 +211,24 @@
 
 @implementation TGSharedMediaController
 
++ (TGSharedMediaControllerMode)preferredMode
+{
+    switch ([TGOnegramSettings integerForKey:TGOnegramSettingGeneralSharedMediaTab])
+    {
+        case 1:
+            return TGSharedMediaControllerModeFile;
+        case 2:
+            return TGSharedMediaControllerModeLink;
+        case 3:
+            return TGSharedMediaControllerModeAudio;
+        default:
+            return TGSharedMediaControllerModeAll;
+    }
+}
+
 - (instancetype)initWithPeerId:(int64_t)peerId accessHash:(int64_t)accessHash important:(bool)important
 {
-    return [self initWithPeerId:peerId accessHash:accessHash mode:TGSharedMediaControllerModeAll important:important];
+    return [self initWithPeerId:peerId accessHash:accessHash mode:[TGSharedMediaController preferredMode] important:important];
 }
 
 - (instancetype)initWithPeerId:(int64_t)peerId accessHash:(int64_t)accessHash mode:(TGSharedMediaControllerMode)mode important:(bool)important
@@ -231,7 +249,7 @@
         _peerId = peerId;
         _accessHash = accessHash;
         _important = important;
-        _allowActions = !TGPeerIdIsSecretChat(_peerId);
+        _allowActions = !TGPeerIdIsSecretChat(_peerId) && ![TGCopyProtection isActiveInPeerId:_peerId];
         
         CGSize screenSize = TGScreenSize();
         _widescreenWidth = MAX(screenSize.width, screenSize.height);
@@ -1014,6 +1032,10 @@
     _searchCollectionContainer = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 20.0f + 44.0f, frameSize.width, frameSize.height - 44.0f - 20.0f)];
     _searchCollectionContainer.hidden = true;
     [self.view addSubview:_searchCollectionContainer];
+    
+    bool isProtected = [TGScreenshotProtection isActiveInPeerId:_peerId];
+    [TGScreenshotProtection setProtected:isProtected layer:_collectionContainer.layer];
+    [TGScreenshotProtection setProtected:isProtected layer:_searchCollectionContainer.layer];
     
     _collectionLayout = [[TGSharedMediaCollectionLayout alloc] init];
     _collectionView = [[TGSharedMediaCollectionView alloc] initWithFrame:CGRectMake(0.0f, -200.0f, frameSize.width, frameSize.height + 400.0f) collectionViewLayout:_collectionLayout];
@@ -2457,6 +2479,7 @@
 {
     TGModernGalleryController *modernGallery = [[TGModernGalleryController alloc] initWithContext:[TGLegacyComponentsContext shared]];
     TGGenericPeerMediaGalleryModel *model = [[TGGenericPeerMediaGalleryModel alloc] initWithPeerId:_peerId allowActions:_allowActions messages:[[self messagesForItemGroups:_filteredItemGroups].reverseObjectEnumerator allObjects] atMessageId:[item messageId]];
+    model.disableSharing = !_allowActions && !TGPeerIdIsSecretChat(_peerId);
     
     bool canDelete = true;
     if (TGPeerIdIsChannel(_peerId))
@@ -3719,6 +3742,7 @@ static id mediaIdForItem(id<TGSharedMediaItem> item)
         [controller setPreviewMode:false];
 
         TGOverlayControllerWindow *controllerWindow = [[TGOverlayControllerWindow alloc] initWithManager:[[TGLegacyComponentsContext shared] makeOverlayWindowManager] parentController:self contentController:controller];
+        [TGScreenshotProtection setProtected:[TGScreenshotProtection isActiveInPeerId:_peerId] layer:controllerWindow.layer];
         controllerWindow.hidden = false;
     }
 }

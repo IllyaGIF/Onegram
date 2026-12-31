@@ -21,6 +21,8 @@
 #import "TGMusicPlayerController.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGDocumentMediaAttachment.h"
 #import "TGOnegramSettings.h"
+#import "TGOnegramLockedChats.h"
+#import "TGGlobalMessageSearchSignals.h"
 #import "TGOnegramSettingsPages.h"
 #import "TGOnegramCoreController.h"
 #import "TGNotificationSettingsController.h"
@@ -28,7 +30,9 @@
 #import "TGChatSettingsController.h"
 #import "TGAppearanceController.h"
 #import "TGAuthSessionsController.h"
+#import "TGSessionReviews.h"
 #import "TGDialogFiltersController.h"
+#import "TGSettingsSearchController.h"
 #import "TGStickerPacksSettingsController.h"
 #import "TGLocalizationSelectionController.h"
 #import "TGProxySetupController.h"
@@ -42,6 +46,8 @@
 static const NSTimeInterval TGMaterialDialogsUpdateDelay = 0.05;
 static const int TGMaterialPlaceholderColorCount = 7;
 static const int TGMaterialSettingsTab = 2;
+static const NSUInteger TGMaterialArchiveTitleLimit = 8;
+static NSString *const TGMaterialArchiveKey = @"archive";
 
 static NSString *TGMaterialInitials(NSArray *parts)
 {
@@ -108,6 +114,12 @@ static NSString *TGMaterialStringOrEmpty(id value)
     NSDictionary *_typingStates;
     NSDictionary *_conversationsById;
     bool _dialogsUpdateScheduled;
+    bool _archiveShown;
+
+    SMetaDisposable *_searchDisposable;
+    NSString *_searchQuery;
+    NSArray *_searchSections;
+    NSDictionary *_searchItemsByKey;
 
     TGTelegraphUserInfoController *_profileController;
     bool _profileVisible;
@@ -140,11 +152,20 @@ static NSString *TGMaterialStringOrEmpty(id value)
         _accountDisposable = [[SMetaDisposable alloc] init];
         _contactsDisposable = [[SMetaDisposable alloc] init];
         _profileMusicDisposable = [[SMetaDisposable alloc] init];
+        _searchDisposable = [[SMetaDisposable alloc] init];
+
+        __weak TGMaterialRootController *weakSelf = self;
+        _dialogListController.searchResultsChanged = ^(NSArray *sections, NSString *query)
+        {
+            [weakSelf applySearchSections:sections query:query];
+        };
 
         self.navigationBarShouldBeHidden = true;
         self.automaticallyManageScrollViewInsets = false;
 
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onegramSettingsChanged:) name:TGOnegramSettingsDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sessionReviewsUpdated:) name:TGSessionReviewsUpdatedNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(lockedChatsChanged:) name:TGOnegramLockedChatsDidChangeNotification object:nil];
 
         [[TGMaterialBundle runtime] setImageSource:[TGMaterialImageSource sharedSource]];
     }
@@ -161,6 +182,8 @@ static NSString *TGMaterialStringOrEmpty(id value)
     [_accountDisposable dispose];
     [_contactsDisposable dispose];
     [_profileMusicDisposable dispose];
+    [_searchDisposable dispose];
+    _dialogListController.searchResultsChanged = nil;
     _dialogListController.externallyPresented = false;
 }
 
@@ -249,6 +272,16 @@ static NSString *TGMaterialStringOrEmpty(id value)
     NSString *key = notification.userInfo[TGOnegramSettingsChangedKey];
     if ([key isEqual:TGOnegramSettingInterfaceModern] || [key isEqual:TGOnegramSettingInterfaceTabOrder] || [key isEqual:TGOnegramSettingInterfaceHideContactsTab])
         [self applyTabs];
+    else
+        [self scheduleDialogsUpdate];
+}
+
+- (void)lockedChatsChanged:(NSNotification *)__unused notification
+{
+    TGDispatchOnMainThread(^
+    {
+        [self scheduleDialogsUpdate];
+    });
 }
 
 - (void)applyTabs
@@ -417,6 +450,7 @@ static NSString *TGMaterialStringOrEmpty(id value)
     }
 
     [self reloadContacts];
+    [self applySessionReview];
 }
 
 - (void)setPresentation:(TGPresentation *)presentation
@@ -436,12 +470,47 @@ static NSString *TGMaterialStringOrEmpty(id value)
     [_shellView setStateValue:[TGMaterialTheme themeForPallete:pallete] forKey:OGMaterialStateTheme];
 }
 
+- (void)sessionReviewsUpdated:(NSNotification *)__unused notification
+{
+    [self applySessionReview];
+}
+
+- (void)applySessionReview
+{
+    if (_shellView == nil)
+        return;
+    NSArray *reviews = [TGSessionReviews pendingReviews];
+    NSDictionary *banner = @{};
+    if (reviews.count != 0)
+    {
+        banner = @{
+            @"title": [TGSessionReviews titleForReviews:reviews],
+            @"text": [TGSessionReviews textForReview:reviews[0]],
+            @"confirm": TGLocalized(@"ChatList.SessionReview.PanelConfirm"),
+            @"reject": TGLocalized(@"ChatList.SessionReview.PanelReject")
+        };
+    }
+    [_shellView setStateValue:banner forKey:OGMaterialStateSessionReview];
+}
+
+- (void)resolveSessionReview:(bool)confirmed
+{
+    NSArray *reviews = [TGSessionReviews pendingReviews];
+    if (reviews.count == 0)
+        return;
+    if (confirmed)
+        [TGSessionReviews confirmReview:reviews[0]];
+    else
+        [TGSessionReviews rejectReview:reviews[0]];
+}
+
 - (void)localizationUpdated
 {
     if (![self isViewLoaded])
         return;
     [self applyStrings];
     [_shellView setStateValue:[self settingsSections] forKey:OGMaterialStateSettings];
+    [self applySessionReview];
     [self scheduleDialogsUpdate];
 }
 
@@ -458,7 +527,12 @@ static NSString *TGMaterialStringOrEmpty(id value)
         @"Compose.NewMessage",
         @"Common.Edit",
         @"Material.EmptyChatsText",
-        @"Material.EmptyContacts"
+        @"ChatList.UnreadOnlyPanel.ShowAll",
+        @"ChatList.UnreadOnlyPanel.Info",
+        @"Material.EmptyContacts",
+        @"Material.EmptyFolder",
+        @"Conversation.SearchNoResults",
+        @"OnegramChats.Archive"
     ];
     NSMutableDictionary *strings = [[NSMutableDictionary alloc] initWithCapacity:keys.count];
     for (NSString *key in keys)
@@ -477,6 +551,8 @@ static NSString *TGMaterialStringOrEmpty(id value)
     if (!_profileVisible)
         [_shellView setStateValue:@(inset.top + self.additionalNavigationBarHeight) forKey:OGMaterialStateInsetTop];
     [_shellView setStateValue:@(safeArea.bottom) forKey:OGMaterialStateInsetBottom];
+    [_shellView setStateValue:@(safeArea.left) forKey:OGMaterialStateInsetLeft];
+    [_shellView setStateValue:@(safeArea.right) forKey:OGMaterialStateInsetRight];
     [self updatePlayerHost];
 }
 
@@ -505,24 +581,200 @@ static NSString *TGMaterialStringOrEmpty(id value)
 
 - (void)applyDialogs
 {
-    NSMutableArray *rows = [[NSMutableArray alloc] initWithCapacity:_conversations.count];
-    NSMutableDictionary *conversationsById = [[NSMutableDictionary alloc] initWithCapacity:_conversations.count];
-    int unreadCount = 0;
-    for (TGConversation *conversation in _conversations)
+    NSArray *archivedConversations = [_dialogListController displaysArchive] ? [_dialogListController archivedConversations] : @[];
+    if (archivedConversations.count == 0)
+        _archiveShown = false;
+
+    NSArray *conversations = _archiveShown ? archivedConversations : _conversations;
+    NSMutableArray *rows = [[NSMutableArray alloc] initWithCapacity:conversations.count];
+    NSMutableDictionary *conversationsById = [[NSMutableDictionary alloc] initWithCapacity:conversations.count];
+    if (!_archiveShown && archivedConversations.count != 0)
+        [rows addObject:[self archiveRowForConversations:archivedConversations]];
+    for (TGConversation *conversation in conversations)
     {
         NSDictionary *row = [self rowForConversation:conversation];
         [rows addObject:row];
         conversationsById[row[@"key"]] = conversation;
-        if (![conversation.dialogListData[@"mute"] boolValue])
-            unreadCount += MAX(0, conversation.unreadCount + conversation.serviceUnreadCount);
     }
     _conversationsById = conversationsById;
 
     [_shellView setRows:rows forList:OGMaterialListDialogs];
-    [_shellView setStateValue:@(rows.count == 0 && _dialogListController.canLoadMore) forKey:OGMaterialStateDialogsLoading];
-    [_shellView setStateValue:@(unreadCount) forKey:OGMaterialStateUnreadCount];
+    [_shellView setStateValue:@(_archiveShown) forKey:OGMaterialStateArchiveShown];
+    [_shellView setStateValue:@(conversations.count == 0 && _dialogListController.canLoadMore) forKey:OGMaterialStateDialogsLoading];
+    [_shellView setStateValue:@(MAX(0, _dialogListController.dialogListCompanion.unreadCount)) forKey:OGMaterialStateUnreadCount];
     [_shellView setStateValue:[_dialogListController dialogFolders] forKey:OGMaterialStateFolders];
+    [_shellView setStateValue:@([_dialogListController showsOnlyUnreadChats]) forKey:OGMaterialStateUnreadOnly];
     [_shellView setStateValue:@([_dialogListController selectedDialogFolderIndex]) forKey:OGMaterialStateSelectedFolder];
+    if (_searchSections != nil)
+        [self applySearchRows];
+}
+
+- (NSDictionary *)archiveRowForConversations:(NSArray *)conversations
+{
+    NSMutableArray *titles = [[NSMutableArray alloc] init];
+    int unreadCount = 0;
+    for (TGConversation *conversation in conversations)
+    {
+        NSString *title = TGOnegramDisplayText(TGMaterialStringOrEmpty(conversation.dialogListData[@"title"]));
+        if (titles.count < TGMaterialArchiveTitleLimit && title.length != 0)
+            [titles addObject:title];
+        if (![conversation.dialogListData[@"mute"] boolValue])
+            unreadCount += [_dialogListController displayedUnreadCountForConversation:conversation];
+    }
+    return @{
+        @"key": TGMaterialArchiveKey,
+        @"peerId": @0,
+        @"kind": @"archive",
+        @"title": TGLocalized(@"OnegramChats.Archive"),
+        @"preview": TGMaterialSingleLine([titles componentsJoinedByString:@", "]),
+        @"author": @"",
+        @"date": @"",
+        @"unread": @(unreadCount),
+        @"mentions": @0,
+        @"unreadMark": @false,
+        @"muted": @false,
+        @"pinned": @false,
+        @"verified": @false,
+        @"delivery": @"",
+        @"avatar": @"",
+        @"initials": @"",
+        @"colorIndex": @0,
+        @"online": @false,
+        @"typing": @"",
+        @"draft": @"",
+        @"secret": @false
+    };
+}
+
+- (void)setArchiveShown:(bool)archiveShown
+{
+    if (_archiveShown == archiveShown)
+        return;
+    _archiveShown = archiveShown;
+    if (archiveShown)
+        [_dialogListController requestArchivedConversations];
+    [self applyDialogs];
+}
+
+- (void)search:(NSString *)text
+{
+    NSString *query = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([query isEqualToString:_searchQuery ?: @""])
+        return;
+    _searchQuery = query;
+    if (query.length == 0)
+    {
+        [_searchDisposable setDisposable:nil];
+        _searchSections = nil;
+        _searchItemsByKey = nil;
+        [_shellView setRows:@[] forList:OGMaterialListSearch];
+        [_shellView setStateValue:@false forKey:OGMaterialStateSearching];
+        return;
+    }
+
+    [_shellView setStateValue:@true forKey:OGMaterialStateSearching];
+    __weak TGMaterialRootController *weakSelf = self;
+    __weak TGDialogListController *weakDialogListController = _dialogListController;
+    [_searchDisposable setDisposable:[[[TGGlobalMessageSearchSignals search:query includeMessages:true itemMapping:^id(id item)
+    {
+        return [weakDialogListController.dialogListCompanion processSearchResultItem:item];
+    }] deliverOn:[SQueue mainQueue]] startWithNext:^(NSDictionary *result)
+    {
+        [weakDialogListController searchResultsReloaded:result searchString:query];
+    } error:^(__unused id error)
+    {
+        [weakSelf searchFinished:query];
+    } completed:^
+    {
+        [weakSelf searchFinished:query];
+    }]];
+}
+
+- (void)searchFinished:(NSString *)query
+{
+    if ([query isEqualToString:_searchQuery])
+        [_shellView setStateValue:@false forKey:OGMaterialStateSearching];
+}
+
+- (void)applySearchSections:(NSArray *)sections query:(NSString *)query
+{
+    if (query.length == 0 || ![query isEqualToString:_searchQuery])
+        return;
+    _searchSections = sections;
+    [self applySearchRows];
+}
+
+- (void)applySearchRows
+{
+    NSMutableArray *rows = [[NSMutableArray alloc] init];
+    NSMutableDictionary *itemsByKey = [[NSMutableDictionary alloc] init];
+    for (NSDictionary *section in _searchSections)
+    {
+        NSString *type = TGMaterialStringOrEmpty(section[@"type"]);
+        bool messages = [type isEqualToString:@"messages"];
+        for (id item in section[@"items"])
+        {
+            NSDictionary *itemRow = nil;
+            int32_t messageId = 0;
+            if ([item isKindOfClass:[TGConversation class]])
+            {
+                itemRow = [self rowForConversation:item];
+                messageId = messages ? [self searchMessageIdOfConversation:item] : 0;
+            }
+            else if ([item isKindOfClass:[TGUser class]])
+                itemRow = [self rowForUser:item];
+            if (itemRow == nil)
+                continue;
+            NSString *key = [[NSString alloc] initWithFormat:@"%@:%@:%d", type, itemRow[@"key"], messageId];
+            if (itemsByKey[key] != nil)
+                continue;
+            NSMutableDictionary *row = [itemRow mutableCopy];
+            row[@"key"] = key;
+            row[@"section"] = TGMaterialStringOrEmpty(section[@"title"]);
+            row[@"pinned"] = @false;
+            row[@"typing"] = @"";
+            if (messages)
+            {
+                row[@"unread"] = @0;
+                row[@"mentions"] = @0;
+                row[@"unreadMark"] = @false;
+                row[@"delivery"] = @"";
+                row[@"draft"] = @"";
+            }
+            itemsByKey[key] = item;
+            [rows addObject:row];
+        }
+    }
+    _searchItemsByKey = itemsByKey;
+    [_shellView setRows:rows forList:OGMaterialListSearch];
+}
+
+- (int32_t)searchMessageIdOfConversation:(TGConversation *)conversation
+{
+    id properties = conversation.additionalProperties;
+    return [properties isKindOfClass:[NSDictionary class]] ? [properties[@"searchMessageId"] intValue] : 0;
+}
+
+- (void)openSearchItem:(id)item
+{
+    if ([item isKindOfClass:[TGUser class]])
+    {
+        TGUser *user = item;
+        [TGGlobalMessageSearchSignals addRecentPeerResult:user.uid];
+        [self openConversationWithId:user.uid conversation:nil];
+        return;
+    }
+    if (![item isKindOfClass:[TGConversation class]])
+        return;
+    TGConversation *conversation = item;
+    int32_t messageId = [self searchMessageIdOfConversation:conversation];
+    if (messageId != 0)
+    {
+        [_dialogListController.dialogListCompanion searchResultSelectedConversation:conversation atMessageId:messageId];
+        return;
+    }
+    [TGGlobalMessageSearchSignals addRecentPeerResult:conversation.conversationId];
+    [self openConversationWithId:conversation.conversationId conversation:conversation];
 }
 
 - (NSString *)deliveryStateForConversation:(TGConversation *)conversation
@@ -534,6 +786,14 @@ static NSString *TGMaterialStringOrEmpty(id value)
     if (conversation.deliveryState == TGMessageDeliveryStatePending)
         return @"pending";
     return conversation.unread ? @"sent" : @"read";
+}
+
+- (NSArray *)rowsForConversations:(NSArray *)conversations
+{
+    NSMutableArray *rows = [[NSMutableArray alloc] initWithCapacity:conversations.count];
+    for (TGConversation *conversation in conversations)
+        [rows addObject:[self rowForConversation:conversation]];
+    return rows;
 }
 
 - (NSDictionary *)rowForConversation:(TGConversation *)conversation
@@ -573,10 +833,19 @@ static NSString *TGMaterialStringOrEmpty(id value)
     if (authorName.length != 0 && ![preparedPreview[@"hideAuthor"] boolValue])
         author = [authorName isEqualToString:authorNameYou] ? TGLocalized(@"DialogList.You") : TGOnegramDisplayText(authorName);
 
+    NSString *draft = TGMaterialStringOrEmpty(conversation.draft.text);
+    NSString *hiddenPreview = [_dialogListController hiddenPreviewForConversation:conversation];
+    if (hiddenPreview != nil)
+    {
+        preview = hiddenPreview;
+        author = @"";
+        draft = @"";
+    }
+
     NSArray *titleLetters = [data[@"titleLetters"] isKindOfClass:[NSArray class]] ? data[@"titleLetters"] : TGMaterialTitleParts(title);
     int32_t date = conversation.unpinnedDate;
-    bool opened = [_dialogListController.dialogListCompanion isConversationOpened:peerId];
-    int unread = opened ? 0 : MAX(0, conversation.unreadCount + conversation.serviceUnreadCount);
+    bool showsOnline = [kind isEqualToString:@"user"] && [data[@"presenceOnline"] boolValue] && [TGOnegramSettings boolForKey:TGOnegramSettingChatListOnlineDot];
+    int unread = [_dialogListController displayedUnreadCountForConversation:conversation];
     int64_t colorPeerId = encrypted ? [data[@"encryptedUserId"] longLongValue] : peerId;
 
     return @{
@@ -597,16 +866,57 @@ static NSString *TGMaterialStringOrEmpty(id value)
         @"avatar": savedMessages ? @"" : TGMaterialStringOrEmpty(data[@"avatarUrl"]),
         @"initials": TGMaterialInitials(titleLetters),
         @"colorIndex": @(TGMaterialColorIndex(colorPeerId)),
-        @"online": @([kind isEqualToString:@"user"] && [data[@"presenceOnline"] boolValue]),
+        @"online": @(showsOnline),
         @"typing": TGMaterialStringOrEmpty(_typingStates[@(peerId)]),
-        @"draft": TGMaterialSingleLine(TGMaterialStringOrEmpty(conversation.draft.text)),
+        @"draft": TGMaterialSingleLine(draft),
         @"secret": @(encrypted)
+    };
+}
+
+- (NSDictionary *)rowForUser:(TGUser *)user
+{
+    bool savedMessages = user.uid == TGTelegraphInstance.clientUserId;
+    bool bot = user.kind == TGUserKindBot || user.kind == TGUserKindSmartBot;
+    NSString *subtitle = @"";
+    if (!savedMessages)
+    {
+        if (user.userName.length != 0)
+            subtitle = [@"@" stringByAppendingString:user.userName];
+        else if (bot)
+            subtitle = TGLocalized(@"Bot.GenericBotStatus");
+        else if (user.presence.online)
+            subtitle = TGLocalized(@"Presence.online");
+        else if (user.presence.lastSeen != 0)
+            subtitle = [TGDateUtils stringForRelativeLastSeen:user.presence.lastSeen] ?: @"";
+    }
+    return @{
+        @"key": [[NSString alloc] initWithFormat:@"%lld", (int64_t)user.uid],
+        @"peerId": @(user.uid),
+        @"kind": savedMessages ? @"saved" : (bot ? @"bot" : @"user"),
+        @"title": savedMessages ? TGLocalized(@"DialogList.SavedMessages") : (TGOnegramDisplayText(user.displayName) ?: @""),
+        @"preview": subtitle,
+        @"author": @"",
+        @"date": @"",
+        @"unread": @0,
+        @"mentions": @0,
+        @"unreadMark": @false,
+        @"muted": @false,
+        @"pinned": @false,
+        @"verified": @(user.isVerified),
+        @"delivery": @"",
+        @"avatar": savedMessages ? @"" : TGMaterialStringOrEmpty(user.photoUrlSmall),
+        @"initials": TGMaterialInitials(@[TGMaterialStringOrEmpty(user.firstName), TGMaterialStringOrEmpty(user.lastName)]),
+        @"colorIndex": @(TGMaterialColorIndex(user.uid)),
+        @"online": @(!savedMessages && !bot && user.presence.online && [TGOnegramSettings boolForKey:TGOnegramSettingChatListOnlineDot]),
+        @"typing": @"",
+        @"draft": @"",
+        @"secret": @false
     };
 }
 
 - (void)applyAccountUser:(TGUser *)user
 {
-    NSString *title = user.displayName ?: @"";
+    NSString *title = TGOnegramDisplayText(user.displayName) ?: @"";
     NSString *phone = user.phoneNumber.length != 0 ? [TGPhoneUtils formatPhone:user.phoneNumber forceInternational:true] : @"";
     NSString *username = user.userName.length != 0 ? [@"@" stringByAppendingString:user.userName] : @"";
     [_shellView setStateValue:@{
@@ -727,7 +1037,7 @@ static NSString *TGMaterialStringOrEmpty(id value)
         [rows addObject:@{
             @"key": [[NSString alloc] initWithFormat:@"%lld", user.uid],
             @"userId": @(user.uid),
-            @"title": user.displayName ?: @"",
+            @"title": TGOnegramDisplayText(user.displayName) ?: @"",
             @"status": status,
             @"online": @(user.presence.online),
             @"avatar": TGMaterialStringOrEmpty(user.photoUrlSmall),
@@ -737,6 +1047,7 @@ static NSString *TGMaterialStringOrEmpty(id value)
         }];
     }
     [_shellView setRows:rows forList:OGMaterialListContacts];
+    [_shellView setStateValue:@false forKey:OGMaterialStateContactsLoading];
 }
 
 - (NSDictionary *)settingsItemWithKey:(NSString *)key title:(NSString *)title icon:(NSString *)icon
@@ -841,10 +1152,34 @@ static NSString *TGMaterialStringOrEmpty(id value)
 {
     if (conversationId == 0)
         return;
-    if ([TGMaterialChatController canOpenConversationWithId:conversationId])
-        [self pushController:[[TGMaterialChatController alloc] initWithConversationId:conversationId conversation:conversation]];
+    if ([TGOnegramLockedChats requiresUnlockForPeerId:conversationId])
+    {
+        __weak TGMaterialRootController *weakSelf = self;
+        [TGOnegramLockedChats unlockPeerId:conversationId fromController:self completion:^
+        {
+            [weakSelf openConversationWithId:conversationId conversation:conversation];
+        }];
+        return;
+    }
+    TGConversation *channel = TGPeerIdIsChannel(conversationId) ? (conversation ?: [TGDatabaseInstance() loadChannels:@[@(conversationId)]][@(conversationId)]) : nil;
+    bool opensTopicList = channel.isChannelGroup && channel.isForum && !channel.isMonoforum;
+    if (!opensTopicList && !channel.isMonoforum && !channel.hasExplicitContent && [TGMaterialChatController canOpenConversationWithId:conversationId])
+    {
+        [[TGInterfaceManager instance] dismissBannerForConversationId:conversationId];
+        TGMaterialChatController *chatController = [[TGMaterialChatController alloc] initWithConversationId:conversationId conversation:conversation];
+        if (TGAppDelegateInstance.rootController.currentSizeClass == UIUserInterfaceSizeClassRegular)
+            [TGAppDelegateInstance.rootController replaceContentController:chatController];
+        else
+            [self pushController:chatController];
+    }
     else
         [[TGInterfaceManager instance] navigateToConversationWithId:conversationId conversation:conversation];
+}
+
+- (CGRect)sourceRectFromPayload:(NSDictionary *)payload
+{
+    CGRect sourceRect = CGRectMake([payload[@"x"] floatValue], [payload[@"y"] floatValue], MAX(1.0f, [payload[@"width"] floatValue]), MAX(1.0f, [payload[@"height"] floatValue]));
+    return [_shellView convertRect:sourceRect toView:self.view];
 }
 
 - (void)materialShell:(UIView<OGMaterialShell> *)__unused shell performAction:(NSString *)action payload:(NSDictionary *)payload
@@ -852,6 +1187,17 @@ static NSString *TGMaterialStringOrEmpty(id value)
     if ([action isEqualToString:@"openChat"])
     {
         NSString *key = TGMaterialStringOrEmpty(payload[@"key"]);
+        if ([key isEqualToString:TGMaterialArchiveKey])
+        {
+            [self setArchiveShown:true];
+            return;
+        }
+        id searchItem = _searchItemsByKey[key];
+        if (searchItem != nil)
+        {
+            [self openSearchItem:searchItem];
+            return;
+        }
         TGConversation *conversation = _conversationsById[key];
         int64_t conversationId = conversation != nil ? conversation.conversationId : [key longLongValue];
         [self openConversationWithId:conversationId conversation:conversation];
@@ -860,15 +1206,24 @@ static NSString *TGMaterialStringOrEmpty(id value)
         [self openConversationWithId:[TGMaterialStringOrEmpty(payload[@"key"]) longLongValue] conversation:nil];
     else if ([action isEqualToString:@"chatActions"])
     {
-        TGConversation *conversation = _conversationsById[TGMaterialStringOrEmpty(payload[@"key"])];
-        if (conversation != nil)
+        NSString *key = TGMaterialStringOrEmpty(payload[@"key"]);
+        id conversation = _conversationsById[key] ?: _searchItemsByKey[key];
+        if ([conversation isKindOfClass:[TGConversation class]])
         {
-            CGRect sourceRect = CGRectMake([payload[@"x"] floatValue], [payload[@"y"] floatValue], MAX(1.0f, [payload[@"width"] floatValue]), MAX(1.0f, [payload[@"height"] floatValue]));
-            [_dialogListController presentActionsForConversation:conversation fromRect:[_shellView convertRect:sourceRect toView:self.view]];
+            [_shellView endEditing:true];
+            [_dialogListController presentActionsForConversation:conversation fromRect:[self sourceRectFromPayload:payload]];
         }
     }
+    else if ([action isEqualToString:@"search"])
+        [self search:TGMaterialStringOrEmpty(payload[@"text"])];
+    else if ([action isEqualToString:@"closeArchive"])
+        [self setArchiveShown:false];
     else if ([action isEqualToString:@"compose"])
         [_dialogListController.dialogListCompanion composeMessageAndOpenSearch:false];
+    else if ([action isEqualToString:@"confirmSession"])
+        [self resolveSessionReview:true];
+    else if ([action isEqualToString:@"rejectSession"])
+        [self resolveSessionReview:false];
     else if ([action isEqualToString:@"loadMore"])
     {
         if (_dialogListController.canLoadMore)
@@ -877,9 +1232,16 @@ static NSString *TGMaterialStringOrEmpty(id value)
     else if ([action isEqualToString:@"selectFolder"])
     {
         NSInteger index = [payload[@"index"] integerValue];
+        _archiveShown = false;
         [_dialogListController selectDialogFolderAtIndex:index];
         [_shellView setStateValue:@([_dialogListController selectedDialogFolderIndex]) forKey:OGMaterialStateSelectedFolder];
     }
+    else if ([action isEqualToString:@"folderActions"])
+        [_dialogListController presentActionsForDialogFolderAtIndex:[payload[@"index"] integerValue] fromRect:[self sourceRectFromPayload:payload]];
+    else if ([action isEqualToString:@"allChatsActions"])
+        [_dialogListController presentActionsForAllChatsFromRect:[self sourceRectFromPayload:payload]];
+    else if ([action isEqualToString:@"showAllChats"])
+        [_dialogListController setShowsOnlyUnreadChats:false];
     else if ([action isEqualToString:@"contactsVisible"])
         [self reloadContacts];
     else if ([action isEqualToString:@"addContact"])
@@ -902,6 +1264,8 @@ static NSString *TGMaterialStringOrEmpty(id value)
         [self pushController:[[TGEditProfileController alloc] init]];
     else if ([action isEqualToString:@"openSettingsItem"])
         [self openSettingsItem:TGMaterialStringOrEmpty(payload[@"key"])];
+    else if ([action isEqualToString:@"openSettingsSearch"])
+        [self pushController:[[TGSettingsSearchController alloc] init]];
 }
 
 @end

@@ -17,6 +17,8 @@
 #import "TGOnegramCoreSheet.h"
 
 #import "../OnegramCore/VLESSSubscriptions.h"
+#import "../OnegramCore/OGPublicServers.h"
+#import "../OnegramCore/OGVLESSTunnel.h"
 #import "../OnegramPlatform/OGPlatformText.h"
 #import "../OnegramPlatform/OGPlatformDispatch.h"
 #import "TGOnegramTorControllers.h"
@@ -437,7 +439,7 @@ static NSString *TGOnegramCoreModeInfo(OGOnegramCoreMode mode)
 
 - (void)selectMode:(OGOnegramCoreMode)mode
 {
-    if (mode == OGOnegramCoreModeVLESS && [[VLESSSubscriptions shared] allLines].count == 0)
+    if (mode == OGOnegramCoreModeVLESS && ![OGPublicServers enabled] && [[VLESSSubscriptions shared] allLines].count == 0)
     {
         [self updateItems];
         TGVLESSServersController *controller = [[TGVLESSServersController alloc] init];
@@ -507,6 +509,10 @@ static NSString *TGOnegramCoreModeInfo(OGOnegramCoreMode mode)
         if (error.code == 3) return TGLocalized(@"OnegramCore.TorBridgeFailed");
         return error.code == 2 ? TGLocalized(@"OnegramCore.TorStalled") : TGLocalized(@"OnegramCore.TorUnavailable");
     }
+    if ([error.domain isEqualToString:@"Onegram.VLESS"] && error.code == OGVLESSFailurePublicServers)
+        return TGLocalized(@"VLESS.PublicNoneWorking");
+    if ([error.domain isEqualToString:@"Onegram.VLESS"] && error.code == OGVLESSFailurePublicLists)
+        return TGLocalized(@"VLESS.PublicNoLists");
     if ([error.domain isEqualToString:@"AWGTunnel"] && error.code == 7)
         return TGLocalized(@"OnegramCore.HandshakeTimeout");
     NSString *stage = [error.userInfo objectForKey:@"OGWarpStage"];

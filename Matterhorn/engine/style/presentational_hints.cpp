@@ -386,6 +386,7 @@ void listTypeHint(dom::Element* element, HintWriter& writer, bool ordered)
 bool isSvgPresentationAttribute(StringView name)
 {
     static constexpr StringView kNames[] = {
+        "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry",
         "alignment-baseline", "baseline-shift", "clip-path", "clip-rule", "color", "color-interpolation", "color-interpolation-filters",
         "cursor", "direction", "display", "dominant-baseline", "fill", "fill-opacity", "fill-rule", "filter", "flood-color",
         "flood-opacity", "font-family", "font-size", "font-size-adjust", "font-stretch", "font-style", "font-variant", "font-weight",
@@ -393,7 +394,7 @@ bool isSvgPresentationAttribute(StringView name)
         "overflow", "paint-order", "pointer-events", "shape-rendering", "stop-color", "stop-opacity", "stroke", "stroke-dasharray",
         "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor",
         "text-decoration", "text-overflow", "text-rendering", "transform-origin", "unicode-bidi", "vector-effect", "visibility",
-        "white-space", "word-spacing", "writing-mode", "x", "y", "cx", "cy", "r", "rx", "ry", "width", "height",
+        "white-space", "word-spacing", "writing-mode",
     };
     for (StringView candidate : kNames) {
         if (name == candidate)
@@ -429,7 +430,12 @@ bool svgUnitlessLength(StringView text)
     return number && offset == text.length();
 }
 
-void svgHints(dom::Element* element, HintWriter& writer)
+bool acceptsSvgGeometry(StringView local)
+{
+    return local == StringView("svg") || local == StringView("rect") || local == StringView("image") || local == StringView("foreignObject") || local == StringView("use") || local == StringView("symbol") || local == StringView("pattern") || local == StringView("mask") || local == StringView("filter");
+}
+
+void svgHints(dom::Element* element, HintWriter& writer, HintWriter& geometryWriter)
 {
     if (element->node.parent && element->node.parent->ns == LXB_NS_SVG) {
         writer.declaration("transform-origin", "0 0");
@@ -450,7 +456,7 @@ void svgHints(dom::Element* element, HintWriter& writer)
                 const int length = snprintf(text, sizeof(text), "matrix(%.9g,%.9g,%.9g,%.9g,%.9g,%.9g)",
                     matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
                 if (length > 0 && static_cast<usize>(length) < sizeof(text))
-                    writer.declaration("transform", StringView(text, length));
+                    geometryWriter.declaration("transform", StringView(text, length));
             }
         }
         if (name && value && isSvgPresentationAttribute(attributeName)) {
@@ -461,19 +467,18 @@ void svgHints(dom::Element* element, HintWriter& writer)
                     safe = false;
             }
             bool geometry = attributeName == StringView("width") || attributeName == StringView("height") || attributeName == StringView("x") || attributeName == StringView("y");
-            StringView local = dom::localName(element);
-            bool geometryAllowed = local == StringView("svg") || local == StringView("rect") || local == StringView("image") || local == StringView("foreignObject") || local == StringView("use") || local == StringView("symbol") || local == StringView("pattern") || local == StringView("mask") || local == StringView("filter");
-            if (safe && (!geometry || geometryAllowed)) {
+            if (safe && (!geometry || acceptsSvgGeometry(dom::localName(element)))) {
                 const auto unitless = text.trimmedAsciiWhitespace();
                 const bool length = geometry || attributeName == "cx" || attributeName == "cy" || attributeName == "r" ||
                     attributeName == "rx" || attributeName == "ry";
+                HintWriter& output = length ? geometryWriter : writer;
                 if (length && svgUnitlessLength(unitless)) {
-                    writer.raw(attributeName);
-                    writer.raw(":");
-                    writer.raw(unitless);
-                    writer.raw("px;");
+                    output.raw(attributeName);
+                    output.raw(":");
+                    output.raw(unitless);
+                    output.raw("px;");
                 } else {
-                    writer.declaration(attributeName, text);
+                    output.declaration(attributeName, text);
                 }
             }
         }
@@ -481,6 +486,16 @@ void svgHints(dom::Element* element, HintWriter& writer)
     }
 }
 
+}
+
+bool isSvgDrawingAttribute(StringView name)
+{
+    static constexpr StringView kShapeNames[] = { "d", "points", "transform", "x1", "y1", "x2", "y2", "offset" };
+    for (StringView candidate : kShapeNames) {
+        if (name == candidate)
+            return true;
+    }
+    return isSvgPresentationAttribute(name);
 }
 
 bool parseLegacyColor(StringView input, u32& rgb)
@@ -603,11 +618,12 @@ void htmlColorSchemeHint(dom::Element* root, HintWriter& writer)
     }
 }
 
-void buildPresentationalHints(dom::Element* element, Vector<char, Pool::Style>& hints)
+void buildPresentationalHints(dom::Element* element, Vector<char, Pool::Style>& hints, Vector<char, Pool::Style>& geometryHints)
 {
     HintWriter writer(hints);
     if (element->node.ns == LXB_NS_SVG) {
-        svgHints(element, writer);
+        HintWriter geometryWriter(geometryHints);
+        svgHints(element, writer, geometryWriter);
         return;
     }
     if (!dom::isHtml(element))

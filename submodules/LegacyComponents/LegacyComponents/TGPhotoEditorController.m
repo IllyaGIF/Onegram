@@ -98,7 +98,7 @@ static UIImage *TGPhotoEditorLegacyVideoFrame(id<TGMediaEditableItem> item, NSTi
 
     if (image == nil && [item isKindOfClass:[TGMediaAsset class]])
     {
-        CGImageRef thumbnailImage = ((TGMediaAsset *)item).backingLegacyAsset.thumbnail;
+        CGImageRef thumbnailImage = TGMediaAssetLegacyThumbnail(((TGMediaAsset *)item).backingLegacyAsset);
         if (thumbnailImage != NULL)
             image = [UIImage imageWithCGImage:thumbnailImage];
     }

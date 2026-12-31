@@ -52,6 +52,8 @@ private:
     bool m_tlsSessionSaved { false };
 };
 
+constexpr u8 kDefaultUrgency = 3;
+
 class ConnectionWaiter {
 public:
     virtual void onConnectionSlotAvailable() = 0;
@@ -75,7 +77,7 @@ public:
     bool adoptSession(HttpConnection* connection);
     void release(HttpConnection* connection);
     void destroyConnection(HttpConnection* connection);
-    void wait(StringView key, ConnectionWaiter* waiter);
+    void wait(StringView key, ConnectionWaiter* waiter, u8 urgency);
     void cancelWait(ConnectionWaiter* waiter);
     void closeAll();
 
@@ -106,6 +108,7 @@ private:
     struct Waiter {
         ConnectionWaiter* waiter;
         Vector<char, Pool::Network> key;
+        u8 urgency;
     };
 
     struct OriginNote {

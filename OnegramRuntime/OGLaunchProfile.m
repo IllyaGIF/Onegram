@@ -1,8 +1,8 @@
 #if defined(ONEGRAM_LAUNCH_PROFILE)
 
 #import <Foundation/Foundation.h>
+#import "../OnegramPlatform/OGPlatformVersion.h"
 #include <libkern/OSAtomic.h>
-#include <mach-o/dyld.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -103,7 +103,9 @@ static void *OGLaunchProfileThreadMain(void *context)
     OGLaunchProfileActive = 0;
     OSMemoryBarrier();
     int32_t count = MIN(OGLaunchProfileCount, (int32_t)OGLaunchProfileListCapacity);
-    OGLaunchProfileWrite((uintptr_t)_dyld_get_image_vmaddr_slide(0), count);
+    intptr_t slide = 0;
+    if (OGPlatformExecutableImage(&slide) != NULL)
+        OGLaunchProfileWrite((uintptr_t)slide, count);
     return NULL;
 }
 

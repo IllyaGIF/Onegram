@@ -21,7 +21,7 @@
     UILabel *_titleLabel;
     UILabel *_languagesLabel;
     UITextView *_textView;
-    UIActivityIndicatorView *_activityView;
+    TGActivityIndicatorView *_activityView;
     UILabel *_errorLabel;
     TGModernButton *_primaryButton;
     TGModernButton *_closeButton;
@@ -80,7 +80,7 @@
         _textView.hidden = true;
         [self addSubview:_textView];
 
-        _activityView = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityView = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         [_activityView startAnimating];
         [self addSubview:_activityView];
 

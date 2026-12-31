@@ -12,6 +12,10 @@
 #import "TGStarGiftCoverView.h"
 #import "TGStarGiftUpgradeController.h"
 #import "TGStarGiftsSignals.h"
+#import "TGDialogFilterSignals.h"
+#import "TGEmojiStatusSignals.h"
+#import "TGPrivacyInterface.h"
+#import "TGTelegramNetworking.h"
 #import "TGAnimatedStickerView.h"
 #import "TGShareTargetController.h"
 #import "TGCustomActionSheet.h"
@@ -96,6 +100,36 @@ static UIImage *TGStarGiftSheetMoreIcon(UIColor *color)
         CGContextFillEllipseInRect(context, CGRectMake(16.0f + i * 7.0f - 2.0f, 14.0f, 4.0f, 4.0f));
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
+    return image;
+}
+
+static UIImage *TGStarGiftSheetWearIcon(void)
+{
+    static UIImage *image = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(30.0f, 30.0f), false, 0.0f);
+        CGContextRef context = UIGraphicsGetCurrentContext();
+        CGContextSetStrokeColorWithColor(context, [UIColor whiteColor].CGColor);
+        CGContextSetLineWidth(context, 2.0f);
+        CGContextSetLineJoin(context, kCGLineJoinRound);
+        CGContextMoveToPoint(context, 7.0f, 20.0f);
+        CGContextAddLineToPoint(context, 5.0f, 10.0f);
+        CGContextAddLineToPoint(context, 10.5f, 14.0f);
+        CGContextAddLineToPoint(context, 15.0f, 7.0f);
+        CGContextAddLineToPoint(context, 19.5f, 14.0f);
+        CGContextAddLineToPoint(context, 25.0f, 10.0f);
+        CGContextAddLineToPoint(context, 23.0f, 20.0f);
+        CGContextClosePath(context);
+        CGContextStrokePath(context);
+        CGContextMoveToPoint(context, 7.0f, 24.0f);
+        CGContextAddLineToPoint(context, 23.0f, 24.0f);
+        CGContextSetLineCap(context, kCGLineCapRound);
+        CGContextStrokePath(context);
+        image = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
     return image;
 }
 
@@ -595,10 +629,15 @@ static UIImage *TGStarGiftSheetMoreIcon(UIColor *color)
 
 - (TGModernButton *)headerButtonWithTitle:(NSString *)title iconName:(NSString *)iconName action:(SEL)action
 {
+    return [self headerButtonWithTitle:title icon:TGImageNamed(iconName) action:action];
+}
+
+- (TGModernButton *)headerButtonWithTitle:(NSString *)title icon:(UIImage *)icon action:(SEL)action
+{
     TGModernButton *button = [[TGModernButton alloc] init];
     button.backgroundColor = [self controlColor];
     button.layer.cornerRadius = 16.0f;
-    UIImageView *iconView = [[UIImageView alloc] initWithImage:TGTintedImage(TGImageNamed(iconName), [UIColor whiteColor])];
+    UIImageView *iconView = [[UIImageView alloc] initWithImage:TGTintedImage(icon, [UIColor whiteColor])];
     iconView.tag = 1;
     [button addSubview:iconView];
     UILabel *titleLabel = [[UILabel alloc] init];
@@ -628,6 +667,8 @@ static UIImage *TGStarGiftSheetMoreIcon(UIColor *color)
     {
         if ([_savedGift canTransfer])
             [headerButtons addObject:[self headerButtonWithTitle:TGLocalized(@"OnegramGifts.HeaderTransfer") iconName:@"StarGiftTransferIcon" action:@selector(transferPressed)]];
+        if ([self canWear])
+            [headerButtons addObject:[self headerButtonWithTitle:TGLocalized([self isWorn] ? @"Gift.View.Header.TakeOff" : @"Gift.View.Header.Wear") icon:TGStarGiftSheetWearIcon() action:@selector(wearPressed)]];
         if ([_savedGift canResell])
         {
             bool listed = gift.resellAmounts.count != 0;
@@ -934,6 +975,65 @@ static UIImage *TGStarGiftSheetMoreIcon(UIColor *color)
         else if ([action isEqualToString:@"transfer"])
             [sheet transferPressed];
     } target:self] showInView:self];
+}
+
+- (bool)canWear
+{
+    int64_t ownerPeerId = _savedGift.ownerPeerId;
+    return _canManage && _savedGift.gift.unique && !_savedGift.gift.burned && _savedGift.gift.sticker != nil && (ownerPeerId == TGTelegraphInstance.clientUserId || TGPeerIdIsChannel(ownerPeerId));
+}
+
+- (bool)isWorn
+{
+    int64_t ownerPeerId = _savedGift.ownerPeerId;
+    if (TGPeerIdIsChannel(ownerPeerId))
+        return [TGDatabaseInstance() loadConversationWithId:ownerPeerId].emojiStatusDocumentId == _savedGift.gift.sticker.documentId;
+    TGUser *user = [TGDatabaseInstance() loadUser:ownerPeerId];
+    return user.emojiStatusId != 0 && user.emojiStatusCollectibleId == _savedGift.gift.uniqueGiftId;
+}
+
+- (void)wearPressed
+{
+    if (![self canWear])
+        return;
+    if ([self isWorn])
+    {
+        [self applyWorn:false];
+        return;
+    }
+    bool isChannel = TGPeerIdIsChannel(_savedGift.ownerPeerId);
+    if (!isChannel && ![TGDialogFilterSignals hasPremium])
+    {
+        [TGPrivacyInterface presentPremiumRequiredWithText:[TGPrivacyInterface plainText:TGLocalized(@"Gift.View.TooltipPremiumWearing")]];
+        return;
+    }
+    __weak TGStarGiftSheetView *weakSelf = self;
+    NSString *title = [[NSString alloc] initWithFormat:TGLocalized(@"Gift.Wear.Wear"), _savedGift.gift.title ?: @""];
+    [TGPrivacyInterface confirmWithTitle:title text:TGLocalized(isChannel ? @"Gift.Wear.Badge.ChannelText" : @"Gift.Wear.Badge.Text") action:TGLocalized(@"Gift.Wear.Start") destructive:false completion:^
+    {
+        __strong TGStarGiftSheetView *strongSelf = weakSelf;
+        [strongSelf applyWorn:true];
+    }];
+}
+
+- (void)applyWorn:(bool)worn
+{
+    TGStarGift *gift = _savedGift.gift;
+    TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
+    [progressWindow showWithDelay:0.1];
+    __weak TGStarGiftSheetView *weakSelf = self;
+    [_actionDisposable setDisposable:[[[TGEmojiStatusSignals setStatusWithDocumentId:worn ? gift.sticker.documentId : 0 collectibleId:worn ? gift.uniqueGiftId : 0 until:0 peerId:_savedGift.ownerPeerId] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(id error)
+    {
+        [progressWindow dismiss:true];
+        NSString *errorType = [[TGTelegramNetworking instance] extractNetworkErrorType:error];
+        bool requiresBoosts = [errorType hasPrefix:@"BOOSTS_REQUIRED"] || [errorType hasPrefix:@"CHAT_LEVEL"];
+        [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(requiresBoosts ? @"PeerAdmin.ErrorBoostsRequired" : @"OnegramGifts.ActionFailed") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+    } completed:^
+    {
+        [progressWindow dismissWithSuccess];
+        __strong TGStarGiftSheetView *strongSelf = weakSelf;
+        [strongSelf rebuildContent];
+    }]];
 }
 
 - (void)copyLinkPressed

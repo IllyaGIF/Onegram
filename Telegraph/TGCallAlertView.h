@@ -18,6 +18,7 @@
 - (void)setMiddleButtonTitle:(NSString *)title destructive:(bool)destructive action:(void (^)(void))action;
 
 - (void)dismiss:(bool)done fromDim:(bool)fromDim animated:(bool)animated;
+- (void)moveToKeyboardWindow:(UIWindow *)keyboardWindow;
 
 + (TGCallAlertView *)presentAlertWithTitle:(NSString *)title message:(NSString *)message customView:(UIView *)customView cancelButtonTitle:(NSString *)cancelButtonTitle doneButtonTitle:(NSString *)doneButtonTitle completionBlock:(void (^)(bool done))completionBlock;
 + (TGCallAlertView *)_presentAlert:(Class)alertClass withTitle:(NSString *)title message:(id)message customView:(UIView *)customView cancelButtonTitle:(NSString *)cancelButtonTitle doneButtonTitle:(NSString *)doneButtonTitle completionBlock:(void (^)(bool))completionBlock;

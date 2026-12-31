@@ -4,6 +4,7 @@
 #include "net/cache_policy.h"
 #include "net/data_url.h"
 #include "net/hsts.h"
+#include "net/mime_type.h"
 #include "net/public_suffix.h"
 #include "platform/clock.h"
 #include "platform/trace.h"
@@ -23,6 +24,34 @@ void appendView(Vector<char, Pool::Network>& out, StringView text)
 bool isSecureScheme(const Url& url)
 {
     return url.scheme() == StringView("https");
+}
+
+StringView onlyValue(const HeaderList& headers, StringView name, bool first)
+{
+    StringView result;
+    usize count = 0;
+    headers.forEachValue(name, [&](StringView value) {
+        if (!count++)
+            result = value;
+    });
+    const usize comma = result.find(',');
+    if (!first && (count > 1 || comma != StringView::kNotFound))
+        return StringView();
+    if (comma != StringView::kNotFound)
+        result = result.substring(0, comma);
+    while (!result.isEmpty() && (result[0] == ' ' || result[0] == '\t'))
+        result = result.substring(1);
+    while (!result.isEmpty() && (result[result.length() - 1] == ' ' || result[result.length() - 1] == '\t'))
+        result = result.substring(0, result.length() - 1);
+    return result;
+}
+
+bool isSameSiteHost(const Url& a, const Url& b)
+{
+    if (a.hostname() == b.hostname())
+        return true;
+    const StringView site = registrableDomain(a.hostname());
+    return !site.isEmpty() && site == registrableDomain(b.hostname());
 }
 
 bool keepsStoredValueOn304(StringView name)
@@ -51,7 +80,7 @@ template <typename Visitor> void forEachListToken(const HeaderList& headers, Str
 
 ResourceLoader::ResourceLoader(NetworkContext& context, ResourceClient& client)
     : m_context(context)
-    , m_client(client)
+    , m_client(&client)
     , m_transaction(context, *this)
 {
 }
@@ -65,6 +94,107 @@ ResourceLoader::~ResourceLoader()
     releaseCacheBuffer();
 }
 
+void ResourceLoader::setUserAgent(StringView userAgent)
+{
+    m_userAgent.clear();
+    m_userAgent.append(userAgent.data(), userAgent.length());
+}
+
+struct DetachedLoads::Entry final : ResourceClient {
+    Entry(DetachedLoads& owner, NetworkContext& context, ResourceLoader* loader, bool refreshes)
+        : owner(owner)
+        , context(context)
+        , loader(loader)
+        , refreshes(refreshes)
+    {
+    }
+
+    void onResourceRedirect(const Url&, u16) override { }
+    void onResourceResponse(const Url&, u16, const HeaderList&) override { }
+    void onResourceData(const u8*, usize) override { }
+    void onResourceFinished(NetError) override { timer = context.loop.schedule(0, &retire, this); }
+
+    static void retire(void* opaque)
+    {
+        auto* entry = static_cast<Entry*>(opaque);
+        for (Entry** link = &entry->owner.m_first; *link; link = &(*link)->next) {
+            if (*link == entry) {
+                *link = entry->next;
+                break;
+            }
+        }
+        destroy(entry);
+    }
+
+    static void destroy(Entry* entry)
+    {
+        entry->context.loop.cancel(entry->timer);
+        destroyAt(entry->loader);
+        memory::deallocate(Pool::Network, entry->loader, sizeof(ResourceLoader));
+        destroyAt(entry);
+        memory::deallocate(Pool::Network, entry, sizeof(Entry));
+    }
+
+    DetachedLoads& owner;
+    NetworkContext& context;
+    ResourceLoader* loader;
+    TimerId timer;
+    Entry* next { nullptr };
+    bool refreshes;
+};
+
+DetachedLoads::~DetachedLoads()
+{
+    while (Entry* entry = m_first) {
+        m_first = entry->next;
+        Entry::destroy(entry);
+    }
+}
+
+void DetachedLoads::refresh(NetworkContext& context, const Url& url, const LoadOptions& options)
+{
+    u32 count = 0;
+    for (Entry* entry = m_first; entry; entry = entry->next) {
+        if (entry->refreshes && (++count >= kMaximumRefreshes || entry->loader->url().href() == url.href()))
+            return;
+    }
+    auto* entry = constructAt<Entry>(memory::allocate(Pool::Network, sizeof(Entry)), *this, context, nullptr, true);
+    entry->loader = constructAt<ResourceLoader>(memory::allocate(Pool::Network, sizeof(ResourceLoader)), context, *entry);
+    if (!entry->loader->start(url, options)) {
+        Entry::destroy(entry);
+        return;
+    }
+    entry->next = m_first;
+    m_first = entry;
+}
+
+void DetachedLoads::adopt(NetworkContext& context, ResourceLoader* loader)
+{
+    auto* entry = constructAt<Entry>(memory::allocate(Pool::Network, sizeof(Entry)), *this, context, loader, false);
+    entry->next = m_first;
+    m_first = entry;
+    loader->setClient(*entry);
+    loader->detachFromGroup();
+    loader->setReadPaused(false);
+}
+
+void prepareConnection(NetworkContext& context, const Url& url, const Url& initiator, const Url& site, bool upgradeInsecure, ConnectionHint hint)
+{
+    Url target = url.clone();
+    Url upgraded;
+    if (context.hsts && context.hsts->upgrade(target, platform::wallClockSeconds(), upgraded))
+        target = move(upgraded);
+    if (upgradeInsecure)
+        upgradeInsecureUrl(target);
+    const bool secureContext = initiator.scheme() == "https" || site.scheme() == "https";
+    if (secureContext && target.scheme() == "http" && !isPotentiallyTrustworthy(target))
+        return;
+    if (context.filter && !context.filter->allowsRequest(target, site, RequestDestination::Empty))
+        return;
+    if (context.transport)
+        context.transport->prepareConnection(target, hint);
+}
+
 void ResourceLoader::cancelTimers()
 {
     m_context.loop.cancel(m_redirectTimer);
@@ -72,11 +202,29 @@ void ResourceLoader::cancelTimers()
     m_context.loop.cancel(m_retryTimer);
     m_context.loop.cancel(m_cacheTimer);
     m_context.loop.cancel(m_decodeTimer);
+    m_heldTasks.clear();
     m_decodeTimer = TimerId();
     m_redirectTimer = TimerId();
     m_dataTimer = TimerId();
     m_retryTimer = TimerId();
     m_cacheTimer = TimerId();
+}
+
+static u8 urgencyFor(RequestDestination destination)
+{
+    switch (destination) {
+    case RequestDestination::Document:
+    case RequestDestination::Style:
+        return 0;
+    case RequestDestination::Script:
+        return 1;
+    case RequestDestination::Font:
+        return 2;
+    case RequestDestination::Image:
+        return 5;
+    default:
+        return kDefaultUrgency;
+    }
 }
 
 bool ResourceLoader::start(const Url& url, const LoadOptions& options)
@@ -90,7 +238,19 @@ bool ResourceLoader::start(const Url& url, const LoadOptions& options)
     m_timingAllowed = true;
     m_traceRequest = platform::trace::beginRequest(options.traceNavigation, url.hostname(), url.pathname(), options.topLevelNavigation ? "document" : destinationName(options.destination).data());
     m_method = options.method;
+    m_methodName.clear();
+    appendView(m_methodName, options.methodName);
+    m_forcesPreflight = options.forcesPreflight;
+    m_streamedBody = options.streamedBody;
+    m_authenticated = false;
     m_cacheMode = options.cacheMode;
+    if (options.headers && m_cacheMode == CacheMode::Default) {
+        static constexpr StringView conditions[] = { "if-none-match", "if-modified-since", "if-unmodified-since", "if-match", "if-range" };
+        for (StringView condition : conditions) {
+            if (options.headers->contains(condition))
+                m_cacheMode = CacheMode::NoStore;
+        }
+    }
     m_topLevelNavigation = options.topLevelNavigation;
     m_userActivated = options.userActivated;
     m_destination = options.destination;
@@ -108,7 +268,12 @@ bool ResourceLoader::start(const Url& url, const LoadOptions& options)
     m_delivery = options.delivery;
     m_streamingResponse = options.streamingResponse;
     m_crossSiteCookies = options.crossSiteCookies;
+    m_upgradeInsecure = options.upgradeInsecure;
     m_finishPending = false;
+    m_reconnects = options.reconnects;
+    m_prefetch = options.prefetch;
+    joinGroup(options.group);
+    setUserAgent(options.userAgent.isEmpty() ? groupUserAgent() : options.userAgent);
     if (m_topLevelNavigation) {
         m_mode = RequestMode::Navigate;
         if (m_destination == RequestDestination::Empty)
@@ -135,6 +300,7 @@ bool ResourceLoader::start(const Url& url, const LoadOptions& options)
     m_bodyError = NetError::None;
     m_brotliDisabled = false;
     m_retryingWithoutBrotli = false;
+    m_authenticating = false;
     m_restartWithoutCache = false;
     m_bypassCache = false;
     m_responsePending = false;
@@ -193,6 +359,8 @@ void ResourceLoader::deliverDataUrl(void* opaque)
 {
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     self->m_dataTimer = TimerId();
+    if (self->holdTask(self->m_dataTimer, &deliverDataUrl))
+        return;
     DataUrlResult result;
     if (!processDataUrl(self->m_url, result)) {
         self->complete(NetError::InvalidUrl);
@@ -204,9 +372,9 @@ void ResourceLoader::deliverDataUrl(void* opaque)
     self->m_statusText.append("OK", 2);
     platform::trace::requestStage(self->m_traceRequest, "body.data_url");
     platform::trace::requestProgress(self->m_traceRequest, result.body.size());
-    self->m_client.onResourceResponse(self->m_url, 200, self->m_headers);
-    if (self->m_active && !result.body.isEmpty())
-        self->m_client.onResourceData(result.body.data(), result.body.size());
+    self->m_client->onResourceResponse(self->m_url, 200, self->m_headers);
+    if (self->m_active && self->m_method != HttpMethod::Head && !result.body.isEmpty())
+        self->m_client->onResourceData(result.body.data(), result.body.size());
     self->complete(NetError::None);
 }
 
@@ -214,9 +382,10 @@ void ResourceLoader::deliverBlobHeaders(void* opaque)
 {
     auto& loader = *static_cast<ResourceLoader*>(opaque);
     loader.m_dataTimer = TimerId();
+    if (loader.holdTask(loader.m_dataTimer, &deliverBlobHeaders))
+        return;
     loader.m_headers.clear();
-    if (!loader.m_blob->type().isEmpty())
-        loader.m_headers.add("Content-Type", loader.m_blob->type());
+    loader.m_headers.add("Content-Type", loader.m_blob->type());
     char length[24];
     int count = snprintf(length, sizeof(length), "%lu", static_cast<unsigned long>(loader.m_blobEnd - loader.m_blobOffset));
     if (count > 0)
@@ -232,7 +401,7 @@ void ResourceLoader::deliverBlobHeaders(void* opaque)
         loader.m_statusText.append("OK", 2);
     }
     platform::trace::requestStage(loader.m_traceRequest, "body.blob_url");
-    loader.m_client.onResourceResponse(loader.m_url, loader.m_status, loader.m_headers);
+    loader.m_client->onResourceResponse(loader.m_url, loader.m_status, loader.m_headers);
     if (loader.m_active && loader.m_blob && !loader.m_readPaused)
         loader.resumeSource();
 }
@@ -241,6 +410,8 @@ void ResourceLoader::deliverBlobBody(void* opaque)
 {
     auto& loader = *static_cast<ResourceLoader*>(opaque);
     loader.m_dataTimer = TimerId();
+    if (loader.holdTask(loader.m_dataTimer, &deliverBlobBody))
+        return;
     if (!loader.m_active || loader.m_readPaused)
         return;
     Ref<BlobUrlEntry> blob = loader.m_blob;
@@ -250,7 +421,7 @@ void ResourceLoader::deliverBlobBody(void* opaque)
         const u8* data = blob->data() + loader.m_blobOffset;
         loader.m_blobOffset += length;
         platform::trace::requestProgress(loader.m_traceRequest, length);
-        loader.m_client.onResourceData(data, length);
+        loader.m_client->onResourceData(data, length);
     }
     if (!loader.m_active || loader.m_blob.get() != blob.get())
         return;
@@ -262,22 +433,9 @@ void ResourceLoader::deliverBlobBody(void* opaque)
 
 CookieContext ResourceLoader::cookieContext() const
 {
-    CookieContext context;
+    CookieContext context = cookieContextFor(m_url, m_siteForCookies, m_crossSiteCookies);
     context.topLevelNavigation = m_topLevelNavigation;
     context.safeMethod = isSafeMethod(m_method);
-    context.fromScript = false;
-    if (m_crossSiteCookies)
-        context.sameSite = false;
-    else if (m_siteForCookies.isValid()) {
-        StringView requestHost = m_url.hostname();
-        StringView siteHost = m_siteForCookies.hostname();
-        StringView requestSite = registrableDomain(requestHost);
-        StringView topSite = registrableDomain(siteHost);
-        bool sameScheme = isSecureScheme(m_url) == isSecureScheme(m_siteForCookies);
-        context.sameSite = sameScheme && (requestSite.isEmpty() || topSite.isEmpty() ? requestHost == siteHost : requestSite == topSite);
-    } else {
-        context.sameSite = true;
-    }
     return context;
 }
 
@@ -305,13 +463,13 @@ void ResourceLoader::buildCacheKey()
 StringView ResourceLoader::requestHeaderValue(StringView name) const
 {
     if (name.equalsIgnoringAsciiCase("user-agent"))
-        return m_context.userAgent;
-    if (name.equalsIgnoringAsciiCase("accept"))
+        return m_userAgent.isEmpty() ? m_context.userAgent : StringView(m_userAgent.data(), m_userAgent.size());
+    if (name.equalsIgnoringAsciiCase("accept") && !m_requestHeaders.contains(name))
         return acceptFor(m_destination);
-    if (name.equalsIgnoringAsciiCase("accept-language"))
+    if (name.equalsIgnoringAsciiCase("accept-language") && !m_requestHeaders.contains(name))
         return m_context.acceptLanguage;
     if (name.equalsIgnoringAsciiCase("accept-encoding"))
-        return acceptEncodingHeader(isSecureScheme(m_url), !m_brotliDisabled);
+        return m_requestHeaders.contains("range") ? StringView("identity") : acceptEncodingHeader(isSecureScheme(m_url), !m_brotliDisabled);
     if (name.equalsIgnoringAsciiCase("if-none-match") || name.equalsIgnoringAsciiCase("if-modified-since"))
         return StringView();
     return m_requestHeaders.get(name).trimmedAsciiWhitespace();
@@ -353,10 +511,65 @@ bool ResourceLoader::isFresh(const CacheMetadata& metadata) const
     return lifetime > age;
 }
 
+bool ResourceLoader::isServedStale(const CacheMetadata& metadata) const
+{
+    const CacheControl control = parseCacheControl(metadata.headers);
+    if (m_method != HttpMethod::Get || m_mode == RequestMode::Navigate || !control.staleWhileRevalidate || control.noCache || control.mustRevalidate)
+        return false;
+    const i64 lifetime = freshnessLifetime(metadata.status, metadata.headers, control);
+    const i64 age = currentAge(metadata.headers, metadata.requestTime, metadata.responseTime, platform::wallClockSeconds());
+    return lifetime + control.staleWhileRevalidate > age;
+}
+
+void ResourceLoader::refreshInBackground()
+{
+    LoadOptions options;
+    options.cacheMode = CacheMode::NoCache;
+    options.destination = m_destination;
+    options.mode = m_mode;
+    options.credentials = m_credentials;
+    options.redirect = m_redirectMode;
+    options.referrerPolicy = m_referrerPolicy;
+    options.crossSiteCookies = m_crossSiteCookies;
+    options.upgradeInsecure = m_upgradeInsecure;
+    options.siteForCookies = m_siteForCookies.isValid() ? &m_siteForCookies : nullptr;
+    options.initiator = m_initiator.isValid() ? &m_initiator : nullptr;
+    options.referrer = m_referrer.isValid() ? &m_referrer : nullptr;
+    options.headers = &m_extraHeaders;
+    options.userAgent = StringView(m_userAgent.data(), m_userAgent.size());
+    m_context.detached.refresh(m_context, m_url, options);
+}
+
+bool ResourceLoader::responseBlocked() const
+{
+    if (m_mode == RequestMode::NoCors && m_initiator.isValid() && !isSameOrigin(m_initiator, m_url)) {
+        const StringView policy = onlyValue(m_headers, "cross-origin-resource-policy", false);
+        if (policy == "same-origin")
+            return true;
+        if (policy == "same-site" && (!isSameSiteHost(m_initiator, m_url) || (isSecureScheme(m_url) && !isSecureScheme(m_initiator))))
+            return true;
+    }
+    if (isRedirectStatus() || (m_destination != RequestDestination::Script && m_destination != RequestDestination::Style && m_destination != RequestDestination::Worker))
+        return false;
+    if (!onlyValue(m_headers, "x-content-type-options", true).equalsIgnoringAsciiCase("nosniff"))
+        return false;
+    MimeType type;
+    if (!MimeType::extract(m_headers, type))
+        return true;
+    return m_destination == RequestDestination::Style ? type.essence() != StringView("text/css") : !isJavaScriptMimeType(type.essence());
+}
+
 void ResourceLoader::addContextHeaders(HeaderList& headers)
 {
-    if (m_referrer.isValid() && computeReferrer(m_referrer, m_url, m_referrerPolicy, m_referrerValue))
-        headers.add("Referer", StringView(m_referrerValue.data(), m_referrerValue.size()));
+    if (m_referrer.isValid()) {
+        Url sent;
+        if (computeReferrer(m_referrer, m_url, m_referrerPolicy, m_referrerValue)) {
+            const StringView value(m_referrerValue.data(), m_referrerValue.size());
+            headers.add("Referer", value);
+            Url::parse(value, nullptr, sent);
+        }
+        m_referrer = move(sent);
+    }
     if (m_mode == RequestMode::Navigate)
         headers.add("Upgrade-Insecure-Requests", "1");
     if (isPotentiallyTrustworthy(m_url)) {
@@ -365,6 +578,8 @@ void ResourceLoader::addContextHeaders(HeaderList& headers)
         if (m_mode == RequestMode::Navigate && m_userActivated)
             headers.add("Sec-Fetch-User", "?1");
         headers.add("Sec-Fetch-Dest", destinationName(m_destination));
+        if (m_prefetch)
+            headers.add("Sec-Purpose", "prefetch");
     }
 }
 
@@ -376,14 +591,23 @@ void ResourceLoader::buildRequestHeaders()
     if (!m_lastEventId.isEmpty())
         m_requestHeaders.add("Last-Event-ID", StringView(m_lastEventId.data(), m_lastEventId.size()));
     addContextHeaders(m_requestHeaders);
+    if (m_cacheMode == CacheMode::NoCache && !m_extraHeaders.contains("cache-control")) {
+        m_requestHeaders.add("Cache-Control", "max-age=0");
+    } else if (m_cacheMode == CacheMode::NoStore || m_cacheMode == CacheMode::Reload) {
+        if (!m_extraHeaders.contains("pragma"))
+            m_requestHeaders.add("Pragma", "no-cache");
+        if (!m_extraHeaders.contains("cache-control"))
+            m_requestHeaders.add("Cache-Control", "no-cache");
+    }
+    addAuthorization();
     if (m_context.cookies && usesCredentials()) {
         m_context.cookies->buildCookieHeader(m_url, cookieContext(), platform::wallClockSeconds(), m_cookieHeader);
         if (!m_cookieHeader.isEmpty())
             m_requestHeaders.add("Cookie", StringView(m_cookieHeader.data(), m_cookieHeader.size()));
     }
-    if (m_initiator.isValid() && (m_mode == RequestMode::Cors || m_method == HttpMethod::Post || m_method == HttpMethod::Put || m_method == HttpMethod::Patch || m_method == HttpMethod::Delete)) {
+    if (m_initiator.isValid() && (m_corsTainted || (m_method != HttpMethod::Get && m_method != HttpMethod::Head))) {
         m_origin.clear();
-        if (m_opaqueOrigin)
+        if (m_opaqueOrigin || (m_mode != RequestMode::Cors && hidesOrigin(m_initiator, m_url, m_referrerPolicy)))
             m_origin.append("null", 4);
         else
             serializeOrigin(m_initiator, m_origin);
@@ -400,7 +624,7 @@ bool ResourceLoader::needsPreflight() const
 {
     if (!m_corsTainted || m_mode != RequestMode::Cors || m_preflightApproved)
         return false;
-    if (!isCorsSafelistedMethod(m_method))
+    if (m_forcesPreflight || !isCorsSafelistedMethod(m_method))
         return true;
     usize safeBytes = 0;
     for (usize index = 0; index < m_extraHeaders.size(); ++index) {
@@ -414,11 +638,47 @@ bool ResourceLoader::needsPreflight() const
     return false;
 }
 
+void ResourceLoader::buildPreflightKey(Vector<char, Pool::Network>& key) const
+{
+    key.append(m_origin.data(), m_origin.size());
+    key.push(m_credentials == CredentialsMode::Include ? '+' : ' ');
+    const StringView address = m_url.withoutFragment();
+    key.append(address.data(), address.length());
+}
+
+void ResourceLoader::addAuthorization()
+{
+    if (!usesCredentials() || m_extraHeaders.contains("authorization"))
+        return;
+    const StringView known = m_context.authentication.find(m_url);
+    if (!known.isEmpty())
+        m_requestHeaders.add("Authorization", known);
+}
+
+bool ResourceLoader::answerAuthentication()
+{
+    if (m_status != 401 || m_fromCache || m_authenticated || m_corsTainted || !usesCredentials() || m_extraHeaders.contains("authorization")
+        || (m_url.username().isEmpty() && m_url.password().isEmpty()))
+        return false;
+    bool basic = false;
+    m_headers.forEachValue("www-authenticate", [&](StringView value) { basic = basic || requestsBasicAuthentication(value); });
+    if (!basic)
+        return false;
+    Vector<char, Pool::Network> authorization;
+    appendBasicAuthorization(m_url, authorization);
+    const StringView value(authorization.data(), authorization.size());
+    if (m_context.authentication.find(m_url) == value)
+        return false;
+    m_context.authentication.store(m_url, value);
+    m_authenticated = true;
+    return true;
+}
+
 void ResourceLoader::buildPreflightHeaders()
 {
     m_preflightHeaders.clear();
     m_preflightHeaders.add("Origin", StringView(m_origin.data(), m_origin.size()));
-    m_preflightHeaders.add("Access-Control-Request-Method", methodName(m_method));
+    m_preflightHeaders.add("Access-Control-Request-Method", methodText());
     addContextHeaders(m_preflightHeaders);
     HeaderList names;
     usize safeBytes = 0;
@@ -465,9 +725,15 @@ bool ResourceLoader::preflightAllowed() const
 {
     if (m_status < 200 || m_status >= 300 || !corsResponseAllowed(m_headers, StringView(m_origin.data(), m_origin.size()), m_credentials == CredentialsMode::Include))
         return false;
+    bool valid = true;
+    static constexpr StringView lists[] = { "access-control-allow-methods", "access-control-allow-headers" };
+    for (StringView name : lists)
+        m_headers.forEachValue(name, [&](StringView value) { valid = valid && isTokenList(value); });
+    if (!valid)
+        return false;
     bool methods = isCorsSafelistedMethod(m_method);
     m_headers.forEachValue("access-control-allow-methods", [&](StringView value) {
-        methods = methods || headerTokenContains(value, methodName(m_method), false) || (m_credentials != CredentialsMode::Include && headerTokenContains(value, "*"));
+        methods = methods || headerTokenContains(value, methodText(), false) || (m_credentials != CredentialsMode::Include && headerTokenContains(value, "*"));
     });
     if (!methods)
         return false;
@@ -530,8 +796,25 @@ bool ResourceLoader::startHop()
         if (m_context.hsts->upgrade(m_url, platform::wallClockSeconds(), upgraded))
             m_url = move(upgraded);
     }
+    if (m_upgradeInsecure)
+        upgradeInsecureUrl(m_url);
+    const bool secureContext = m_initiator.scheme() == "https" || m_siteForCookies.scheme() == "https";
+    if (secureContext && m_mode != RequestMode::Navigate && m_url.scheme() == "http" && !isPotentiallyTrustworthy(m_url)) {
+        if ((m_destination == RequestDestination::Image || m_destination == RequestDestination::Media) && m_url.hostKind() == HostKind::Domain) {
+            m_url.set(UrlPart::Protocol, "https");
+        } else {
+            m_bodyError = NetError::AccessDenied;
+            m_retryTimer = scheduleIO(&reportPolicyFailure);
+            return true;
+        }
+    }
+    if (m_context.filter && !m_context.filter->allowsRequest(m_url, m_siteForCookies, m_destination)) {
+        m_bodyError = NetError::AccessDenied;
+        m_retryTimer = scheduleIO(&reportPolicyFailure);
+        return true;
+    }
     bool crossOrigin = m_initiator.isValid() && !isSameOrigin(m_initiator, m_url);
-    if (m_mode == RequestMode::SameOrigin && crossOrigin) {
+    if (crossOrigin && (m_mode == RequestMode::SameOrigin || (m_mode == RequestMode::NoCors && m_redirectMode != RedirectMode::Follow))) {
         m_bodyError = NetError::AccessDenied;
         m_retryTimer = scheduleIO(&reportPolicyFailure);
         return true;
@@ -565,6 +848,57 @@ bool ResourceLoader::startHop()
     return startNetwork();
 }
 
+void ResourceLoader::groupHeld()
+{
+    m_transaction.setHeld(true);
+}
+
+void ResourceLoader::groupReleased()
+{
+    m_transaction.setHeld(false);
+    Vector<HeldTask, Pool::Network> tasks = move(m_heldTasks);
+    m_heldTasks.clear();
+    for (const HeldTask& held : tasks)
+        *held.timer = scheduleIO(held.task);
+}
+
+void ResourceLoader::dropConnection()
+{
+    if (!m_reconnects || !m_transaction.isActive())
+        return;
+    cancelTimers();
+    m_transaction.drop();
+    m_heldTasks.push({ &m_retryTimer, &reportDropped });
+}
+
+void ResourceLoader::reportDropped(void* opaque)
+{
+    auto* self = static_cast<ResourceLoader*>(opaque);
+    self->m_retryTimer = TimerId();
+    if (!self->holdTask(self->m_retryTimer, &reportDropped))
+        self->onTransactionComplete(NetError::ConnectionClosed);
+}
+
+bool ResourceLoader::holdTask(TimerId& timer, Task task)
+{
+    if (!isHeld())
+        return false;
+    for (HeldTask& held : m_heldTasks) {
+        if (held.timer == &timer) {
+            held.task = task;
+            return true;
+        }
+    }
+    m_heldTasks.push({ &timer, task });
+    return true;
+}
+
+void ResourceLoader::detachFromGroup()
+{
+    leaveGroup();
+    groupReleased();
+}
+
 TimerId ResourceLoader::scheduleIO(Task task)
 {
     return m_context.loop.scheduleIO(task, this, m_delivery);
@@ -588,6 +922,10 @@ bool ResourceLoader::lookupCache()
     m_cacheReader = reader;
     const CacheMetadata& metadata = reader->metadata();
     bool serve = m_cacheMode == CacheMode::ForceCache || m_cacheMode == CacheMode::OnlyIfCached || (m_cacheMode == CacheMode::Default && isFresh(metadata));
+    if (!serve && m_cacheMode == CacheMode::Default && isServedStale(metadata)) {
+        refreshInBackground();
+        serve = true;
+    }
     if (serve) {
         beginCacheDelivery();
         return true;
@@ -608,6 +946,8 @@ void ResourceLoader::reportCacheMiss(void* opaque)
 {
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     self->m_cacheTimer = TimerId();
+    if (self->holdTask(self->m_cacheTimer, &reportCacheMiss))
+        return;
     self->complete(NetError::CacheMiss);
 }
 
@@ -617,22 +957,34 @@ bool ResourceLoader::startNetwork()
     HttpRequestOptions options;
     options.traceRequest = m_traceRequest;
     options.delivery = m_delivery;
+    options.methodName = methodText();
     options.headers = &m_requestHeaders;
     options.accept = acceptFor(m_destination);
+    options.userAgent = StringView(m_userAgent.data(), m_userAgent.size());
     options.allowBrotli = !m_brotliDisabled;
+    options.urgency = urgencyFor(m_destination);
     options.hasBody = m_hasBody;
     options.body = m_body.isEmpty() ? nullptr : m_body.data();
     options.bodyLength = m_body.size();
-    if (needsPreflight()) {
+    bool preflight = needsPreflight();
+    if (preflight) {
         buildPreflightHeaders();
+        Vector<char, Pool::Network> key;
+        buildPreflightKey(key);
+        preflight = !m_context.preflights.allows(StringView(key.data(), key.size()), methodText(),
+            m_preflightHeaders.get("access-control-request-headers"), platform::monotonicMilliseconds());
+    }
+    if (preflight) {
         m_preflighting = true;
         options.headers = &m_preflightHeaders;
         options.body = nullptr;
         options.bodyLength = 0;
         options.hasBody = false;
     }
-    if (m_transaction.start(m_url, m_preflighting ? HttpMethod::Options : m_method, options))
+    if (m_transaction.start(m_url, m_preflighting ? HttpMethod::Options : m_method, options)) {
+        m_transaction.setHeld(isHeld());
         return true;
+    }
     closeCacheReader();
     return false;
 }
@@ -648,6 +1000,8 @@ void ResourceLoader::deliverCachedHeaders(void* opaque)
 {
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     self->m_cacheTimer = TimerId();
+    if (self->holdTask(self->m_cacheTimer, &deliverCachedHeaders))
+        return;
     if (!self->m_cacheReader)
         return;
     const CacheMetadata& metadata = self->m_cacheReader->metadata();
@@ -670,6 +1024,8 @@ void ResourceLoader::deliverCachedBody(void* opaque)
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     platform::trace::Scope timing("cache.read", platform::trace::requestNavigation(self->m_traceRequest));
     self->m_cacheTimer = TimerId();
+    if (self->holdTask(self->m_cacheTimer, &deliverCachedBody))
+        return;
     if (!self->m_cacheReader || !self->m_active)
         return;
     if (!self->m_cacheBuffer) {
@@ -772,6 +1128,8 @@ void ResourceLoader::resumeDecoded(void* opaque)
 {
     auto* self = static_cast<ResourceLoader*>(opaque);
     self->m_decodeTimer = TimerId();
+    if (self->holdTask(self->m_decodeTimer, &resumeDecoded))
+        return;
     if (!self->m_active || self->m_readPaused)
         return;
     self->handleDecodeStatus(self->m_decoder.resume(*self));
@@ -793,6 +1151,7 @@ void ResourceLoader::cancel()
         return;
     cancelTimers();
     m_retryingWithoutBrotli = false;
+    m_authenticating = false;
     m_restartWithoutCache = false;
     m_serveAfterRevalidation = false;
     if (m_transaction.isActive()) {
@@ -910,7 +1269,10 @@ void ResourceLoader::onResponseHeadersComplete()
     platform::trace::event("resource.headers", platform::trace::requestNavigation(m_traceRequest), "req=%u status=%u cached=%u length=%.*s encoding=%.*s", m_traceRequest, m_status, m_fromCache ? 1u : 0u, static_cast<int>(traceLength.length()), traceLength.data(), static_cast<int>(traceEncoding.length()), traceEncoding.data());
     if (m_preflighting)
         return;
-    if (m_corsTainted && m_status != 304 && !corsResponseAllowed(m_headers, StringView(m_origin.data(), m_origin.size()), m_credentials == CredentialsMode::Include)) {
+    if (m_corsTainted && !(m_revalidating && m_status == 304) && !corsResponseAllowed(m_headers, StringView(m_origin.data(), m_origin.size()), m_credentials == CredentialsMode::Include)) {
+        Vector<char, Pool::Network> key;
+        buildPreflightKey(key);
+        m_context.preflights.forget(StringView(key.data(), key.size()));
         m_bodyError = NetError::AccessDenied;
         if (!m_fromCache)
             m_transaction.cancel();
@@ -934,6 +1296,12 @@ void ResourceLoader::onResponseHeadersComplete()
         }
         maybeStore();
     }
+    if (responseBlocked()) {
+        m_bodyError = NetError::AccessDenied;
+        if (!m_fromCache)
+            m_transaction.cancel();
+        return;
+    }
     bool allowed = m_initiator.isValid() && isSameOrigin(m_initiator, m_url);
     if (!allowed && m_initiator.isValid()) {
         Vector<char, Pool::Network> origin;
@@ -945,6 +1313,10 @@ void ResourceLoader::onResponseHeadersComplete()
         });
     }
     m_timingAllowed = m_timingAllowed && allowed;
+    if (answerAuthentication()) {
+        m_authenticating = true;
+        return;
+    }
     m_timing.serverTiming.clear();
     if (!isRedirectStatus()) {
         m_headers.forEachValue("server-timing", [&](StringView value) {
@@ -954,23 +1326,24 @@ void ResourceLoader::onResponseHeadersComplete()
         });
     }
     if (isRedirectStatus()) {
+        if (m_redirectMode == RedirectMode::Error || (m_redirectMode == RedirectMode::Follow && m_streamedBody && m_status != 303)) {
+            m_bodyError = NetError::InvalidRedirect;
+            if (!m_fromCache)
+                m_transaction.cancel();
+            return;
+        }
+        if (m_redirectMode == RedirectMode::Manual) {
+            m_responseType = ResponseType::OpaqueRedirect;
+            m_suppressBody = true;
+            HeaderList empty;
+            m_client->onResourceResponse(m_url, 0, empty);
+            return;
+        }
         StringView location = m_headers.get("location");
         if (!location.isEmpty()) {
-            if (m_redirectMode == RedirectMode::Error) {
-                m_bodyError = NetError::InvalidRedirect;
-                if (!m_fromCache)
-                    m_transaction.cancel();
-                return;
-            }
-            if (m_redirectMode == RedirectMode::Manual) {
-                m_responseType = ResponseType::OpaqueRedirect;
-                m_suppressBody = true;
-                HeaderList empty;
-                m_client.onResourceResponse(m_url, 0, empty);
-                return;
-            }
             Url target;
-            if (!Url::parse(location, &m_url, target) || (target.scheme() != StringView("http") && target.scheme() != StringView("https"))) {
+            if (!Url::parse(location, &m_url, target) || (target.scheme() != StringView("http") && target.scheme() != StringView("https"))
+                || (m_mode == RequestMode::Cors && (!target.username().isEmpty() || !target.password().isEmpty()) && (m_corsTainted || !isSameOrigin(m_initiator, target)))) {
                 m_bodyError = NetError::InvalidRedirect;
                 if (!m_fromCache)
                     m_transaction.cancel();
@@ -990,7 +1363,7 @@ void ResourceLoader::onResponseHeadersComplete()
     bool hasBody = m_method != HttpMethod::Head && m_status != 204 && m_status != 304;
     ContentEncoding encoding = hasBody ? parseContentEncoding(m_headers.get("content-encoding")) : ContentEncoding::Identity;
     if (m_streamingResponse)
-        m_client.onResourceResponse(m_url, m_status, m_headers);
+        m_client->onResourceResponse(m_url, m_status, m_headers);
     DecodeStatus status = m_decoder.begin(encoding);
     if (status != DecodeStatus::Ok) {
         handleDecodeStatus(status);
@@ -1001,14 +1374,14 @@ void ResourceLoader::onResponseHeadersComplete()
         return;
     }
     if (!m_streamingResponse)
-        m_client.onResourceResponse(m_url, m_status, m_headers);
+        m_client->onResourceResponse(m_url, m_status, m_headers);
 }
 
 void ResourceLoader::deliverResponse()
 {
     platform::trace::requestStage(m_traceRequest, "body");
     m_responsePending = false;
-    m_client.onResourceResponse(m_url, m_status, m_headers);
+    m_client->onResourceResponse(m_url, m_status, m_headers);
 }
 
 void ResourceLoader::handleDecodeStatus(DecodeStatus status)
@@ -1035,7 +1408,7 @@ void ResourceLoader::handleDecodeStatus(DecodeStatus status)
 void ResourceLoader::onResponseData(const u8* data, usize length)
 {
     platform::trace::Scope timing("net.decode", platform::trace::requestNavigation(m_traceRequest));
-    if (m_preflighting || m_suppressBody)
+    if (m_preflighting || m_suppressBody || m_authenticating)
         return;
     if (m_bodyError != NetError::None || !m_active)
         return;
@@ -1058,7 +1431,7 @@ void ResourceLoader::onDecodedData(const u8* data, usize length)
     if (m_responsePending)
         deliverResponse();
     if (m_active && m_bodyError == NetError::None)
-        m_client.onResourceData(data, length);
+        m_client->onResourceData(data, length);
 }
 
 void ResourceLoader::onTransactionComplete(NetError error)
@@ -1073,6 +1446,10 @@ void ResourceLoader::onTransactionComplete(NetError error)
             complete(NetError::AccessDenied);
             return;
         }
+        Vector<char, Pool::Network> key;
+        buildPreflightKey(key);
+        m_context.preflights.store(StringView(key.data(), key.size()), methodText(), m_headers,
+            m_preflightHeaders.get("access-control-request-headers"), m_credentials != CredentialsMode::Include, platform::monotonicMilliseconds());
         m_preflightApproved = true;
         m_retryTimer = scheduleIO(&restartHop);
         return;
@@ -1102,8 +1479,14 @@ void ResourceLoader::bodyFinished(NetError error)
         return;
     }
     m_finishPending = false;
+    if (m_authenticating && error == NetError::None) {
+        m_authenticating = false;
+        m_retryTimer = scheduleIO(&restartHop);
+        return;
+    }
     if (m_retryingWithoutBrotli) {
         m_retryingWithoutBrotli = false;
+    m_authenticating = false;
         m_brotliDisabled = true;
         m_bodyError = NetError::None;
         closeCacheReader();
@@ -1158,6 +1541,8 @@ void ResourceLoader::restartHop(void* opaque)
 {
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     self->m_retryTimer = TimerId();
+    if (self->holdTask(self->m_retryTimer, &restartHop))
+        return;
     if (!self->startHop())
         self->complete(NetError::OutOfMemory);
 }
@@ -1166,6 +1551,8 @@ void ResourceLoader::followRedirect(void* opaque)
 {
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     self->m_redirectTimer = TimerId();
+    if (self->holdTask(self->m_redirectTimer, &followRedirect))
+        return;
     ++self->m_redirects;
     self->m_timing.redirectEnd = platform::monotonicMicroseconds();
     self->m_timing.fetchStart = self->m_timing.redirectEnd;
@@ -1178,7 +1565,7 @@ void ResourceLoader::followRedirect(void* opaque)
     platform::trace::requestTarget(self->m_traceRequest, self->m_url.hostname(), self->m_url.pathname());
     self->rewriteForRedirect();
     self->m_redirecting = false;
-    self->m_client.onResourceRedirect(self->m_url, self->m_status);
+    self->m_client->onResourceRedirect(self->m_url, self->m_status);
     if (!self->m_active)
         return;
     if (!self->startHop())
@@ -1199,15 +1586,17 @@ void ResourceLoader::complete(NetError error)
         m_timing.allowed = m_timingAllowed && !m_opaqueOrigin && m_responseType != ResponseType::OpaqueRedirect;
         m_timing.protocol = lastHopProtocol();
         m_timing.transferSize = m_revalidated ? 300 : m_fromCache ? 0 : m_timing.encodedSize + 300;
-        m_client.onResourceTiming(m_timingUrl, m_timing);
+        m_client->onResourceTiming(m_timingUrl, m_timing);
     }
-    m_client.onResourceFinished(error);
+    m_client->onResourceFinished(error);
 }
 
 void ResourceLoader::reportPolicyFailure(void* opaque)
 {
     ResourceLoader* self = static_cast<ResourceLoader*>(opaque);
     self->m_retryTimer = TimerId();
+    if (self->holdTask(self->m_retryTimer, &reportPolicyFailure))
+        return;
     self->complete(self->m_bodyError);
 }
 

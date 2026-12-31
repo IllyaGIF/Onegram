@@ -44,6 +44,8 @@ struct lxb_dom_attr {
 
     lxb_dom_attr_t     *next;
     lxb_dom_attr_t     *prev;
+
+    lexbor_str_t       own_value;
 };
 
 

@@ -12,8 +12,6 @@
 #import "TGLocationVenue.h"
 #import "TGLocationReverseGeocodeResult.h"
 
-NSString *const TGLocationGoogleGeocodeLocale = @"en";
-
 @interface TGLocationHelper : NSObject <CLLocationManagerDelegate> {
     CLLocationManager *_locationManager;
     void (^_locationDetermined)(CLLocation *);
@@ -67,158 +65,76 @@ NSString *const TGLocationGoogleGeocodeLocale = @"en";
 
 @end
 
-static NSDictionary *TGLocationAddressDictionaryFromGoogleResult(NSDictionary *result)
+#if !defined(ONEGRAM_ARMV6)
+
+static SSignal *TGLocationGeocodeSignal(void (^startGeocoding)(CLGeocoder *geocoder, void (^completion)(NSArray *placemarks, NSError *error)))
 {
-    NSMutableDictionary *address = [[NSMutableDictionary alloc] init];
-    NSString *streetNumber = nil;
-    NSString *route = nil;
-
-    for (NSDictionary *component in result[@"address_components"])
-    {
-        NSArray *types = component[@"types"];
-        NSString *longName = component[@"long_name"];
-        if (![longName isKindOfClass:[NSString class]])
-            continue;
-
-        if ([types containsObject:@"street_number"])
-            streetNumber = longName;
-        else if ([types containsObject:@"route"])
-            route = longName;
-        else if ([types containsObject:@"locality"])
-            address[@"City"] = longName;
-        else if ([types containsObject:@"administrative_area_level_1"])
-            address[@"State"] = longName;
-        else if ([types containsObject:@"postal_code"])
-            address[@"ZIP"] = longName;
-        else if ([types containsObject:@"country"])
-            address[@"Country"] = longName;
-    }
-
-    if (route.length != 0 && streetNumber.length != 0)
-        address[@"Street"] = [NSString stringWithFormat:@"%@ %@", route, streetNumber];
-    else if (route.length != 0)
-        address[@"Street"] = route;
-
-    return address;
-}
-
-static SSignal *TGLocationGeocodeAddressSignal(NSString *address)
-{
-    if (address.length == 0)
-        return [SSignal single:nil];
-
-#if defined(ONEGRAM_ARMV6)
-    NSString *escapedAddress = [address stringByAddingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
-    NSString *url = [NSString stringWithFormat:@"https://maps.googleapis.com/maps/api/geocode/json?address=%@&sensor=true&language=%@", escapedAddress, TGLocationGoogleGeocodeLocale];
-    return [[[LegacyComponentsGlobals provider] jsonForHttpLocation:url] map:^id(id json)
-    {
-        if (![json respondsToSelector:@selector(objectForKey:)])
-            return nil;
-
-        NSArray *results = json[@"results"];
-        if (![results respondsToSelector:@selector(objectAtIndex:)] || results.count == 0)
-            return nil;
-
-        NSDictionary *result = results.firstObject;
-        if (![result isKindOfClass:[NSDictionary class]])
-            return nil;
-
-        NSDictionary *location = result[@"geometry"][@"location"];
-        NSNumber *latitude = location[@"lat"];
-        NSNumber *longitude = location[@"lng"];
-        if (![latitude respondsToSelector:@selector(doubleValue)] || ![longitude respondsToSelector:@selector(doubleValue)])
-            return nil;
-
-        CLLocation *resolvedLocation = [[CLLocation alloc] initWithLatitude:[latitude doubleValue] longitude:[longitude doubleValue]];
-        return [[CLPlacemark alloc] initWithLocation:resolvedLocation addressDictionary:TGLocationAddressDictionaryFromGoogleResult(result)];
-    }];
-#else
+    if (iosMajorVersion() < 5)
+        return [SSignal fail:nil];
+    
     return [[SSignal alloc] initWithGenerator:^id<SDisposable>(SSubscriber *subscriber)
     {
         CLGeocoder *geocoder = [[CLGeocoder alloc] init];
-        [geocoder geocodeAddressString:address completionHandler:^(NSArray *placemarks, NSError *error)
+        startGeocoding(geocoder, ^(NSArray *placemarks, NSError *error)
         {
-            if (error != nil)
+            if (error != nil || placemarks.count == 0)
                 [subscriber putError:error];
             else
             {
-                [subscriber putNext:placemarks.firstObject];
+                [subscriber putNext:placemarks[0]];
                 [subscriber putCompletion];
             }
-        }];
-
+        });
+        
         return [[SBlockDisposable alloc] initWithBlock:^
         {
             [geocoder cancelGeocode];
         }];
     }];
-#endif
 }
+
+#endif
 
 @implementation TGLocationSignals
 
-+ (SSignal *)geocodeAddress:(NSString *)address
+#if defined(ONEGRAM_ARMV6)
+
++ (SSignal *)geocodeAddressDictionary:(NSDictionary *)__unused dictionary
 {
-    return TGLocationGeocodeAddressSignal(address);
+    return [SSignal fail:nil];
 }
+
++ (SSignal *)reverseGeocodeCoordinate:(CLLocationCoordinate2D)__unused coordinate
+{
+    return [SSignal fail:nil];
+}
+
+#else
 
 + (SSignal *)geocodeAddressDictionary:(NSDictionary *)dictionary
 {
-#if defined(ONEGRAM_ARMV6)
-    NSMutableArray *components = [[NSMutableArray alloc] init];
-    for (NSString *key in @[ @"Street", @"City", @"State", @"ZIP", @"Country" ])
+    return TGLocationGeocodeSignal(^(CLGeocoder *geocoder, void (^completion)(NSArray *, NSError *))
     {
-        NSString *value = dictionary[key];
-        if ([value isKindOfClass:[NSString class]] && value.length != 0)
-            [components addObject:value];
-    }
-    return TGLocationGeocodeAddressSignal([components componentsJoinedByString:@", "]);
-#else
-    return [[SSignal alloc] initWithGenerator:^id<SDisposable>(SSubscriber *subscriber)
-    {
-        CLGeocoder *geocoder = [[CLGeocoder alloc] init];
-        [geocoder geocodeAddressDictionary:dictionary completionHandler:^(NSArray *placemarks, NSError *error)
-        {
-            if (error != nil)
-                [subscriber putError:error];
-            else
-            {
-                [subscriber putNext:placemarks.firstObject];
-                [subscriber putCompletion];
-            }
-        }];
-
-        return [[SBlockDisposable alloc] initWithBlock:^
-        {
-            [geocoder cancelGeocode];
-        }];
-    }];
-#endif
+        [geocoder geocodeAddressDictionary:dictionary completionHandler:completion];
+    });
 }
 
 + (SSignal *)reverseGeocodeCoordinate:(CLLocationCoordinate2D)coordinate
 {
-    NSURL *url = [NSURL URLWithString:[[NSString alloc] initWithFormat:@"https://maps.googleapis.com/maps/api/geocode/json?latlng=%f,%f&sensor=true&language=%@", coordinate.latitude, coordinate.longitude, TGLocationGoogleGeocodeLocale]];
-    
-    return [[[LegacyComponentsGlobals provider] jsonForHttpLocation:url.absoluteString] map:^id(id json)
+    CLLocation *location = [[CLLocation alloc] initWithLatitude:coordinate.latitude longitude:coordinate.longitude];
+    return [TGLocationGeocodeSignal(^(CLGeocoder *geocoder, void (^completion)(NSArray *, NSError *))
     {
-        if (![json respondsToSelector:@selector(objectForKey:)])
-            return nil;
-        
-        NSArray *results = json[@"results"];
-        if (![results respondsToSelector:@selector(objectAtIndex:)])
-            return nil;
-        
-        if (![results.firstObject isKindOfClass:[NSDictionary class]])
-            return nil;
-        
-        return [TGLocationReverseGeocodeResult reverseGeocodeResultWithDictionary:results.firstObject];
+        [geocoder reverseGeocodeLocation:location completionHandler:completion];
+    }) map:^id(CLPlacemark *placemark)
+    {
+        return [TGLocationReverseGeocodeResult reverseGeocodeResultWithPlacemark:placemark];
     }];
 }
 
+#endif
+
 + (SSignal *)cityForCoordinate:(CLLocationCoordinate2D)coordinate
 {
-#if defined(ONEGRAM_ARMV6)
     return [[self reverseGeocodeCoordinate:coordinate] map:^id(TGLocationReverseGeocodeResult *result)
     {
         if (result.city.length != 0)
@@ -227,27 +143,6 @@ static SSignal *TGLocationGeocodeAddressSignal(NSString *address)
             return result.state;
         return result.country;
     }];
-#else
-    return [[SSignal alloc] initWithGenerator:^id<SDisposable>(SSubscriber *subscriber)
-    {
-        CLGeocoder *geocoder = [[CLGeocoder alloc] init];
-        [geocoder reverseGeocodeLocation:[[CLLocation alloc] initWithLatitude:coordinate.latitude longitude:coordinate.longitude] completionHandler:^(NSArray *placemarks, NSError *error)
-         {
-             if (error != nil)
-                 [subscriber putError:error];
-             else
-             {
-                 [subscriber putNext:[placemarks.firstObject locality]];
-                 [subscriber putCompletion];
-             }
-         }];
-
-        return [[SBlockDisposable alloc] initWithBlock:^
-        {
-            [geocoder cancelGeocode];
-        }];
-    }];
-#endif
 }
 
 + (SSignal *)driveEta:(CLLocationCoordinate2D)destinationCoordinate

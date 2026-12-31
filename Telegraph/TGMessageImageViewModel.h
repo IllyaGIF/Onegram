@@ -38,6 +38,7 @@ typedef enum {
 @property (nonatomic) CGFloat inlineVideoCornerRadius;
 @property (nonatomic) int inlineVideoPosition;
 @property (nonatomic) CGFloat dustCornerRadius;
+@property (nonatomic, readonly) bool spoilerCovered;
 @property (nonatomic) bool flexibleTimestamp;
 @property (nonatomic) CGPoint additionalDataOffset;
 @property (nonatomic, strong, readonly) UIImage *cutoutImage;
@@ -57,6 +58,7 @@ typedef enum {
 - (void)setCutoutImage:(UIImage *)cutoutImage frame:(CGRect)cutoutFrame;
 - (void)setBlurlessOverlay:(bool)blurless;
 - (void)setOverlayType:(int)overlayType animated:(bool)animated;
+- (void)setSpoilerCovered:(bool)spoilerCovered animated:(bool)animated;
 - (void)setProgress:(CGFloat)progress animated:(bool)animated;
 - (void)setSecretProgress:(CGFloat)progress completeDuration:(NSTimeInterval)completeDuration animated:(bool)animated;
 - (void)setTimestampUnlimitedWidth:(bool)unlimitedWidth;

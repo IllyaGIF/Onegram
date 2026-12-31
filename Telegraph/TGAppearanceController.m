@@ -25,6 +25,11 @@
 #import "TGWallpaperListController.h"
 #import "TGAppearanceAutoNightController.h"
 #import "TGOnegramColorsController.h"
+#import "TGPresentationCustomColors.h"
+#if ONEGRAM_MATERIAL
+#import "TGMaterialColors.h"
+#import "TGMaterialColorsController.h"
+#endif
 #import "TGOnegramSettings.h"
 #import "TGSnowflakesView.h"
 #import "TGCloudTheme.h"
@@ -48,6 +53,7 @@
     TGFontSizeCollectionItem *_sizeItem;
     
     TGDisclosureActionCollectionItem *_colorsItem;
+    TGDisclosureActionCollectionItem *_materialColorsItem;
     TGSwitchCollectionItem *_snowfallItem;
     TGSwitchCollectionItem *_separatorsItem;
     TGVariantCollectionItem *_nightSurfaceItem;
@@ -167,6 +173,13 @@
             _colorsItem = [[TGDisclosureActionCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramColors.Title") action:@selector(colorsPressed)];
             _colorsItem.deselectAutomatically = true;
             _backgroundItem = [[TGDisclosureActionCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.ChatBackground") action:@selector(wallpapersPressed)];
+#if ONEGRAM_MATERIAL
+            if ([TGPresentation materialStyleAvailable] && ![TGPresentation classicThemeStyle])
+            {
+                _materialColorsItem = [[TGDisclosureActionCollectionItem alloc] initWithTitle:TGLocalized(@"OnegramMaterialColors.Title") action:@selector(materialColorsPressed)];
+                _materialColorsItem.deselectAutomatically = true;
+            }
+#endif
             _themeOptionsSection = [[TGCollectionMenuSection alloc] initWithItems:@[_backgroundItem, _colorsItem]];
             [self.menuSections addSection:_themeOptionsSection];
         }
@@ -304,6 +317,15 @@
     [self.navigationController pushViewController:controller animated:true];
 }
 
+#if ONEGRAM_MATERIAL
+- (void)materialColorsPressed
+{
+    TGMaterialColorsController *controller = [[TGMaterialColorsController alloc] init];
+    controller.presentation = self.presentation;
+    [self.navigationController pushViewController:controller animated:true];
+}
+#endif
+
 - (void)autoNightPressed
 {
     TGAppearanceAutoNightController *controller = [[TGAppearanceAutoNightController alloc] init];
@@ -393,6 +415,8 @@
 
 - (bool)isActiveTheme:(TGCloudTheme *)theme
 {
+    if ([TGPresentationCustomColors tonalColorsActive])
+        return false;
     NSString *activeIdentifier = [TGCloudTheme activeThemeIdentifier];
     if (theme.identifier != nil)
         return [theme.identifier isEqualToString:activeIdentifier];
@@ -530,6 +554,7 @@
 {
     [TGAppDelegateInstance rebuildInterfaceApplyingChange:^
     {
+        [TGPresentationCustomColors setTonalColorsForDayAppearance:nil nightAppearance:nil];
         [TGAppearanceController applyPallete:pallete];
     }];
     [self updateThemeItems];
@@ -652,7 +677,10 @@
     NSMutableArray *optionItems = [[NSMutableArray alloc] init];
     if (_themeOptionsSection != nil)
     {
-        [optionItems addObjectsFromArray:@[_backgroundItem, _colorsItem, _nightSurfaceItem]];
+        [optionItems addObjectsFromArray:@[_backgroundItem, _colorsItem]];
+        if (_materialColorsItem != nil)
+            [optionItems addObject:_materialColorsItem];
+        [optionItems addObject:_nightSurfaceItem];
         if (autoNightAvailable && !fekla)
             [optionItems addObject:_autoNightItem];
     }

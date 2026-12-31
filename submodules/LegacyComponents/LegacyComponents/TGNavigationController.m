@@ -21,6 +21,7 @@
 #import "TGHacks.h"
 
 #import <QuartzCore/QuartzCore.h>
+#import <QuartzCore/CAEAGLLayer.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -49,10 +50,25 @@
 static char TGNavigationFullScreenPanClassKey;
 static char TGNavigationControllerLegacyPopSnapshotKey;
 
+static bool TGNavigationHasLargeOpenGLContent(UIView *view, CGFloat minimumArea)
+{
+    if ([view.layer isKindOfClass:[CAEAGLLayer class]] && view.bounds.size.width * view.bounds.size.height >= minimumArea)
+        return true;
+    for (UIView *subview in view.subviews)
+    {
+        if (!subview.hidden && TGNavigationHasLargeOpenGLContent(subview, minimumArea))
+            return true;
+    }
+    return false;
+}
+
 static UIImage *TGNavigationControllerLegacyPopSnapshot(UIView *view)
 {
     CGRect bounds = view.bounds;
     if (bounds.size.width < 1.0f || bounds.size.height < 1.0f)
+        return nil;
+
+    if (TGNavigationHasLargeOpenGLContent(view, bounds.size.width * bounds.size.height * 0.5f))
         return nil;
 
     UIGraphicsBeginImageContextWithOptions(bounds.size, true, 0.0f);
@@ -69,18 +85,42 @@ static UIImage *TGNavigationControllerLegacyPopSnapshot(UIView *view)
     return image;
 }
 
+static bool TGNavigationViewScrollsBackHorizontally(UIView *view, UIView *rootView)
+{
+    for (UIView *current = view; current != nil && current != rootView; current = current.superview)
+    {
+        if (current.tag == 0xdead)
+            return true;
+        if (![current isKindOfClass:[UIScrollView class]])
+            continue;
+        UIScrollView *scrollView = (UIScrollView *)current;
+        if (!scrollView.scrollEnabled || scrollView.contentSize.width <= scrollView.bounds.size.width + 1.0f)
+            continue;
+        CGFloat leadingOffset = scrollView.contentOffset.x + scrollView.contentInset.left;
+        CGFloat trailingOffset = scrollView.contentSize.width + scrollView.contentInset.right - scrollView.bounds.size.width - scrollView.contentOffset.x;
+        if ((TGIsRTL() ? trailingOffset : leadingOffset) > 0.5f)
+            return true;
+    }
+    return false;
+}
+
 @class TGNavigationLegacyPopGestureDelegate;
 
 @interface TGNavigationGestureDelegateProxy : TGDelegateProxy <UIGestureRecognizerDelegate>
 
 @property (nonatomic, copy) bool (^shouldBegin)(UIPanGestureRecognizer *);
+@property (nonatomic, copy) bool (^allowsCustomBackButton)(UIPanGestureRecognizer *);
 @property (nonatomic, copy) bool (^shouldRecognizeWith)(UIPanGestureRecognizer *, UIGestureRecognizer *);
 
 @end
 
-@interface TGNavigationPercentTransition : UIPercentDrivenInteractiveTransition
+@interface TGNavigationPercentTransition : NSObject
+
+@property (nonatomic, readonly) CGFloat percentComplete;
 
 @end
+
+static Class TGNavigationSystemTransitionClass = Nil;
 
 @interface TGNavigationController () <UINavigationControllerDelegate, UIGestureRecognizerDelegate, UINavigationBarDelegate>
 {
@@ -108,6 +148,7 @@ static UIImage *TGNavigationControllerLegacyPopSnapshot(UIView *view)
     Class _originalInteractivePopGestureRecognizerClass;
     Class _fullScreenInteractivePopGestureRecognizerClass;
     UIPanGestureRecognizer *_legacyPopGestureRecognizer;
+    UIPanGestureRecognizer *_fullWidthPopGestureRecognizer;
     TGNavigationLegacyPopGestureDelegate *_legacyPopGestureDelegate;
     UIView *_legacyPopTransitionView;
     UIImageView *_legacyPopBackView;
@@ -129,7 +170,10 @@ static UIImage *TGNavigationControllerLegacyPopSnapshot(UIView *view)
 - (void)tgLegacyNavigationBarDidLayout;
 - (void)layoutLegacyMusicPlayer;
 - (void)configureInteractivePopGestureForControllers:(NSArray *)controllers;
-- (bool)legacyPopGestureShouldReceiveTouch:(UITouch *)touch;
+- (bool)legacyPopGesture:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch;
+- (void)installFullWidthPopGesture;
+- (bool)isInSystemTransition;
+- (bool)topControllerAllowsFullWidthPopAtLocation:(CGPoint)location;
 - (bool)legacyPopGestureShouldBegin:(UIPanGestureRecognizer *)recognizer;
 - (bool)legacyPopGesture:(UIPanGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer;
 - (void)legacyPopGestureChanged:(UIPanGestureRecognizer *)recognizer;
@@ -151,10 +195,10 @@ static UIImage *TGNavigationControllerLegacyPopSnapshot(UIView *view)
 
 @implementation TGNavigationLegacyPopGestureDelegate
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)__unused gestureRecognizer shouldReceiveTouch:(UITouch *)touch
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch
 {
     TGNavigationController *owner = _owner;
-    return owner != nil && [owner legacyPopGestureShouldReceiveTouch:touch];
+    return owner != nil && [owner legacyPopGesture:gestureRecognizer shouldReceiveTouch:touch];
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
@@ -941,6 +985,8 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
     [_dimmingTapRecognizer.view removeGestureRecognizer:_dimmingTapRecognizer];
     _legacyPopGestureRecognizer.delegate = nil;
     [_legacyPopGestureRecognizer.view removeGestureRecognizer:_legacyPopGestureRecognizer];
+    _fullWidthPopGestureRecognizer.delegate = nil;
+    [_fullWidthPopGestureRecognizer.view removeGestureRecognizer:_fullWidthPopGestureRecognizer];
     
     if (_becomeActiveObserver != nil)
         [[NSNotificationCenter defaultCenter] removeObserver:_becomeActiveObserver];
@@ -967,7 +1013,10 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
         self.navigationBar.prefersLargeTitles = false;
     }
     
-    if (iosMajorVersion() >= 8 && !TGIsRTL())
+    if (iosMajorVersion() >= 7 && iosMajorVersion() < 11)
+        [self installFullWidthPopGesture];
+    
+    if (iosMajorVersion() >= 7 && !TGIsRTL())
     {
         if (iosMajorVersion() >= 11)
         {
@@ -1015,6 +1064,11 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
             }
             return false;
         };
+        _gestureDelegate.allowsCustomBackButton = ^bool(UIPanGestureRecognizer *gestureRecognizer)
+        {
+            __strong TGNavigationController *strongSelf = weakSelf;
+            return strongSelf != nil && ![strongSelf isInSystemTransition] && [strongSelf topControllerAllowsFullWidthPopAtLocation:[gestureRecognizer locationInView:strongSelf.view]];
+        };
         _gestureDelegate.shouldRecognizeWith = ^bool(UIPanGestureRecognizer *gestureRecognizer, UIGestureRecognizer *otherGestureRecognizer)
         {
             __strong TGNavigationController *strongSelf = weakSelf;
@@ -1050,6 +1104,39 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
     }
 }
 
+- (void)installFullWidthPopGesture
+{
+    if (_fullWidthPopGestureRecognizer != nil)
+        return;
+    SEL transitionAction = NSSelectorFromString(@"handleNavigationTransition:");
+    NSArray *systemTargets = [[super interactivePopGestureRecognizer] valueForKey:@"targets"];
+    id transitionTarget = [systemTargets.firstObject valueForKey:@"target"];
+    if (![transitionTarget respondsToSelector:transitionAction])
+        return;
+    if (_legacyPopGestureDelegate == nil)
+    {
+        _legacyPopGestureDelegate = [[TGNavigationLegacyPopGestureDelegate alloc] init];
+        _legacyPopGestureDelegate.owner = self;
+    }
+    _fullWidthPopGestureRecognizer = [[UIPanGestureRecognizer alloc] initWithTarget:transitionTarget action:transitionAction];
+    _fullWidthPopGestureRecognizer.delegate = _legacyPopGestureDelegate;
+    _fullWidthPopGestureRecognizer.maximumNumberOfTouches = 1;
+    [self.view addGestureRecognizer:_fullWidthPopGestureRecognizer];
+}
+
+- (bool)isInSystemTransition
+{
+    return self.isInControllerTransition || self.isInPopTransition || [self valueForKey:@"transitionCoordinator"] != nil;
+}
+
+- (bool)topControllerAllowsFullWidthPopAtLocation:(CGPoint)location
+{
+    UIViewController *topController = self.topViewController;
+    if (self.viewControllers.count < 2 || ![topController isKindOfClass:[TGViewController class]] || ![topController isViewLoaded])
+        return false;
+    return [(TGViewController *)topController allowsFullWidthPopGestureAtPoint:[self.view convertPoint:location toView:topController.view]];
+}
+
 - (UIGestureRecognizer *)interactivePopGestureRecognizer
 {
     if (_legacyPopGestureRecognizer != nil)
@@ -1059,7 +1146,7 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
     return [super interactivePopGestureRecognizer];
 }
 
-- (bool)legacyPopGestureShouldReceiveTouch:(UITouch *)touch
+- (bool)legacyPopGesture:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch
 {
     if (_legacyPopTransitionView != nil || _animatingControllerPush || self.isInControllerTransition || self.isInPopTransition || self.viewControllers.count < 2)
         return false;
@@ -1072,7 +1159,13 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
     CGRect bounds = view.bounds;
     CGPoint location = [touch locationInView:view];
     CGFloat edgeWidth = 44.0f;
-    if (TGIsRTL() ? location.x < CGRectGetMaxX(bounds) - edgeWidth : location.x > CGRectGetMinX(bounds) + edgeWidth)
+    bool startsAtEdge = TGIsRTL() ? location.x >= CGRectGetMaxX(bounds) - edgeWidth : location.x <= CGRectGetMinX(bounds) + edgeWidth;
+    bool requiresFullWidth = recognizer == _fullWidthPopGestureRecognizer;
+    if (requiresFullWidth && (![super interactivePopGestureRecognizer].enabled || [self isInSystemTransition]))
+        return false;
+    if ((requiresFullWidth || !startsAtEdge) && ![self topControllerAllowsFullWidthPopAtLocation:location])
+        return false;
+    if (!startsAtEdge && TGNavigationViewScrollsBackHorizontally(touch.view, view))
         return false;
 
     UIView *touchView = touch.view;
@@ -1093,6 +1186,13 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
     CGPoint velocity = [recognizer velocityInView:self.view];
     CGFloat horizontalVelocity = TGIsRTL() ? -velocity.x : velocity.x;
     if (horizontalVelocity <= FLT_EPSILON || ABS(velocity.x) <= ABS(velocity.y))
+        return false;
+
+    CGPoint start = [recognizer locationInView:self.view];
+    CGPoint translation = [recognizer translationInView:self.view];
+    start.x -= translation.x;
+    bool startsAtEdge = TGIsRTL() ? start.x >= self.view.bounds.size.width - 44.0f : start.x <= 44.0f;
+    if (!startsAtEdge && ABS(velocity.x) <= ABS(velocity.y) * 1.5f)
         return false;
 
     if (self.shouldPopController != nil && !self.shouldPopController(self.topViewController))
@@ -1314,6 +1414,9 @@ static void TGNavigationControllerInstallLegacyBackItem(TGNavigationController *
 - (bool)_gestureRecognizer:(UIPanGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
 {
     if (_animatingControllerPush)
+        return false;
+    
+    if (_fullWidthPopGestureRecognizer != nil && (otherGestureRecognizer == _fullWidthPopGestureRecognizer || otherGestureRecognizer == [super interactivePopGestureRecognizer]))
         return false;
     
     CGPoint location = [gestureRecognizer locationInView:gestureRecognizer.view];
@@ -1990,23 +2093,25 @@ static UIView *findDimmingView(UIView *view)
 
 - (void)setupPlayerOnControllers:(NSArray *)controllers
 {
-    if (iosMajorVersion() < 5 || ((_displayPlayer || _forceAdditionalNavigationBarHeight) && [[self navigationBar] isKindOfClass:[TGNavigationBar class]]))
+    bool legacyPlayer = iosMajorVersion() < 5;
+    if (!legacyPlayer && ![[self navigationBar] isKindOfClass:[TGNavigationBar class]])
+        return;
+    CGFloat tabsHeight = legacyPlayer || _displayPlayer ? _currentAdditionalNavigationBarHeight : 0.0f;
+    CGFloat height = _forceAdditionalNavigationBarHeight ? _currentAdditionalNavigationBarHeight : tabsHeight;
+    for (id maybeController in controllers)
     {
-        for (id maybeController in controllers)
+        if ([maybeController isKindOfClass:[TGViewController class]])
         {
-            if ([maybeController isKindOfClass:[TGViewController class]])
+            TGViewController *controller = maybeController;
+            [controller setAdditionalNavigationBarHeight:[self musicPlayerSuppressedForController:controller] ? 0.0f : height];
+        }
+        else if ([maybeController isKindOfClass:[UITabBarController class]] && [maybeController conformsToProtocol:@protocol(TGNavigationControllerTabsController)])
+        {
+            bool tabsSuppressed = [self musicPlayerSuppressedForController:maybeController];
+            for (id controller in ((UITabBarController *)maybeController).viewControllers)
             {
-                TGViewController *controller = maybeController;
-                [controller setAdditionalNavigationBarHeight:[self musicPlayerSuppressedForController:controller] ? 0.0f : _currentAdditionalNavigationBarHeight];
-            }
-            else if ((_displayPlayer || iosMajorVersion() < 5) && [maybeController isKindOfClass:[UITabBarController class]] && [maybeController conformsToProtocol:@protocol(TGNavigationControllerTabsController)])
-            {
-                bool tabsSuppressed = [self musicPlayerSuppressedForController:maybeController];
-                for (id controller in ((UITabBarController *)maybeController).viewControllers)
-                {
-                    if ([controller isKindOfClass:[TGViewController class]])
-                        [((TGViewController *)controller) setAdditionalNavigationBarHeight:tabsSuppressed || [self musicPlayerSuppressedForController:controller] ? 0.0f : _currentAdditionalNavigationBarHeight];
-                }
+                if ([controller isKindOfClass:[TGViewController class]])
+                    [((TGViewController *)controller) setAdditionalNavigationBarHeight:tabsSuppressed || [self musicPlayerSuppressedForController:controller] ? 0.0f : tabsHeight];
             }
         }
     }
@@ -2181,7 +2286,8 @@ static UIView *findDimmingView(UIView *view)
                 static dispatch_once_t onceToken;
                 dispatch_once(&onceToken, ^
                 {
-                   decoratedClass = freedomMakeClass([*controller class], [TGNavigationPercentTransition class]);
+                   TGNavigationSystemTransitionClass = [*controller class];
+                   decoratedClass = freedomMakeClass(TGNavigationSystemTransitionClass, [TGNavigationPercentTransition class]);
                 });
 
                 if (decoratedClass != Nil && ![*controller isKindOfClass:decoratedClass])
@@ -2280,6 +2386,8 @@ TGNavigationController *findNavigationController()
 
 @implementation TGNavigationPercentTransition
 
+@dynamic percentComplete;
+
 - (void)updateInteractiveTransition:(CGFloat)percentComplete
 {
     TGNavigationController *navigationController = findNavigationController();
@@ -2298,7 +2406,8 @@ TGNavigationController *findNavigationController()
         }
     }
     
-    [super updateInteractiveTransition:percentComplete];
+    void (*updateTransition)(id, SEL, CGFloat) = (void (*)(id, SEL, CGFloat))class_getMethodImplementation(TGNavigationSystemTransitionClass, @selector(updateInteractiveTransition:));
+    updateTransition(self, @selector(updateInteractiveTransition:), percentComplete);
 }
 
 - (void)finishInteractiveTransition
@@ -2307,7 +2416,8 @@ TGNavigationController *findNavigationController()
     UIView *keyboardView = [TGHacks applicationKeyboardView];
     CGRect keyboardViewFrame = keyboardView.frame;
     
-    [super finishInteractiveTransition];
+    void (*finishTransition)(id, SEL) = (void (*)(id, SEL))class_getMethodImplementation(TGNavigationSystemTransitionClass, @selector(finishInteractiveTransition));
+    finishTransition(self, @selector(finishInteractiveTransition));
     
     TGNavigationController *navigationController = findNavigationController();
     if (navigationController != nil)
@@ -2350,7 +2460,8 @@ TGNavigationController *findNavigationController()
         }
     }
     
-    [super cancelInteractiveTransition];
+    void (*cancelTransition)(id, SEL) = (void (*)(id, SEL))class_getMethodImplementation(TGNavigationSystemTransitionClass, @selector(cancelInteractiveTransition));
+    cancelTransition(self, @selector(cancelInteractiveTransition));
 }
 
 @end
@@ -2365,6 +2476,8 @@ TGNavigationController *findNavigationController()
 - (BOOL)gestureRecognizerShouldBegin:(UIPanGestureRecognizer *)gestureRecognizer
 {
     bool result = [self.delegate respondsToSelector:@selector(gestureRecognizerShouldBegin:)] && [self.delegate gestureRecognizerShouldBegin:gestureRecognizer];
+    if (!result && self.allowsCustomBackButton != nil)
+        result = self.allowsCustomBackButton(gestureRecognizer);
     if (result && self.shouldBegin != nil)
         result = self.shouldBegin(gestureRecognizer);
     return result;

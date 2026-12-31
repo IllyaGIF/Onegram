@@ -108,6 +108,21 @@
             if ([controller.currentItem conformsToProtocol:@protocol(TGModernGalleryEditableItem)])
                 strongSelf.saveItemCaption(((id<TGModernGalleryEditableItem>)item).editableMediaItem, caption, entities);
         };
+        _interfaceView.sendOptionsRequested = ^(UIView *sourceView)
+        {
+            __strong TGClipboardGalleryModel *strongSelf = weakSelf;
+            if (strongSelf == nil)
+                return;
+            
+            __strong TGModernGalleryController *controller = strongSelf.controller;
+            NSArray *items = selectionContext.selectedItems;
+            if (items.count == 0 && [controller.currentItem conformsToProtocol:@protocol(TGModernGalleryEditableItem)])
+            {
+                id<TGMediaEditableItem> currentItem = ((id<TGModernGalleryEditableItem>)controller.currentItem).editableMediaItem;
+                items = currentItem != nil ? @[ currentItem ] : nil;
+            }
+            [TGSecretTimerMenu presentMediaSpoilerMenuInParentController:controller context:strongSelf->_context dark:true items:items editingContext:strongSelf->_editingContext sourceView:sourceView];
+        };
         _interfaceView.timerRequested = ^
         {
             __strong TGClipboardGalleryModel *strongSelf = weakSelf;

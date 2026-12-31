@@ -1,5 +1,6 @@
 #import "TGSharedVideoSignals.h"
 #import "../OnegramPlatform/OGPlatformMedia.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -35,7 +36,7 @@
 {
     NSString *videoDirectoryPath = [self pathForVideoDirectory:videoAttachment];
     NSString *cachedSizePath = [videoDirectoryPath stringByAppendingPathComponent:[[NSString alloc] initWithFormat:@"thumbnail-%dx%d-%dx%d%@.jpg", (int)size.width, (int)size.height, (int)renderSize.width, (int)renderSize.height, lowQuality ? @"-low" : @""]];
-    UIImage *cachedSizeImage = [[UIImage alloc] initWithContentsOfFile:cachedSizePath];
+    UIImage *cachedSizeImage = OGPlatformImageFromCachedFile(cachedSizePath);
     return cachedSizeImage;
 }
 
@@ -63,7 +64,7 @@
         NSString *videoDirectoryPath = [self pathForVideoDirectory:videoAttachment];
         
         NSString *genericThumbnailPath = [videoDirectoryPath stringByAppendingPathComponent:@"video-thumb.jpg"];
-        UIImage *genericThumbnailImage = [[UIImage alloc] initWithContentsOfFile:genericThumbnailPath];
+        UIImage *genericThumbnailImage = OGPlatformImageFromCachedFile(genericThumbnailPath);
         if (genericThumbnailImage != nil)
         {
             [subscriber putNext:genericThumbnailImage];
@@ -81,7 +82,7 @@
     return [[SSignal alloc] initWithGenerator:^id<SDisposable> (SSubscriber *subscriber)
     {
         NSString *strippedPath = videoAttachment.strippedThumbnailUrl.length == 0 ? nil : [[TGRemoteImageView sharedCache] pathForCachedData:videoAttachment.strippedThumbnailUrl];
-        UIImage *strippedImage = strippedPath == nil ? nil : [[UIImage alloc] initWithContentsOfFile:strippedPath];
+        UIImage *strippedImage = OGPlatformImageFromCachedFile(strippedPath);
         if (strippedImage != nil)
         {
             [subscriber putNext:strippedImage];

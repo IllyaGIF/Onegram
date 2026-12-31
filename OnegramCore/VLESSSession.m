@@ -27,10 +27,16 @@
 #import "AWGTunnel.h"
 #import "AWGConfig.h"
 #import "OGHysteria.h"
+#import "OGTuic.h"
 #import "VLESSCertificateTrust.h"
+#import "VLESSChain.h"
+#import "OGAnyTLS.h"
+#import "OGShadowTLS.h"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
+
+@class VLESSSession;
 
 typedef struct {
     int      fd;
@@ -53,6 +59,9 @@ typedef struct {
     BOOL     upgradeWebSocket;
     int      upgradeStatus;
     int      heartbeat;
+    OGShadowTLS *shadow;
+    OGAnyTLSStream *any;
+    VLESSSession *owner;
 } VLLink;
 
 enum {
@@ -117,13 +126,56 @@ static BOOL VLSocketSendAll(int fd, const uint8_t *bytes, size_t length) {
     return YES;
 }
 
-static int VLConnectTCP(NSString *host, uint16_t port, NSTimeInterval timeout, OGCoreConnectFailure *failure) {
-    int fd = OGCoreSocketConnect([host UTF8String], port, timeout, failure, NULL);
-    if (fd < 0) return -1;
+static int VLAcceptedDescriptor(int fd, NSTimeInterval timeout) {
     struct timeval sendTimeout = VLTimevalFromInterval(timeout);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
     VLSetReceiveTimeout(fd, timeout);
     return fd;
+}
+
+static int VLConnectTCP(NSString *host, uint16_t port, NSTimeInterval timeout, OGCoreConnectFailure *failure) {
+    int fd = OGCoreSocketConnect([host UTF8String], port, timeout, failure, NULL);
+    return fd < 0 ? -1 : VLAcceptedDescriptor(fd, timeout);
+}
+
+typedef struct {
+    uint8_t *data;
+    size_t start;
+    size_t end;
+} VLHeldBytes;
+
+static ssize_t VLSocketSendAvailable(int fd, const uint8_t *bytes, size_t length) {
+    size_t sent = 0;
+    while (sent < length) {
+        ssize_t n = OGCoreSocketSend(fd, bytes + sent, length - sent);
+        if (n > 0) sent += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)) break;
+        else return -1;
+    }
+    return (ssize_t)sent;
+}
+
+static BOOL VLHeldBytesSend(VLHeldBytes *held, int fd) {
+    ssize_t sent = VLSocketSendAvailable(fd, held->data + held->start, held->end - held->start);
+    if (sent < 0) return NO;
+    held->start += (size_t)sent;
+    if (held->start < held->end) return YES;
+    free(held->data);
+    memset(held, 0, sizeof(*held));
+    return YES;
+}
+
+static BOOL VLHeldBytesOffer(VLHeldBytes *held, int fd, const uint8_t *bytes, size_t length) {
+    ssize_t sent = VLSocketSendAvailable(fd, bytes, length);
+    if (sent < 0) return NO;
+    if ((size_t)sent == length) return YES;
+    held->data = malloc(length - (size_t)sent);
+    if (!held->data) return NO;
+    held->start = 0;
+    held->end = length - (size_t)sent;
+    memcpy(held->data, bytes + sent, held->end);
+    return YES;
 }
 
 static BOOL VLXHTTPUsesHTTP11(VLESSConfig *config, const char *alpn) {
@@ -170,6 +222,13 @@ static NSString *VLHexString(const uint8_t *bytes, size_t length) {
 
 static NSString * const VLCertificateChangedFailure = @"Сертификат сервера изменился, возможен перехват трафика. Нажмите на сервер, чтобы решить, доверять ли ему";
 
+#define VLSessionLog(...) do { if (!self->_quiet) OGCoreLog(__VA_ARGS__); } while (0)
+
+@interface VLESSSession ()
+- (void)unwatchDescriptor:(int)fd;
+- (void)setDepth:(NSUInteger)depth;
+@end
+
 static void VLLinkReset(VLLink *link) {
     memset(link, 0, sizeof(*link));
     link->fd = -1;
@@ -191,10 +250,18 @@ static void VLLinkClose(VLLink *link) {
         VLTransportDestroy(link->transport);
         link->transport = NULL;
     }
+    if (link->any) {
+        [link->owner unwatchDescriptor:link->fd];
+        OGAnyTLSClose(link->any);
+        link->any = NULL;
+        link->fd = -1;
+    }
     if (link->tls) {
         OGCoreTLSClose(link->tls);
         link->tls = NULL;
     }
+    OGShadowTLSClose(link->shadow);
+    link->shadow = NULL;
     if (link->fd >= 0) { close(link->fd); link->fd = -1; }
     free(link->upgradeRequest);
     link->upgradeRequest = NULL;
@@ -247,6 +314,7 @@ static BOOL VLLinkWrite(VLLink *link, const uint8_t *bytes, size_t length) {
 
 static BOOL VLLinkWriteStream(VLLink *link, const uint8_t *bytes, size_t length) {
     if (link->tls) return OGCoreTLSWrite(link->tls, bytes, length) != 0;
+    if (link->shadow) return OGShadowTLSWrite(link->shadow, bytes, length) != 0;
     return VLSocketSendAll(link->fd, bytes, length);
 }
 
@@ -308,6 +376,7 @@ static ssize_t VLLinkAfterVLESSHeader(VLLink *link, uint8_t *body, size_t length
 
 static ssize_t VLLinkReadStream(VLLink *link, uint8_t *bytes, size_t capacity) {
     if (link->tls) return OGCoreTLSRead(link->tls, bytes, capacity);
+    if (link->shadow) return OGShadowTLSRead(link->shadow, bytes, capacity);
     return VLSocketReceive(link->fd, bytes, capacity);
 }
 
@@ -397,7 +466,7 @@ static BOOL VLLinkReadUpgradeResponse(VLLink *link) {
     }
     link->upgradeStatus = length >= 12 && strncmp(response, "HTTP/1.", 7) == 0 ? atoi(response + 9) : -1;
     if (length < 12 || strncmp(response, "HTTP/1.1 101", 12) != 0) {
-        DLog(@"[vless] сервер не принял %@ (%.*s)", link->upgradeWebSocket ? @"WebSocket" : @"HTTPUpgrade", (int)MIN(length, (size_t)40), response);
+        if (![link->owner quiet]) OGCoreLog(@"[vless] сервер не принял %@ (%.*s)", link->upgradeWebSocket ? @"WebSocket" : @"HTTPUpgrade", (int)MIN(length, (size_t)40), response);
         return NO;
     }
     if (link->upgradeWebSocket) {
@@ -475,17 +544,25 @@ static BOOL VLLinkHeartbeat(VLLink *link) {
 
 static int VLLinkTimerMillis(VLLink *link) {
     int timer = link->transport ? VLTransportTimerMillis(link->transport) : -1;
+    if (link->any) timer = OGAnyTLSTimerMillis(link->any);
     if (link->heartbeat > 0 && (timer < 0 || link->heartbeat * 1000 < timer)) timer = link->heartbeat * 1000;
     return timer;
 }
 
+static BOOL VLLinkTickCarrier(VLLink *link) {
+    if (link->any) return OGAnyTLSTick(link->any) != 0;
+    return !link->transport || VLTransportTick(link->transport);
+}
+
 static BOOL VLLinkTick(VLLink *link) {
+    if (link->any && !OGAnyTLSTick(link->any)) return NO;
     if (link->transport && !VLTransportTick(link->transport)) return NO;
     return link->heartbeat <= 0 || VLLinkHeartbeat(link);
 }
 
 static BOOL VLDatagramFlowTick(VLDatagramFlow *flow, NSTimeInterval now) {
     VLLink *link = &flow->link;
+    if (link->any && !OGAnyTLSTick(link->any)) return NO;
     if (link->transport && VLTransportTimerMillis(link->transport) == 0 && !VLTransportTick(link->transport)) return NO;
     if (link->heartbeat <= 0 || (now >= flow->heartbeatAt && now - flow->heartbeatAt < link->heartbeat)) return YES;
     flow->heartbeatAt = now;
@@ -498,6 +575,7 @@ static BOOL VLLinkWriteCarrier(VLLink *link, const uint8_t *bytes, size_t length
         if (!VLLinkFinishUpgrade(link, bytes, length, &consumed)) return NO;
         if (consumed) return YES;
     }
+    if (link->any) return OGAnyTLSWrite(link->any, bytes, length) != 0;
     if (link->transport) return VLTransportWrite(link->transport, bytes, length) != 0;
     if (link->framing == VLFramingWebSocket) return VLLinkWriteFrame(link, 0x2, bytes, length);
     return VLLinkWriteStream(link, bytes, length);
@@ -505,6 +583,7 @@ static BOOL VLLinkWriteCarrier(VLLink *link, const uint8_t *bytes, size_t length
 
 static ssize_t VLLinkReadCarrier(VLLink *link, uint8_t *bytes, size_t capacity) {
     if (link->upgradeState != VLUpgradeNone && !VLLinkFinishUpgrade(link, NULL, 0, NULL)) return -1;
+    if (link->any) return OGAnyTLSRead(link->any, bytes, capacity);
     if (link->transport) return VLTransportRead(link->transport, bytes, capacity);
     if (link->framing == VLFramingWebSocket) return VLLinkReadFrame(link, bytes, capacity);
     return VLLinkReadStream(link, bytes, capacity);
@@ -521,6 +600,8 @@ static ssize_t VLLinkReadRaw(VLLink *link, uint8_t *bytes, size_t capacity) {
 }
 
 static BOOL VLLinkStreamPending(VLLink *link) {
+    if (link->any) return OGAnyTLSPending(link->any) != 0;
+    if (!link->tls && link->shadow) return OGShadowTLSPending(link->shadow) != 0;
     return link->tls && OGCoreTLSPending(link->tls);
 }
 
@@ -529,6 +610,11 @@ static BOOL VLLinkHasPending(VLLink *link) {
     if (link->encryption && VLEncryptionPending(link->encryption)) return YES;
     if (link->transport) return VLTransportPending(link->transport) != 0;
     return VLLinkStreamPending(link);
+}
+
+static BOOL VLLinkStale(VLLink *link) {
+    if (link->any) return OGAnyTLSStale(link->any) != 0;
+    return link->encryption && VLEncryptionStale(link->encryption);
 }
 
 static ssize_t VLCarrierRead(void *context, uint8_t *bytes, size_t capacity) {
@@ -653,6 +739,106 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     return length ? @"Telegram: ответ оборвался" : @"Telegram не ответил через сервер: выход сервера не пускает к Telegram";
 }
 
+enum {
+    VLRelayBufferSize = 128 * 1024
+};
+
+@interface VLRelay : NSObject {
+    VLESSSession *_session;
+    NSString *_failure;
+    int _waiting;
+    BOOL _cancelled;
+}
+- (instancetype)initWithConfig:(VLESSConfig *)config depth:(NSUInteger)depth;
+- (int)openToHost:(NSString *)host port:(uint16_t)port timeout:(NSTimeInterval)timeout;
+- (NSString *)failure;
+- (void)cancel;
+@end
+
+@implementation VLRelay
+
+- (instancetype)initWithConfig:(VLESSConfig *)config depth:(NSUInteger)depth {
+    self = [super init];
+    if (self) {
+        _session = [[VLESSSession alloc] initWithConfig:config];
+        [_session setDepth:depth];
+        _waiting = -1;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_session release];
+    [_failure release];
+    [super dealloc];
+}
+
+- (NSString *)failure {
+    @synchronized (self) { return [[_failure retain] autorelease]; }
+}
+
+- (void)cancel {
+    [_session cancel];
+    @synchronized (self) {
+        _cancelled = YES;
+        if (_waiting >= 0) shutdown(_waiting, SHUT_RDWR);
+    }
+}
+
+- (void)serve:(NSDictionary *)job {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    int fd = [[job objectForKey:@"descriptor"] intValue], guard = [[job objectForKey:@"guard"] intValue];
+    const uint8_t opened = 1;
+    BOOL handled = [_session relayClient:fd host:[job objectForKey:@"host"] port:(uint16_t)[[job objectForKey:@"port"] unsignedIntValue]
+                                 okReply:[NSData dataWithBytes:&opened length:1] initialData:nil];
+    NSString *reason = _session.lastFailure ?: handled ? nil : @"нет ответа";
+    @synchronized (self) {
+        [_failure release];
+        _failure = [reason copy];
+    }
+    if (!handled) close(fd);
+    close(guard);
+    [pool drain];
+}
+
+- (int)openToHost:(NSString *)host port:(uint16_t)port timeout:(NSTimeInterval)timeout {
+    int pair[2], size = VLRelayBufferSize;
+    if (!host.length || socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return -1;
+    BOOL ready = YES;
+    for (int i = 0; i < 2; i++) {
+        setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+        setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+        if (pair[i] >= FD_SETSIZE || fcntl(pair[i], F_SETFD, FD_CLOEXEC) != 0 || OGCoreSocketPrepare(pair[i]) != 0) ready = NO;
+    }
+    int guard = ready ? OGCoreSocketDuplicate(pair[0]) : -1;
+    @synchronized (self) {
+        if (_cancelled) ready = NO;
+        else if (guard >= 0) _waiting = pair[1];
+    }
+    if (!ready || guard < 0) {
+        close(pair[0]);
+        close(pair[1]);
+        if (guard >= 0) close(guard);
+        return -1;
+    }
+    NSDictionary *job = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:pair[0]], @"descriptor", [NSNumber numberWithInt:guard], @"guard",
+                         host, @"host", [NSNumber numberWithUnsignedInt:port], @"port", nil];
+    [NSThread detachNewThreadSelector:@selector(serve:) toTarget:self withObject:job];
+    uint8_t marker = 0;
+    VLSetReceiveTimeout(pair[1], timeout);
+    BOOL opened = VLSocketReceive(pair[1], &marker, 1) == 1;
+    @synchronized (self) {
+        _waiting = -1;
+        if (_cancelled) opened = NO;
+    }
+    if (opened) return pair[1];
+    [_session cancel];
+    close(pair[1]);
+    return -1;
+}
+
+@end
+
 @implementation VLESSSession {
     VLESSConfig *_config;
     NSLock *_socketLock;
@@ -661,6 +847,10 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     NSString *_lastFailure;
     VLProbeResult _dialFailure;
     BOOL _staleResumption;
+    int _watchedDescriptor;
+    NSUInteger _depth;
+    NSMutableArray *_openingRelays;
+    VLRelay *_relay;
 }
 
 - (instancetype)initWithConfig:(VLESSConfig *)config {
@@ -669,6 +859,8 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
         _config = [config retain];
         _socketLock = [[NSLock alloc] init];
         _socketControl = -1;
+        _watchedDescriptor = -1;
+        _openingRelays = [[NSMutableArray alloc] init];
     }
     return self;
 }
@@ -678,6 +870,8 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
 - (void)dealloc {
     if (_socketControl >= 0) close(_socketControl);
     [_socketLock release];
+    [_openingRelays release];
+    [_relay release];
     [_config release];
     [_lastFailure release];
     [super dealloc];
@@ -712,6 +906,8 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
         case VLProtocolShadowsocks: return @"Shadowsocks";
         case VLProtocolSOCKS: return @"SOCKS5";
         case VLProtocolHTTP: return @"HTTP-прокси";
+        case VLProtocolAnyTLS: return @"AnyTLS";
+        case VLProtocolTUIC: return @"TUIC";
         default: return @"VLESS";
     }
 }
@@ -731,7 +927,9 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     [_socketLock lock];
     _cancelled = YES;
     if (_socketControl >= 0) shutdown(_socketControl, SHUT_RDWR);
+    NSArray *relays = [[_openingRelays copy] autorelease];
     [_socketLock unlock];
+    for (VLRelay *relay in relays) [relay cancel];
 }
 
 - (BOOL)isCancelled {
@@ -746,9 +944,167 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     int control = OGCoreSocketDuplicate(link->fd);
     if (_socketControl >= 0) close(_socketControl);
     _socketControl = control;
+    _watchedDescriptor = link->fd;
     BOOL cancelled = _cancelled || control < 0;
     [_socketLock unlock];
     return !cancelled;
+}
+
+- (void)unwatchDescriptor:(int)fd {
+    [_socketLock lock];
+    if (_watchedDescriptor == fd && _socketControl >= 0) {
+        close(_socketControl);
+        _socketControl = -1;
+        _watchedDescriptor = -1;
+    }
+    [_socketLock unlock];
+}
+
+- (void)setDepth:(NSUInteger)depth {
+    _depth = depth;
+}
+
+- (void)setRelay:(VLRelay *)relay {
+    [_socketLock lock];
+    VLRelay *previous = _relay;
+    _relay = [relay retain];
+    [_socketLock unlock];
+    [previous release];
+}
+
+- (void)noteRelayFailure {
+    [_socketLock lock];
+    VLRelay *relay = [_relay retain];
+    [_socketLock unlock];
+    NSString *reason = relay.failure;
+    [relay release];
+    if (reason.length) [self setFailure:[NSString stringWithFormat:@"Первый сервер: %@", reason]];
+}
+
+- (NSString *)refusalOfRelay:(VLESSConfig *)relayConfig {
+    if (!relayConfig) return @"ссылка не распознана";
+    if (_depth >= VLESSChainDepthLimit) return @"слишком длинная цепочка серверов";
+    if (relayConfig.protocol == VLProtocolWireGuard) return @"WireGuard не может быть первым сервером";
+    if ([relayConfig.identityLine isEqualToString:_config.identityLine]) return @"серверы в цепочке замыкаются друг на друга";
+    return [relayConfig unsupportedReason];
+}
+
+- (int)connectToHost:(NSString *)host port:(uint16_t)port timeout:(NSTimeInterval)timeout {
+    NSString *relayLine = [VLESSChain relayLineForConfig:_config];
+    [self setRelay:nil];
+    if (!relayLine) {
+        OGCoreConnectFailure connectFailure = OGCoreConnectOK;
+        int fd = VLConnectTCP(host, port, timeout, &connectFailure);
+        if (fd < 0) [self setFailure:[VLESSSession descriptionForConnectFailure:connectFailure]];
+        return fd;
+    }
+    VLESSConfig *relayConfig = [VLESSConfig configFromURI:relayLine];
+    NSString *refusal = [self refusalOfRelay:relayConfig];
+    if (refusal) {
+        [self setFailure:[NSString stringWithFormat:@"Первый сервер: %@", refusal]];
+        return -1;
+    }
+    VLRelay *relay = [[[VLRelay alloc] initWithConfig:relayConfig depth:_depth + 1] autorelease];
+    [_socketLock lock];
+    BOOL cancelled = _cancelled;
+    if (!cancelled) [_openingRelays addObject:relay];
+    [_socketLock unlock];
+    if (cancelled) return -1;
+    int fd = [relay openToHost:host port:port timeout:timeout];
+    [_socketLock lock];
+    [_openingRelays removeObjectIdenticalTo:relay];
+    [_socketLock unlock];
+    [self setRelay:relay];
+    if (fd >= 0) return VLAcceptedDescriptor(fd, timeout);
+    [self setFailure:@"Первый сервер: нет ответа"];
+    [self noteRelayFailure];
+    return -1;
+}
+
+- (BOOL)openShadowOnLink:(VLLink *)link timeout:(NSTimeInterval)timeout failure:(VLProbeResult *)failure {
+    OGShadowTLSOptions options;
+    OGCoreTLSReport report;
+    OGShadowTLSFailure reason = OGShadowTLSFailureNone;
+    memset(&options, 0, sizeof(options));
+    options.serverName = [_config.shadowTLSHost UTF8String];
+    options.password = [_config.shadowTLSPassword UTF8String];
+    options.profile = OGCoreTLSProfileNamed([_config.fingerprint UTF8String]);
+    options.trust = VLTrustedRoots();
+    options.timeoutSeconds = (int)MAX(timeout, 1.0);
+    if (options.serverName && options.password) link->shadow = OGShadowTLSOpen(link->fd, &options, &report, &reason);
+    if (!link->shadow) {
+        BOOL silent = reason == OGShadowTLSFailureHandshake && (report.status == OGCoreTLSStatusIO || report.status == OGCoreTLSStatusTimeout);
+        VLSessionLog(@"[vless] %@: ShadowTLS не встал: %d, %d", _config.name, (int)reason, reason == OGShadowTLSFailureHandshake ? (int)report.status : 0);
+        [self setFailure:reason == OGShadowTLSFailureIdentity ? @"ShadowTLS: сервер не подтвердил пароль"
+                       : reason == OGShadowTLSFailureVersion ? @"ShadowTLS: сайт маскировки не поддерживает TLS 1.3"
+                       : reason == OGShadowTLSFailureHandshake ? [@"ShadowTLS: " stringByAppendingString:VLTLSFailureDescription(&report)]
+                       : @"ShadowTLS: не удалось начать соединение"];
+        if (failure) *failure = silent ? VLProbeNoRoute : reason == OGShadowTLSFailureIdentity ? VLProbeRejected : VLProbeTLSFailed;
+        VLLinkClose(link);
+        return NO;
+    }
+    if (_config.security == VLSecurityNone) return YES;
+    int inner = OGShadowTLSDetach(link->shadow);
+    if (inner >= 0) {
+        link->shadow = NULL;
+        link->fd = VLAcceptedDescriptor(inner, timeout);
+        if (inner < FD_SETSIZE && [self watchLink:link]) return YES;
+    } else [self setFailure:@"ShadowTLS: не удалось начать соединение"];
+    if (failure) *failure = VLProbeNoRoute;
+    VLLinkClose(link);
+    return NO;
+}
+
+- (BOOL)openAnyTLSLink:(VLLink *)link timeout:(NSTimeInterval)timeout shared:(BOOL)shared failure:(VLProbeResult *)failure {
+    const char *password = [_config.password UTF8String];
+    const char *identity = [[NSString stringWithFormat:@"%@|%@", [_config carrierIdentity], _config.password] UTF8String];
+    OGAnyTLSClient *client = password && identity && [_config isSupported] ? OGAnyTLSClientShared(identity, password) : NULL;
+    VLLinkReset(link);
+    if (!client) {
+        if (failure) *failure = VLProbeUnsupported;
+        return NO;
+    }
+    if (shared && ![self isCancelled]) link->any = OGAnyTLSClientReuse(client);
+    if (link->any) {
+        link->owner = self;
+        link->fd = OGAnyTLSDescriptor(link->any);
+        OGAnyTLSClientRelease(client);
+        if (link->fd < FD_SETSIZE && [self watchLink:link]) return YES;
+        VLLinkClose(link);
+        if (failure) *failure = VLProbeNoRoute;
+        return NO;
+    }
+    if ([self openStream:link timeout:timeout vision:NO alpn:nil failure:failure]) {
+        link->any = OGAnyTLSClientAttach(client, link->fd, link->tls, shared);
+        if (link->any) {
+            link->tls = NULL;
+            link->owner = self;
+        } else {
+            [self setFailure:@"AnyTLS: сервер разорвал соединение"];
+            [self noteRelayFailure];
+            VLLinkClose(link);
+            if (failure) *failure = VLProbeNoRoute;
+        }
+    }
+    OGAnyTLSClientRelease(client);
+    return link->any != NULL;
+}
+
+- (void)noteFailureOfLink:(const VLLink *)link {
+    if (link->any) {
+        const char *text = OGAnyTLSMessage(link->any);
+        NSString *message = text[0] ? [NSString stringWithUTF8String:text] : nil;
+        NSString *suffix = message.length ? [@": " stringByAppendingString:message] : @"";
+        switch (OGAnyTLSStreamFailure(link->any)) {
+            case OGAnyTLSFailureRefused: [self setFailure:[NSString stringWithFormat:@"AnyTLS: сервер не открыл соединение%@", suffix]]; break;
+            case OGAnyTLSFailureAlert: [self setFailure:[NSString stringWithFormat:@"AnyTLS: сервер закрыл сеанс%@", suffix]]; break;
+            case OGAnyTLSFailureProtocol: [self setFailure:@"AnyTLS: сервер ответил не по протоколу"]; break;
+            case OGAnyTLSFailureSilent: [self setFailure:@"AnyTLS: сервер перестал отвечать"]; break;
+            case OGAnyTLSFailureClosed: [self setFailure:@"AnyTLS: сервер разорвал соединение, проверьте пароль"]; break;
+            default: break;
+        }
+    }
+    [self noteRelayFailure];
 }
 
 - (BOOL)openUploadStream:(OGCoreStream *)stream http11:(BOOL *)http11 {
@@ -789,7 +1145,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
         if (![download fillTransportOptions:&downloadOptions]) return NO;
         downloadOptions.http11 = VLXHTTPUsesHTTP11(download, link->alpn);
         if (![self openUploadStream:&upload http11:&uploadHTTP11]) {
-            DLog(@"[vless] %@: канал отправки XHTTP не открылся", _config.name);
+            VLSessionLog(@"[vless] %@: канал отправки XHTTP не открылся", _config.name);
             return NO;
         }
         options.http11 = uploadHTTP11;
@@ -799,7 +1155,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
         link->transport = VLTransportCreate(&options, &primary, VLOpenSecondaryStream, self);
     }
     if (!link->transport) {
-        DLog(@"[vless] %@: транспорт %@ не поднялся", _config.name, _config.transport == VLTransportGRPC ? @"gRPC" : @"XHTTP");
+        VLSessionLog(@"[vless] %@: транспорт %@ не поднялся", _config.name, _config.transport == VLTransportGRPC ? @"gRPC" : @"XHTTP");
         return NO;
     }
     return YES;
@@ -808,6 +1164,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
 - (int)dialSharedStream:(OGCoreStream *)stream download:(BOOL)download {
     VLESSConfig *config = download ? [_config downloadConfig] : _config;
     VLESSSession *dialer = [[VLESSSession alloc] initWithConfig:config];
+    dialer->_depth = _depth;
     VLLink *link = calloc(1, sizeof(VLLink));
     VLProbeResult failure = VLProbeNoRoute;
     int dialed = 0;
@@ -838,8 +1195,8 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
 - (int)openSharedLink:(VLLink *)link vision:(BOOL)vision failure:(VLProbeResult *)failure {
     VLESSConfig *download = [_config downloadConfig];
     VLTransportOptions options, downloadOptions;
-    const char *identity = [[_config connectionIdentity] UTF8String];
-    const char *downloadIdentity = [[download connectionIdentity] UTF8String];
+    const char *identity = [[_config carrierIdentity] UTF8String];
+    const char *downloadIdentity = [[download carrierIdentity] UTF8String];
     if (![_config usesHTTPTransport] || ![_config isSupported] || !VLSharesConnections(_config) || (download && !VLSharesConnections(download)) ||
         !identity || (download && !downloadIdentity) ||
         ![_config fillTransportOptions:&options] || (download && ![download fillTransportOptions:&downloadOptions])) return -1;
@@ -878,6 +1235,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     VLESSConfig *download = [_config downloadConfig];
     if (download) {
         VLESSSession *downloader = [[VLESSSession alloc] initWithConfig:download];
+        downloader->_depth = _depth;
         BOOL opened = [downloader openStream:link timeout:timeout vision:NO alpn:nil failure:failure];
         if (!opened) [self setFailure:[NSString stringWithFormat:@"Канал скачивания: %@", downloader.lastFailure ?: @"не подключился"]];
         [downloader release];
@@ -912,7 +1270,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     link->encryptionClient = VLEncryptionClientShared([scope UTF8String], encryption, VLEncryptionHardwareAES());
     link->encryption = link->encryptionClient ? VLEncryptionOpen(link->encryptionClient, &lower, &reason) : NULL;
     if (link->encryption) return YES;
-    DLog(@"[vless] %@: VLESS Encryption не встал: %d", _config.name, (int)reason);
+    VLSessionLog(@"[vless] %@: VLESS Encryption не встал: %d", _config.name, (int)reason);
     [self setFailure:reason == VLEncryptionFailureIO ? @"VLESS Encryption: сервер не ответил"
                    : reason == VLEncryptionFailureReply ? @"VLESS Encryption: сервер не принял ключ" : @"VLESS Encryption: некорректный ключ"];
     if (failure) *failure = reason == VLEncryptionFailureIO ? VLProbeNoRoute : VLProbeRejected;
@@ -921,6 +1279,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
 }
 
 - (BOOL)openLink:(VLLink *)link timeout:(NSTimeInterval)timeout vision:(BOOL)vision shared:(BOOL)shared failure:(VLProbeResult *)failure {
+    if (_config.protocol == VLProtocolAnyTLS) return [self openAnyTLSLink:link timeout:timeout shared:shared failure:failure];
     int pooled = shared ? [self openSharedLink:link vision:vision failure:failure] : -1;
     if (pooled == 0 || (pooled < 0 && ![self openCarrier:link timeout:timeout vision:vision failure:failure])) return NO;
     return [self secureLink:link failure:failure];
@@ -987,10 +1346,9 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
         if (failure) *failure = alreadyCancelled ? VLProbeNoRoute : VLProbeUnsupported;
         return NO;
     }
-    OGCoreConnectFailure connectFailure = OGCoreConnectOK;
-    link->fd = VLConnectTCP(_config.host, _config.port, timeout, &connectFailure);
+    BOOL shadowed = [_config usesShadowTLS] && _config.shadowTLSPort;
+    link->fd = [self connectToHost:shadowed ? _config.shadowTLSAddress : _config.host port:shadowed ? _config.shadowTLSPort : _config.port timeout:timeout];
     if (link->fd < 0) {
-        [self setFailure:[VLESSSession descriptionForConnectFailure:connectFailure]];
         if (failure) *failure = VLProbeNoRoute;
         return NO;
     }
@@ -998,6 +1356,10 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     if (![self watchLink:link]) {
         VLLinkClose(link);
         if (failure) *failure = VLProbeNoRoute;
+        return NO;
+    }
+    if ([_config usesShadowTLS] && ![self openShadowOnLink:link timeout:timeout failure:failure]) {
+        [self noteRelayFailure];
         return NO;
     }
     if (_config.security == VLSecurityNone) return YES;
@@ -1042,28 +1404,29 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     if (!link->tls) {
         if (reality) {
             BOOL silent = report.status == OGCoreTLSStatusIO || report.status == OGCoreTLSStatusTimeout;
-            DLog(@"[vless] REALITY с %@ (%@) не встал: %d", _config.host, sni, (int)report.status);
+            VLSessionLog(@"[vless] REALITY с %@ (%@) не встал: %d", _config.host, sni, (int)report.status);
             [self setFailure:silent ? @"REALITY: сервер не ответил" : report.status == OGCoreTLSStatusIdentity ? @"REALITY: сервер не принял ключ" : @"REALITY: рукопожатие не удалось"];
             if (failure) *failure = silent ? VLProbeNoRoute : report.status == OGCoreTLSStatusIdentity ? VLProbeRejected : VLProbeTLSFailed;
         } else {
-            DLog(@"[vless] TLS не встал с %@ (%@)", _config.host, sni);
+            VLSessionLog(@"[vless] TLS не встал с %@ (%@)", _config.host, sni);
             [self setFailure:VLTLSFailureDescription(&report)];
             if (failure) *failure = VLProbeTLSFailed;
         }
+        [self noteRelayFailure];
         VLLinkClose(link);
         return NO;
     }
     if (!reality && [VLESSCertificateTrust appliesToConfig:_config]) {
         NSString *certificate = report.certificateKnown ? VLHexString(report.certificate, sizeof(report.certificate)) : nil;
         if (![[VLESSCertificateTrust shared] acceptCertificate:certificate forConfig:_config verified:report.verified != 0]) {
-            DLog(@"[vless] %@: сертификат %@ изменился", _config.host, sni);
+            VLSessionLog(@"[vless] %@: сертификат %@ изменился", _config.host, sni);
             [self setFailure:VLCertificateChangedFailure];
             if (failure) *failure = VLProbeTLSFailed;
             VLLinkClose(link);
             return NO;
         }
     }
-    DLog(@"[vless] %@: %s, %s", _config.host, OGCoreTLSVersionName(report.version), OGCoreTLSCipherName(report.cipher));
+    VLSessionLog(@"[vless] %@: %s, %s", _config.host, OGCoreTLSVersionName(report.version), OGCoreTLSCipherName(report.cipher));
     if (reality) strcpy(link->alpn, "h2");
     else if (strlen(report.name) < sizeof(link->alpn)) strcpy(link->alpn, report.name);
     return YES;
@@ -1074,6 +1437,7 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
     const char *target = [host UTF8String];
     if (!target) return NO;
     link->responseless = YES;
+    if (_config.protocol == VLProtocolAnyTLS) return link->any && OGAnyTLSOpen(link->any, command == VLCmdUDP, target, port, payload, payloadLength) != 0;
     if (_config.protocol == VLProtocolSOCKS || _config.protocol == VLProtocolHTTP) {
         OGCoreStream stream;
         VLStreamForLink(link, &stream, NO);
@@ -1083,14 +1447,24 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
             ? OGProxySOCKSConnect(&stream, username, password, 0, target, port, NULL, 0, NULL) != 0
             : OGProxyHTTPConnect(&stream, username, password, target, port) != 0;
         if (!connected) {
-            DLog(@"[vless] %@: прокси не открыл соединение до %@:%u", _config.name, host, port);
+            VLSessionLog(@"[vless] %@: прокси не открыл соединение до %@:%u", _config.name, host, port);
             [self setFailure:[NSString stringWithFormat:@"%@: прокси не открыл соединение", [self protocolName]]];
+            [self noteRelayFailure];
             return NO;
         }
         return !payloadLength || VLLinkWriteRaw(link, payload, payloadLength);
     }
     OGProxyCodecOptions options;
     if (![_config fillCodecOptions:&options]) return NO;
+    if (_config.protocol == VLProtocolShadowsocks && command == VLCmdUDP) {
+        uint8_t request[OGDatagramStreamRequestLimit];
+        size_t requestLength = OGDatagramStreamRequest(request, sizeof(request), target, port);
+        NSMutableData *joined = [NSMutableData dataWithBytes:request length:requestLength];
+        if (!requestLength) return NO;
+        if (payloadLength) [joined appendBytes:payload length:payloadLength];
+        link->codec = OGProxyCodecCreate(&options, 0, OGDatagramStreamHost, OGDatagramStreamPort);
+        return link->codec && VLLinkWriteEncoded(link, joined.bytes, joined.length);
+    }
     link->codec = OGProxyCodecCreate(&options, command == VLCmdUDP, target, port);
     if (!link->codec) return NO;
     return VLLinkWriteEncoded(link, payload, payloadLength);
@@ -1137,6 +1511,74 @@ static NSString *VLTelegramAnswerFailure(VLTelegramAnswer answer, size_t length)
 }
 
 static NSMutableDictionary *VLHysteriaClients;
+static NSMutableDictionary *VLTuicClients;
+
+typedef struct {
+    OGHysteriaClient *hysteria;
+    OGTuicClient *tuic;
+} VLQUICClient;
+
+typedef struct {
+    OGHysteriaBridge *hysteria;
+    OGTuicBridge *tuic;
+} VLQUICBridge;
+
+typedef struct {
+    OGHysteriaUDPSession *hysteria;
+    OGTuicUDPSession *tuic;
+} VLQUICDatagrams;
+
+static BOOL VLQUICClientIsOpen(VLQUICClient client) {
+    return client.hysteria || client.tuic;
+}
+
+static BOOL VLQUICClientAlive(VLQUICClient client) {
+    return client.tuic ? OGTuicClientAlive(client.tuic) : OGHysteriaClientAlive(client.hysteria);
+}
+
+static void VLQUICClientRelease(VLQUICClient client) {
+    OGHysteriaClientRelease(client.hysteria);
+    OGTuicClientRelease(client.tuic);
+}
+
+static VLQUICBridge VLQUICBridgeStart(VLQUICClient client, int fd, NSString *host, uint16_t port, const uint8_t *initial, size_t length) {
+    VLQUICBridge bridge = {NULL, NULL};
+    const char *target = [host UTF8String];
+    if (!target) return bridge;
+    if (client.tuic) bridge.tuic = OGTuicTCPStart(client.tuic, fd, target, port, initial, length);
+    else bridge.hysteria = OGHysteriaTCPStart(client.hysteria, fd, target, port, initial, length);
+    return bridge;
+}
+
+static BOOL VLQUICBridgeIsOpen(VLQUICBridge bridge) {
+    return bridge.hysteria || bridge.tuic;
+}
+
+static BOOL VLQUICBridgeWait(VLQUICBridge bridge) {
+    if (bridge.tuic) return OGTuicTCPWait(bridge.tuic) != 0;
+    return bridge.hysteria && OGHysteriaTCPWait(bridge.hysteria) != 0;
+}
+
+static VLQUICDatagrams VLQUICDatagramsOpen(VLQUICClient client) {
+    VLQUICDatagrams datagrams = {NULL, NULL};
+    if (client.tuic) datagrams.tuic = OGTuicUDPOpen(client.tuic);
+    else if (client.hysteria) datagrams.hysteria = OGHysteriaUDPOpen(client.hysteria);
+    return datagrams;
+}
+
+static int VLQUICDatagramsDescriptor(VLQUICDatagrams datagrams) {
+    return datagrams.tuic ? OGTuicUDPDescriptor(datagrams.tuic) : datagrams.hysteria ? OGHysteriaUDPDescriptor(datagrams.hysteria) : -1;
+}
+
+static void VLQUICDatagramsSend(VLQUICDatagrams datagrams, const char *host, uint16_t port, const uint8_t *payload, size_t length) {
+    if (datagrams.tuic) OGTuicUDPSend(datagrams.tuic, host, port, payload, length);
+    else OGHysteriaUDPSend(datagrams.hysteria, host, port, payload, length);
+}
+
+static void VLQUICDatagramsClose(VLQUICDatagrams datagrams) {
+    if (datagrams.tuic) OGTuicUDPClose(datagrams.tuic);
+    if (datagrams.hysteria) OGHysteriaUDPClose(datagrams.hysteria);
+}
 
 static const char *VLTrustedCertificateBundle(void) {
     static char *bundle;
@@ -1151,10 +1593,18 @@ static const char *VLTrustedCertificateBundle(void) {
     return bundle;
 }
 
+static NSString *VLQUICFailure(const char *message) {
+    NSString *reason = [NSString stringWithUTF8String:message];
+    return reason.length ? [[[reason substringToIndex:1] uppercaseString] stringByAppendingString:[reason substringFromIndex:1]] : @"Сервер не ответил";
+}
+
 - (OGHysteriaClient *)hysteriaClient {
+    uint64_t uploadRate = _config.uploadRate;
+    uint64_t downloadRate = _config.downloadRate;
     NSString *remembered = [[VLESSCertificateTrust shared] rememberedCertificateForConfig:_config];
-    NSString *key = [NSString stringWithFormat:@"%@|%u|%@|%@|%@|%@|%d|%@|%ld|%@", _config.host, _config.port, _config.password,
-                     _config.sni, _config.obfsPassword, _config.pinnedCertificate, (int)_config.allowInsecure, _config.hopPorts, (long)_config.hopInterval, remembered ?: @""];
+    NSString *key = [NSString stringWithFormat:@"%lu|%@|%u|%@|%@|%@|%ld|%ld|%@|%@|%d|%@|%ld|%llu|%llu|%@", OGCoreSocketNetworkGeneration(), _config.host, _config.port, _config.password,
+                     _config.sni, _config.method, (long)_config.obfsPacketMinimum, (long)_config.obfsPacketMaximum, _config.obfsPassword, _config.pinnedCertificate, (int)_config.allowInsecure, _config.hopPorts, (long)_config.hopInterval,
+                     (unsigned long long)uploadRate, (unsigned long long)downloadRate, remembered ?: @""];
     @synchronized ([VLESSSession class]) {
         if (!VLHysteriaClients) VLHysteriaClients = [[NSMutableDictionary alloc] init];
         for (NSString *known in [VLHysteriaClients allKeys]) {
@@ -1173,7 +1623,7 @@ static const char *VLTrustedCertificateBundle(void) {
     OGHysteriaOptions options;
     memset(&options, 0, sizeof(options));
     const char *host = [_config.host UTF8String], *sni = [_config.sni UTF8String], *auth = [_config.password UTF8String];
-    const char *obfs = [_config.method isEqualToString:@"salamander"] ? [_config.obfsPassword UTF8String] : "";
+    const char *obfs = _config.method.length ? [_config.obfsPassword UTF8String] : "";
     if (!host || strlen(host) >= sizeof(options.host) || !sni || strlen(sni) >= sizeof(options.serverName) ||
         !auth || strlen(auth) >= sizeof(options.auth) || !obfs || strlen(obfs) >= sizeof(options.obfsPassword)) {
         [self setFailure:@"Неверные параметры сервера"];
@@ -1183,6 +1633,9 @@ static const char *VLTrustedCertificateBundle(void) {
     strcpy(options.serverName, sni);
     strcpy(options.auth, auth);
     strcpy(options.obfsPassword, obfs);
+    options.fragmentsHandshake = [_config.method isEqualToString:@"gecko"];
+    options.fragmentMinimum = (uint16_t)_config.obfsPacketMinimum;
+    options.fragmentMaximum = (uint16_t)_config.obfsPacketMaximum;
     options.port = _config.port;
     for (NSArray *range in [_config hopPortRanges]) {
         if (options.hopPortCount >= sizeof(options.hopPorts) / sizeof(options.hopPorts[0])) break;
@@ -1191,6 +1644,8 @@ static const char *VLTrustedCertificateBundle(void) {
         options.hopPortCount++;
     }
     options.hopInterval = _config.hopInterval > 0 ? (uint32_t)MIN(_config.hopInterval, 3600) * 1000 : 0;
+    options.uploadRate = uploadRate;
+    options.downloadRate = downloadRate;
     options.insecure = _config.allowInsecure;
     options.hasPin = _config.pinnedCertificate.length == 64 && VLDecodeHexBytes([_config.pinnedCertificate UTF8String], 64, options.pin, sizeof(options.pin));
     options.hasRememberedCertificate = remembered.length == 64 && VLDecodeHexBytes([remembered UTF8String], 64, options.rememberedCertificate, sizeof(options.rememberedCertificate));
@@ -1204,15 +1659,14 @@ static const char *VLTrustedCertificateBundle(void) {
         if (client) [[VLESSCertificateTrust shared] acceptCertificate:observed forConfig:_config verified:YES];
         else if (certificate.changed) {
             [[VLESSCertificateTrust shared] recordChangedCertificate:observed forConfig:_config];
-            DLog(@"[vless] %@: сертификат Hysteria2 изменился", _config.name);
+            VLSessionLog(@"[vless] %@: сертификат Hysteria2 изменился", _config.name);
             [self setFailure:VLCertificateChangedFailure];
             return NULL;
         }
     }
     if (!client) {
-        NSString *reason = [NSString stringWithUTF8String:message];
-        DLog(@"[vless] %@: Hysteria2 не подключился: %@", _config.name, reason);
-        [self setFailure:reason.length ? [[[reason substringToIndex:1] uppercaseString] stringByAppendingString:[reason substringFromIndex:1]] : @"Сервер не ответил"];
+        VLSessionLog(@"[vless] %@: Hysteria2 не подключился: %@", _config.name, VLQUICFailure(message));
+        [self setFailure:VLQUICFailure(message)];
         return NULL;
     }
     @synchronized ([VLESSSession class]) {
@@ -1230,36 +1684,126 @@ static const char *VLTrustedCertificateBundle(void) {
     }
 }
 
-- (VLProbeResult)probeHysteriaTelegramWithTimeout:(NSTimeInterval)timeout latencyMillis:(int *)latencyMillis {
+- (OGTuicClient *)tuicClient {
+    NSString *remembered = [[VLESSCertificateTrust shared] rememberedCertificateForConfig:_config];
+    NSString *protocols = [_config.alpn componentsJoinedByString:@","] ?: @"";
+    NSString *key = [NSString stringWithFormat:@"%lu|%@|%u|%@|%@|%@|%@|%@|%@|%d|%d|%@", OGCoreSocketNetworkGeneration(), _config.host, _config.port, _config.uuid, _config.password,
+                     _config.sni, protocols, _config.udpRelayMode, _config.pinnedCertificate, (int)_config.allowInsecure, (int)_config.hidesServerName, remembered ?: @""];
+    @synchronized ([VLESSSession class]) {
+        if (!VLTuicClients) VLTuicClients = [[NSMutableDictionary alloc] init];
+        for (NSString *known in [VLTuicClients allKeys]) {
+            OGTuicClient *candidate = [[VLTuicClients objectForKey:known] pointerValue];
+            if (OGTuicClientAlive(candidate)) continue;
+            [VLTuicClients removeObjectForKey:known];
+            OGTuicClientRelease(candidate);
+        }
+        OGTuicClient *client = [[VLTuicClients objectForKey:key] pointerValue];
+        if (client) {
+            OGTuicClientRetain(client);
+            return client;
+        }
+    }
+    if ([self isCancelled]) return NULL;
+    OGTuicOptions options;
+    memset(&options, 0, sizeof(options));
+    const char *host = [_config.host UTF8String], *sni = [_config.sni UTF8String], *password = [_config.password UTF8String], *alpn = [protocols UTF8String];
+    if (!host || strlen(host) >= sizeof(options.host) || !sni || strlen(sni) >= sizeof(options.serverName) ||
+        !password || strlen(password) >= sizeof(options.password) || !alpn || strlen(alpn) >= sizeof(options.protocols) ||
+        VLParseUUID([_config.uuid UTF8String], options.uuid) != VLESSOk) {
+        [self setFailure:@"Неверные параметры сервера"];
+        return NULL;
+    }
+    strcpy(options.host, host);
+    strcpy(options.serverName, sni);
+    strcpy(options.password, password);
+    strcpy(options.protocols, alpn);
+    options.port = _config.port;
+    options.insecure = _config.allowInsecure;
+    options.hideServerName = _config.hidesServerName;
+    options.streamDatagrams = [_config.udpRelayMode isEqualToString:@"quic"];
+    options.hasPin = _config.pinnedCertificate.length == 64 && VLDecodeHexBytes([_config.pinnedCertificate UTF8String], 64, options.pin, sizeof(options.pin));
+    options.hasRememberedCertificate = remembered.length == 64 && VLDecodeHexBytes([remembered UTF8String], 64, options.rememberedCertificate, sizeof(options.rememberedCertificate));
+    options.trustedCertificates = VLTrustedCertificateBundle();
+    char message[256] = "";
+    OGTuicCertificate certificate;
+    memset(&certificate, 0, sizeof(certificate));
+    OGTuicClient *client = OGTuicClientCreate(&options, &certificate, message, sizeof(message));
+    if ([VLESSCertificateTrust appliesToConfig:_config] && certificate.observed) {
+        NSString *observed = VLHexString(certificate.certificate, sizeof(certificate.certificate));
+        if (client) [[VLESSCertificateTrust shared] acceptCertificate:observed forConfig:_config verified:YES];
+        else if (certificate.changed) {
+            [[VLESSCertificateTrust shared] recordChangedCertificate:observed forConfig:_config];
+            VLSessionLog(@"[vless] %@: сертификат TUIC изменился", _config.name);
+            [self setFailure:VLCertificateChangedFailure];
+            return NULL;
+        }
+    }
+    if (!client) {
+        VLSessionLog(@"[vless] %@: TUIC не подключился: %@", _config.name, VLQUICFailure(message));
+        [self setFailure:VLQUICFailure(message)];
+        return NULL;
+    }
+    @synchronized ([VLESSSession class]) {
+        OGTuicClient *existing = [[VLTuicClients objectForKey:key] pointerValue];
+        if (existing && OGTuicClientAlive(existing)) {
+            OGTuicClientClose(client);
+            OGTuicClientRelease(client);
+            OGTuicClientRetain(existing);
+            return existing;
+        }
+        if (existing) OGTuicClientRelease(existing);
+        [VLTuicClients setObject:[NSValue valueWithPointer:client] forKey:key];
+        OGTuicClientRetain(client);
+        return client;
+    }
+}
+
+- (VLQUICClient)quicClient {
+    VLQUICClient client = {NULL, NULL};
+    if (_config.protocol == VLProtocolTUIC) client.tuic = [self tuicClient];
+    else client.hysteria = [self hysteriaClient];
+    return client;
+}
+
+- (VLProbeResult)probeQUICTelegramWithTimeout:(NSTimeInterval)timeout latencyMillis:(int *)latencyMillis {
     struct timeval start, now;
     gettimeofday(&start, NULL);
-    OGHysteriaClient *client = [self hysteriaClient];
-    if (!client) return VLProbeNoRoute;
+    VLQUICClient client = [self quicClient];
+    if (!VLQUICClientIsOpen(client)) return VLProbeNoRoute;
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
-        OGHysteriaClientRelease(client);
+        VLQUICClientRelease(client);
         return VLProbeNoRoute;
     }
     OGCoreSocketPrepare(pair[1]);
     VLTelegramProbe probe;
     VLTelegramProbePrepare(&probe);
-    OGHysteriaBridge *bridge = OGHysteriaTCPStart(client, pair[0], [VLTelegramProbeHost UTF8String], VLTelegramProbePort,
-                                                  probe.request, sizeof(probe.request));
-    if (!bridge) close(pair[0]);
+    VLQUICBridge bridge = VLQUICBridgeStart(client, pair[0], VLTelegramProbeHost, VLTelegramProbePort, probe.request, sizeof(probe.request));
+    BOOL opened = VLQUICBridgeIsOpen(bridge);
+    if (!opened) close(pair[0]);
     uint8_t response[64];
     size_t have = 0;
     VLTelegramAnswer answer = VLTelegramAnswerIncomplete;
     VLSetReceiveTimeout(pair[1], timeout);
-    while (bridge && answer == VLTelegramAnswerIncomplete && have < sizeof(response)) {
+    while (opened && answer == VLTelegramAnswerIncomplete && have < sizeof(response)) {
         ssize_t n = VLSocketReceive(pair[1], response + have, sizeof(response) - have);
         if (n <= 0) break;
         have += (size_t)n;
         answer = VLTelegramProbeAnswer(&probe, response, have);
     }
     close(pair[1]);
-    if (bridge) OGHysteriaTCPWait(bridge);
-    OGHysteriaClientRelease(client);
-    if (!bridge) {
+    if (bridge.tuic) OGTuicTCPCancel(bridge.tuic);
+    if (bridge.hysteria) OGHysteriaTCPCancel(bridge.hysteria);
+    VLQUICBridgeWait(bridge);
+    char refusal[256] = "";
+    BOOL refused = client.tuic && answer != VLTelegramAnswerValid && OGTuicClientFailure(client.tuic, refusal, sizeof(refusal));
+    VLQUICClientRelease(client);
+    if (refused) {
+        VLSessionLog(@"[vless] %@: TUIC отключился: %@", _config.name, VLQUICFailure(refusal));
+        [self setFailure:VLQUICFailure(refusal)];
+        return VLProbeRejected;
+    }
+    if (!opened) {
         [self setFailure:@"Сервер не открыл соединение"];
         return VLProbeRejected;
     }
@@ -1272,11 +1816,11 @@ static const char *VLTrustedCertificateBundle(void) {
     return VLProbeOK;
 }
 
-- (BOOL)relayHysteriaClient:(int)clientFd host:(NSString *)host port:(uint16_t)port okReply:(NSData *)okReply initialData:(NSData *)initialData {
-    OGHysteriaClient *client = [self hysteriaClient];
-    if (!client) return NO;
+- (BOOL)relayQUICClient:(int)clientFd host:(NSString *)host port:(uint16_t)port okReply:(NSData *)okReply initialData:(NSData *)initialData {
+    VLQUICClient client = [self quicClient];
+    if (!VLQUICClientIsOpen(client)) return NO;
     if (!VLSocketSendAll(clientFd, okReply.bytes, okReply.length)) {
-        OGHysteriaClientRelease(client);
+        VLQUICClientRelease(client);
         close(clientFd);
         return YES;
     }
@@ -1290,19 +1834,20 @@ static const char *VLTrustedCertificateBundle(void) {
         firstLength = n > 0 ? (size_t)n : 0;
         VLSetReceiveTimeout(clientFd, 0);
     }
-    OGHysteriaBridge *bridge = OGHysteriaTCPStart(client, clientFd, [host UTF8String], port, firstBytes, firstLength);
-    if (bridge) OGHysteriaTCPWait(bridge);
-    else close(clientFd);
-    OGHysteriaClientRelease(client);
+    VLQUICBridge bridge = VLQUICBridgeStart(client, clientFd, host, port, firstBytes, firstLength);
+    BOOL started = VLQUICBridgeIsOpen(bridge);
+    if (!started || !VLQUICBridgeWait(bridge)) [self setFailure:[NSString stringWithFormat:@"%@: сервер не открыл соединение", [self protocolName]]];
+    if (!started) close(clientFd);
+    VLQUICClientRelease(client);
     return YES;
 }
 
-- (void)relayHysteriaAssociation:(int)controlFd {
+- (void)relayQUICAssociation:(int)controlFd {
     uint16_t localPort = 0;
-    OGHysteriaClient *client = [self hysteriaClient];
-    OGHysteriaUDPSession *session = client ? OGHysteriaUDPOpen(client) : NULL;
-    int fd = session ? OGCoreOpenSOCKSDatagramSocket(&localPort) : -1;
-    int sessionFd = session ? OGHysteriaUDPDescriptor(session) : -1;
+    VLQUICClient client = [self quicClient];
+    VLQUICDatagrams datagrams = VLQUICDatagramsOpen(client);
+    int sessionFd = VLQUICDatagramsDescriptor(datagrams);
+    int fd = sessionFd >= 0 ? OGCoreOpenSOCKSDatagramSocket(&localPort) : -1;
     uint8_t *scratch = fd >= 0 ? malloc(VLDatagramScratchCapacity) : NULL;
     BOOL ready = scratch && fd < FD_SETSIZE && sessionFd < FD_SETSIZE && controlFd < FD_SETSIZE;
     if (OGCoreSendSOCKSReply(controlFd, ready ? 0 : OGCoreSOCKSReplyGeneralFailure, localPort) && ready) {
@@ -1341,20 +1886,20 @@ static const char *VLTrustedCertificateBundle(void) {
                     }
                     OGCoreSOCKSRequest destination;
                     size_t offset = OGCoreParseSOCKSDatagram(scratch, (size_t)n, &destination);
-                    if (offset) OGHysteriaUDPSend(session, destination.host, destination.port, scratch + offset, (size_t)n - offset);
+                    if (offset) VLQUICDatagramsSend(datagrams, destination.host, destination.port, scratch + offset, (size_t)n - offset);
                 }
             }
             if (FD_ISSET(sessionFd, &readable)) {
                 ssize_t n = recv(sessionFd, scratch, VLDatagramScratchCapacity, 0);
-                if (n <= 0 && !OGHysteriaClientAlive(client)) break;
+                if (n <= 0 && !VLQUICClientAlive(client)) break;
                 if (n > 0 && hasClient) sendto(fd, scratch, (size_t)n, 0, (const struct sockaddr *)&clientAddress, sizeof(clientAddress));
             }
         }
     }
     free(scratch);
     if (fd >= 0) close(fd);
-    if (session) OGHysteriaUDPClose(session);
-    if (client) OGHysteriaClientRelease(client);
+    VLQUICDatagramsClose(datagrams);
+    VLQUICClientRelease(client);
     close(controlFd);
 }
 
@@ -1381,7 +1926,7 @@ static const char *VLTrustedCertificateBundle(void) {
 
     struct timeval start, now;
     gettimeofday(&start, NULL);
-    if (_config.protocol == VLProtocolHysteria2) return [self probeHysteriaTelegramWithTimeout:timeout latencyMillis:latencyMillis];
+    if (_config.protocol == VLProtocolHysteria2 || _config.protocol == VLProtocolTUIC) return [self probeQUICTelegramWithTimeout:timeout latencyMillis:latencyMillis];
     if (_config.protocol == VLProtocolWireGuard) {
         if ([self isCancelled]) return VLProbeNoRoute;
         AWGTunnel *tunnel = [[AWGTunnel alloc] initWithConfig:[_config wireGuardConfig]];
@@ -1393,7 +1938,7 @@ static const char *VLTrustedCertificateBundle(void) {
         gettimeofday(&now, NULL);
         if (started && latencyMillis) *latencyMillis = (int)((now.tv_sec - start.tv_sec) * 1000 + (now.tv_usec - start.tv_usec) / 1000);
         if (!started) {
-            DLog(@"[vless] %@: WireGuard не ответил: %@", _config.name, [error localizedDescription]);
+            VLSessionLog(@"[vless] %@: WireGuard не ответил: %@", _config.name, [error localizedDescription]);
             [self setFailure:[NSString stringWithFormat:@"WireGuard: %@", [error localizedDescription] ?: @"нет ответа"]];
         }
         return started ? VLProbeOK : VLProbeNoRoute;
@@ -1409,6 +1954,7 @@ static const char *VLTrustedCertificateBundle(void) {
                     payload:probe.request length:sizeof(probe.request)]) {
         if (link.upgradeStatus && link.upgradeStatus != 101) [self setUpgradeFailure:&link];
         else if (!_lastFailure) [self setFailure:[NSString stringWithFormat:@"%@: не удалось отправить запрос", [self protocolName]]];
+        [self noteFailureOfLink:&link];
         VLLinkClose(&link);
         return VLProbeRejected;
     }
@@ -1448,12 +1994,13 @@ static const char *VLTrustedCertificateBundle(void) {
         answer = VLTelegramProbeAnswer(&probe, buffer, have);
     }
     [self noteClosingLink:&link];
+    if (answer != VLTelegramAnswerValid) [self noteFailureOfLink:&link];
     VLLinkClose(&link);
     if (answer != VLTelegramAnswerValid) {
-        if ([self isCancelled]) return VLProbeRejected;
+        if ([self isCancelled] || _lastFailure) return VLProbeRejected;
         NSMutableString *dump = [NSMutableString string];
         for (size_t i = 0; i < have && i < 24; i++) [dump appendFormat:@"%02x ", buffer[i]];
-        DLog(@"[vless] %@: заголовок %@, данных от Telegram %lu (%@)", _config.name,
+        VLSessionLog(@"[vless] %@: заголовок %@, данных от Telegram %lu (%@)", _config.name,
              headerParsed ? @"принят" : @"не разобран", (unsigned long)have, dump);
         if (link.upgradeStatus && link.upgradeStatus != 101) [self setUpgradeFailure:&link];
         else if (headerParsed) [self setFailure:VLTelegramAnswerFailure(answer, have)];
@@ -1472,35 +2019,51 @@ static const char *VLTrustedCertificateBundle(void) {
 }
 
 - (void)relayClient:(int)clientFd overLink:(VLLink *)link forwarded:(BOOL *)forwarded delivered:(BOOL *)delivered {
+    VLTransportStartRelay(link->transport);
     BOOL headerSkipped = link->responseless;
     NSMutableData *responseHeader = [NSMutableData data];
     uint8_t buffer[16384];
+    VLHeldBytes held = {NULL, 0, 0};
+    BOOL clientEnded = NO;
+    int clientFlags = fcntl(clientFd, F_GETFL, 0);
+    if (clientFlags >= 0) fcntl(clientFd, F_SETFL, clientFlags | O_NONBLOCK);
     for (;;) {
-        fd_set r;
+        fd_set r, w;
+        BOOL blocked = held.end > held.start;
+        BOOL pending = !blocked && VLLinkHasPending(link);
+        if (clientEnded && !blocked && !pending) break;
         FD_ZERO(&r);
-        FD_SET(clientFd, &r);
-        FD_SET(link->fd, &r);
+        FD_ZERO(&w);
+        if (!clientEnded) FD_SET(clientFd, &r);
+        if (blocked) FD_SET(clientFd, &w);
+        else FD_SET(link->fd, &r);
         int maxFd = clientFd > link->fd ? clientFd : link->fd;
-        BOOL pending = VLLinkHasPending(link);
-        int timer = VLLinkTimerMillis(link);
-        if (timer == 0 && link->transport) {
-            if (!VLTransportTick(link->transport)) break;
+        int timer = blocked ? 1000 : VLLinkTimerMillis(link);
+        if (timer == 0 && (link->transport || link->any)) {
+            if (!VLLinkTickCarrier(link)) break;
             timer = VLLinkTimerMillis(link);
         }
+        if (pending) timer = 0;
         struct timeval wait = { timer > 0 ? timer / 1000 : 0, timer > 0 ? (timer % 1000) * 1000 : 0 };
-        int ready = pending ? 1 : select(maxFd + 1, &r, NULL, NULL, timer >= 0 ? &wait : NULL);
-        if (pending) { FD_ZERO(&r); FD_SET(link->fd, &r); }
+        int ready = select(maxFd + 1, &r, &w, NULL, timer >= 0 ? &wait : NULL);
         if (ready < 0) { if (errno == EINTR) continue; break; }
-        if (ready == 0) {
-            if (!VLLinkTick(link)) break;
+        if (ready == 0 && !pending) {
+            if (blocked ? [self isCancelled] : !VLLinkTick(link)) break;
             continue;
         }
+        if (pending) FD_SET(link->fd, &r);
 
-        if (FD_ISSET(clientFd, &r)) {
+        if (!clientEnded && FD_ISSET(clientFd, &r)) {
             ssize_t n = VLSocketReceive(clientFd, buffer, sizeof(buffer));
-            if (n <= 0) break;
-            if (!VLLinkWrite(link, buffer, (size_t)n)) break;
-            *forwarded = YES;
+            if (n > 0) {
+                if (!VLLinkWrite(link, buffer, (size_t)n)) break;
+                *forwarded = YES;
+            } else if (n == 0 && (pending || blocked)) clientEnded = YES;
+            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        }
+        if (blocked) {
+            if (FD_ISSET(clientFd, &w) && !VLHeldBytesSend(&held, clientFd)) break;
+            continue;
         }
         if (FD_ISSET(link->fd, &r)) {
             ssize_t n = VLLinkRead(link, buffer, sizeof(buffer));
@@ -1522,24 +2085,26 @@ static const char *VLTrustedCertificateBundle(void) {
                 outLength = (size_t)kept;
                 if (!outLength) continue;
             }
-            if (!VLSocketSendAll(clientFd, out, outLength)) break;
+            if (!VLHeldBytesOffer(&held, clientFd, out, outLength)) break;
             *delivered = YES;
         }
     }
-
+    free(held.data);
 }
 
 - (BOOL)relayClient:(int)clientFd host:(NSString *)host port:(uint16_t)port
             okReply:(NSData *)okReply initialData:(NSData *)initialData {
     if (![_config isSupported] || _config.protocol == VLProtocolWireGuard || clientFd < 0 || clientFd >= FD_SETSIZE) return NO;
-    if (_config.protocol == VLProtocolHysteria2) return [self relayHysteriaClient:clientFd host:host port:port okReply:okReply initialData:initialData];
+    if (_config.protocol == VLProtocolHysteria2 || _config.protocol == VLProtocolTUIC)
+        return [self relayQUICClient:clientFd host:host port:port okReply:okReply initialData:initialData];
     VLLink link;
     VLProbeResult failure;
     if (![self openLink:&link timeout:10.0 vision:YES shared:YES failure:&failure]) return NO;
 
     if (!VLSocketSendAll(clientFd, okReply.bytes, okReply.length)) {
         VLLinkClose(&link);
-        return NO;
+        close(clientFd);
+        return YES;
     }
 
     uint8_t first[4096];
@@ -1557,9 +2122,14 @@ static const char *VLTrustedCertificateBundle(void) {
 
     for (int attempt = 0;; attempt++) {
         BOOL forwarded = NO, delivered = NO;
-        if (![self sendHeaderOn:&link host:host port:port command:VLCmdTCP payload:firstBytes length:firstLength]) break;
-        [self relayClient:clientFd overLink:&link forwarded:&forwarded delivered:&delivered];
-        if (attempt || forwarded || delivered || !link.encryption || !VLEncryptionStale(link.encryption)) break;
+        BOOL sent = [self sendHeaderOn:&link host:host port:port command:VLCmdTCP payload:firstBytes length:firstLength];
+        if (sent) [self relayClient:clientFd overLink:&link forwarded:&forwarded delivered:&delivered];
+        else if (!link.any) break;
+        if (attempt || forwarded || delivered || !VLLinkStale(&link)) {
+            [self noteFailureOfLink:&link];
+            if (!delivered && !_lastFailure) [self setFailure:[NSString stringWithFormat:@"%@: соединение закрыто без ответа", [self protocolName]]];
+            break;
+        }
         VLLinkClose(&link);
         if (![self openLink:&link timeout:10.0 vision:YES shared:YES failure:&failure]) {
             close(clientFd);
@@ -1572,7 +2142,7 @@ static const char *VLTrustedCertificateBundle(void) {
 }
 
 - (BOOL)usesDatagramSocket {
-    return _config.protocol == VLProtocolShadowsocks || _config.protocol == VLProtocolSOCKS;
+    return (_config.protocol == VLProtocolShadowsocks && !_config.udpOverTCP) || _config.protocol == VLProtocolSOCKS;
 }
 
 - (BOOL)openDatagramSocketForFlow:(VLDatagramFlow *)flow {
@@ -1653,7 +2223,7 @@ static const char *VLTrustedCertificateBundle(void) {
     BOOL opened = [self usesDatagramSocket] ? [self openDatagramSocketForFlow:available]
                                             : [self openLink:&available->link timeout:10.0 vision:cone shared:YES failure:&failure];
     if (!opened) {
-        DLog(@"[vless] UDP через %@ не открылся: %d", _config.name, (int)failure);
+        VLSessionLog(@"[vless] UDP через %@ не открылся: %d", _config.name, (int)failure);
         *retryAt = [NSDate timeIntervalSinceReferenceDate] + 2.0;
         return NULL;
     }
@@ -1829,8 +2399,8 @@ static const char *VLTrustedCertificateBundle(void) {
 }
 
 - (void)relayUDPAssociation:(int)controlFd {
-    if (_config.protocol == VLProtocolHysteria2 && [_config isSupported]) {
-        [self relayHysteriaAssociation:controlFd];
+    if ((_config.protocol == VLProtocolHysteria2 || _config.protocol == VLProtocolTUIC) && [_config isSupported]) {
+        [self relayQUICAssociation:controlFd];
         return;
     }
     uint16_t localPort = 0;
@@ -1843,7 +2413,7 @@ static const char *VLTrustedCertificateBundle(void) {
     uint8_t *scratch = flows ? malloc(VLDatagramScratchCapacity) : NULL;
     BOOL ready = scratch && controlFd < FD_SETSIZE;
     if (OGCoreSendSOCKSReply(controlFd, ready ? 0 : OGCoreSOCKSReplyGeneralFailure, localPort) && ready) {
-        DLog(@"[vless] SOCKS5 UDP association on 127.0.0.1:%u через %@", localPort, _config.name);
+        VLSessionLog(@"[vless] SOCKS5 UDP association on 127.0.0.1:%u через %@", localPort, _config.name);
         struct sockaddr_in client;
         memset(&client, 0, sizeof(client));
         BOOL hasClient = NO;

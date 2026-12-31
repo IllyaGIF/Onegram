@@ -53,6 +53,7 @@
 @property (nonatomic, strong, readonly) TGCallConnectionDescription *defaultConnection;
 @property (nonatomic, strong, readonly) NSArray *alternativeConnections;
 @property (nonatomic, strong, readonly) NSArray *webrtcConnections;
+@property (nonatomic) bool allowsPeerToPeer;
 @property (nonatomic, strong, readonly) NSString *customParameters;
 @property (nonatomic, readonly) int32_t minLayer;
 @property (nonatomic, readonly) int32_t maxLayer;

@@ -103,7 +103,11 @@ text::GenericFamily genericFor(Keyword keyword, bool& known)
 
 void describeFont(const ComputedStyle& style, text::FontDescription& description)
 {
-    const style::StyleFontData& font = style.font();
+    describeFont(style.font(), description);
+}
+
+void describeFont(const style::StyleFontData& font, text::FontDescription& description)
+{
     description = text::FontDescription();
     if (const Value* families = font.fontFamily.get()) {
         const Value* items = families->kind == ValueKind::List ? families->items() : families;
@@ -214,9 +218,9 @@ void describeFont(const ComputedStyle& style, text::FontDescription& description
     addVariations(font.fontVariationSettings.get(), description);
 }
 
-LayoutContext::LayoutContext(text::FontContext& fonts, text::Shaper& shaper)
+LayoutContext::LayoutContext(text::FontContext& fonts)
     : m_fonts(fonts)
-    , m_shaper(shaper)
+    , m_shaper(fonts.shaper())
     , m_scratch(Pool::Layout, 64 * 1024)
 {
 }
@@ -230,12 +234,27 @@ void LayoutContext::releaseCaches()
 {
     m_cascades.forEach([](void* group, Ref<text::FontCascade>&) { style::releaseGroup(style::StyleGroup::Font, group); });
     m_cascades.clear();
+    releaseLineStorage(lineStorage);
+    lineStorage = nullptr;
 }
 
 void LayoutContext::setViewport(LayoutUnit width, LayoutUnit height)
 {
     m_viewportWidth = width;
     m_viewportHeight = height;
+}
+
+bool LayoutContext::fontUnits(const style::StyleFontData& font, style::FontUnits& units)
+{
+    text::FontDescription description;
+    describeFont(font, description);
+    Ref<text::FontCascade> cascade = m_fonts.cascade(description, m_selector);
+    const text::Font* primary = cascade->primaryFont();
+    if (!primary)
+        return false;
+    const text::FontMetrics& metrics = primary->metrics();
+    units = { metrics.xHeight, metrics.zeroAdvance, metrics.capHeight, metrics.ideographicAdvance, static_cast<float>(metrics.lineSpacing) };
+    return true;
 }
 
 text::FontCascade& LayoutContext::fontsFor(const ComputedStyle& style)

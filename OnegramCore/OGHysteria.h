@@ -19,9 +19,14 @@ typedef struct {
     int hasRememberedCertificate;
     uint8_t rememberedCertificate[32];
     char obfsPassword[256];
+    int fragmentsHandshake;
+    uint16_t fragmentMinimum;
+    uint16_t fragmentMaximum;
     uint16_t hopPorts[16][2];
     size_t hopPortCount;
     uint32_t hopInterval;
+    uint64_t uploadRate;
+    uint64_t downloadRate;
     const char *trustedCertificates;
 } OGHysteriaOptions;
 
@@ -40,9 +45,9 @@ void OGHysteriaClientRetain(OGHysteriaClient *client);
 void OGHysteriaClientRelease(OGHysteriaClient *client);
 void OGHysteriaClientClose(OGHysteriaClient *client);
 int OGHysteriaClientAlive(OGHysteriaClient *client);
-int OGHysteriaClientSupportsUDP(OGHysteriaClient *client);
 
 OGHysteriaBridge *OGHysteriaTCPStart(OGHysteriaClient *client, int fd, const char *host, uint16_t port, const uint8_t *initial, size_t initialLength);
+void OGHysteriaTCPCancel(OGHysteriaBridge *bridge);
 int OGHysteriaTCPWait(OGHysteriaBridge *bridge);
 
 OGHysteriaUDPSession *OGHysteriaUDPOpen(OGHysteriaClient *client);

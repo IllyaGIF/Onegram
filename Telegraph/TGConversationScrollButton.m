@@ -10,7 +10,7 @@
 #import "../OnegramUI/Material/OGMaterialRipple.h"
 
 @interface TGConversationScrollButton () {
-    bool _mentions;
+    TGConversationScrollButtonKind _kind;
     UIImageView *_badgeBackround;
     UILabel *_badgeLabel;
     OGCurrentGlassView *_currentGlassView;
@@ -20,10 +20,10 @@
 
 @implementation TGConversationScrollButton
 
-- (instancetype)initWithMentions:(bool)mentions {
+- (instancetype)initWithKind:(TGConversationScrollButtonKind)kind {
     self = [super initWithFrame:CGRectMake(0.0f, 0.0f, 38.0f, 38.0f)];
     if (self != nil) {
-        _mentions = mentions;
+        _kind = kind;
         
         _badgeBackround = [[UIImageView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 22.0f, 22.0f)];
         _badgeLabel = [[UILabel alloc] init];
@@ -37,6 +37,33 @@
         _badgeBackround.hidden = true;
     }
     return self;
+}
+
+- (UIImage *)imageWithGlyphColor:(UIColor *)glyphColor backgroundColor:(UIColor *)backgroundColor
+{
+    UIColor *borderColor = [UIColor clearColor];
+    switch (_kind)
+    {
+        case TGConversationScrollButtonKindMentions:
+            return [TGPresentationAssets chatMentionsButton:glyphColor backgroundColor:backgroundColor borderColor:borderColor];
+        case TGConversationScrollButtonKindReactions:
+            return [TGPresentationAssets chatReactionsButton:glyphColor backgroundColor:backgroundColor borderColor:borderColor];
+        default:
+            return [TGPresentationAssets chatDownButton:glyphColor backgroundColor:backgroundColor borderColor:borderColor];
+    }
+}
+
+- (UIImage *)themedImage
+{
+    switch (_kind)
+    {
+        case TGConversationScrollButtonKindMentions:
+            return _presentation.images.chatMentionsImage;
+        case TGConversationScrollButtonKindReactions:
+            return _presentation.images.chatReactionsImage;
+        default:
+            return _presentation.images.chatDownImage;
+    }
 }
 
 - (void)setPresentation:(TGPresentation *)presentation
@@ -54,18 +81,15 @@
         }
         [TGCurrentStyle configureGlassView:_currentGlassView dark:presentation.pallete.isDark];
         UIColor *glyphColor = presentation.pallete.isDark ? [UIColor whiteColor] : [UIColor blackColor];
-        UIColor *clearColor = [UIColor clearColor];
-        [self setImage:_mentions ? [TGPresentationAssets chatMentionsButton:glyphColor backgroundColor:clearColor borderColor:clearColor] : [TGPresentationAssets chatDownButton:glyphColor backgroundColor:clearColor borderColor:clearColor] forState:UIControlStateNormal];
+        [self setImage:[self imageWithGlyphColor:glyphColor backgroundColor:[UIColor clearColor]] forState:UIControlStateNormal];
     }
     else if ([TGPresentation materialStyle])
     {
         TGPresentationPallete *pallete = presentation.pallete;
         UIColor *surfaceColor = pallete.menuBackgroundColor ?: pallete.backgroundColor;
         UIColor *glyphColor = pallete.secondaryTextColor ?: pallete.textColor;
-        UIColor *clearColor = [UIColor clearColor];
-        [self setImage:_mentions ? [TGPresentationAssets chatMentionsButton:glyphColor backgroundColor:surfaceColor borderColor:clearColor] : [TGPresentationAssets chatDownButton:glyphColor backgroundColor:surfaceColor borderColor:clearColor] forState:UIControlStateNormal];
+        [self setImage:[self imageWithGlyphColor:glyphColor backgroundColor:surfaceColor] forState:UIControlStateNormal];
         self.adjustsImageWhenHighlighted = false;
-        self.modernHighlight = false;
         OGMaterialRippleView *rippleView = [OGMaterialRippleView attachToControl:self];
         rippleView.rippleColor = OGMaterialRippleColor(pallete.isDark);
         rippleView.layer.cornerRadius = self.bounds.size.height / 2.0f;
@@ -75,13 +99,13 @@
         OGPlatformApplyRoundedViewShadow(self, [UIColor blackColor], pallete.isDark ? 0.4f : 0.22f, 3.0f, CGSizeMake(0.0f, 1.5f), self.bounds.size.height / 2.0f);
     }
     else
-        [self setImage:_mentions ? presentation.images.chatMentionsImage : presentation.images.chatDownImage forState:UIControlStateNormal];
+        [self setImage:[self themedImage] forState:UIControlStateNormal];
     _currentGlassView.hidden = !current;
     
     _badgeBackround.image = presentation.images.chatBadgeImage;
     _badgeLabel.textColor = presentation.pallete.accentContrastColor;
     _badgeLabel.font = [TGPresentation classicTelegramStyle] ? [TGPresentation classicTelegramBoldFontOfSize:13.0f] : TGSystemFontOfSize(14.0f);
-    [self setImage:[TGPresentation classicTelegramStyle] && !_mentions ? [TGPresentation classicIOS6ResourceImage:@"ConversationScrollDown_Highlighted"] : nil forState:UIControlStateHighlighted];
+    [self setImage:[TGPresentation classicTelegramStyle] && _kind == TGConversationScrollButtonKindDown ? [TGPresentation classicIOS6ResourceImage:@"ConversationScrollDown_Highlighted"] : nil forState:UIControlStateHighlighted];
 }
 
 - (void)setBadgeCount:(NSInteger)badgeCount {

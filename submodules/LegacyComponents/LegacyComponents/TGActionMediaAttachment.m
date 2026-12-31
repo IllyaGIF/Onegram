@@ -19,6 +19,11 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
     return value;
 }
 
+bool TGMessageActionIsStructured(TGMessageAction actionType)
+{
+    return actionType >= TGMessageActionTodoCompletions && actionType <= TGMessageActionSuggestedPostRefund;
+}
+
 @implementation TGActionMediaAttachment
 
 - (id)init
@@ -104,7 +109,7 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
             [data appendBytes:&uid length:8];
         }
     }
-    else if (actionType == TGMessageActionChatEditPhoto)
+    else if (actionType == TGMessageActionChatEditPhoto || actionType == TGMessageActionSuggestedPhoto)
     {
         TGImageMediaAttachment *photo = [_actionData objectForKey:@"photo"];
         if (photo != nil)
@@ -208,6 +213,9 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
         int32_t textLength = (int32_t)textBytes.length;
         [data appendBytes:&textLength length:4];
         [data appendData:textBytes];
+    } else if (actionType == TGMessageActionCopyProtectionToggle || actionType == TGMessageActionCopyProtectionRequest) {
+        uint8_t values[3] = {[_actionData[@"previousValue"] boolValue], [_actionData[@"updatedValue"] boolValue], [_actionData[@"expired"] boolValue]};
+        [data appendBytes:values length:3];
     } else if (actionType == TGMessageActionPollAnswerAdded || actionType == TGMessageActionPollAnswerRemoved) {
         NSData *textBytes = [(NSString *)_actionData[@"text"] dataUsingEncoding:NSUTF8StringEncoding];
         int32_t textLength = (int32_t)textBytes.length;
@@ -228,7 +236,7 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
     } else if (actionType == TGMessageActionCommunityChanged) {
         int64_t communityId = [_actionData[@"communityId"] longLongValue];
         [data appendBytes:&communityId length:8];
-    } else if (actionType == TGMessageActionStarGift || actionType == TGMessageActionStarGiftUnique || actionType == TGMessageActionStarGiftPurchaseOffer || actionType == TGMessageActionStarGiftPurchaseOfferDeclined) {
+    } else if (actionType == TGMessageActionStarGift || actionType == TGMessageActionStarGiftUnique || actionType == TGMessageActionStarGiftPurchaseOffer || actionType == TGMessageActionStarGiftPurchaseOfferDeclined || TGMessageActionIsStructured(actionType)) {
         NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:_actionData ?: @{}];
         int32_t length = (int32_t)archive.length;
         [data appendBytes:&length length:4];
@@ -375,7 +383,7 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
         
         actionAttachment.actionData = [[NSDictionary alloc] initWithObjectsAndKeys:(title == nil ? @"" : title), @"title", uids, @"uids", nil];
     }
-    else if (actionType == TGMessageActionChatEditPhoto)
+    else if (actionType == TGMessageActionChatEditPhoto || actionType == TGMessageActionSuggestedPhoto)
     {
         TGImageMediaAttachment *photo = (TGImageMediaAttachment *)[[[TGImageMediaAttachment alloc] init] parseMediaAttachment:is];
         if (photo != nil)
@@ -478,6 +486,10 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
         [is read:titleBytes maxLength:textLength];
         NSString *title = [[NSString alloc] initWithBytesNoCopy:titleBytes length:textLength encoding:NSUTF8StringEncoding freeWhenDone:true];
         actionAttachment.actionData = @{@"text": title};
+    } else if (actionType == TGMessageActionCopyProtectionToggle || actionType == TGMessageActionCopyProtectionRequest) {
+        uint8_t values[3] = {0, 0, 0};
+        [is read:values maxLength:3];
+        actionAttachment.actionData = @{@"previousValue": @(values[0] != 0), @"updatedValue": @(values[1] != 0), @"expired": @(values[2] != 0)};
     } else if (actionType == TGMessageActionPollAnswerAdded || actionType == TGMessageActionPollAnswerRemoved) {
         int32_t textLength = 0;
         [is read:(uint8_t *)&textLength maxLength:4];
@@ -510,7 +522,7 @@ static int64_t TGActionMediaAttachmentReadId(NSInputStream *is, bool wideIds, in
         int64_t communityId = 0;
         [is read:(uint8_t *)&communityId maxLength:8];
         actionAttachment.actionData = @{@"communityId": @(communityId)};
-    } else if (actionType == TGMessageActionStarGift || actionType == TGMessageActionStarGiftUnique || actionType == TGMessageActionStarGiftPurchaseOffer || actionType == TGMessageActionStarGiftPurchaseOfferDeclined) {
+    } else if (actionType == TGMessageActionStarGift || actionType == TGMessageActionStarGiftUnique || actionType == TGMessageActionStarGiftPurchaseOffer || actionType == TGMessageActionStarGiftPurchaseOfferDeclined || TGMessageActionIsStructured(actionType)) {
         int32_t length = 0;
         [is read:(uint8_t *)&length maxLength:4];
         if (length > 0 && length <= 4 * 1024 * 1024 && length <= dataLength - 4)

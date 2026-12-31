@@ -14,6 +14,7 @@
 
 static const CGFloat TGCommunitySheetHeightFraction = 0.65f;
 static const CGFloat TGCommunitySheetTitleHeight = 50.0f;
+static const CGFloat TGCommunitySheetPadMaximumWidth = 540.0f;
 static const CGFloat TGCommunitySheetIndicatorTouchSize = 44.0f;
 
 typedef enum {
@@ -50,7 +51,7 @@ static TGCommunitySheetPosition TGCommunitySheetTargetPosition(CGFloat fullTop, 
     OGNavigationTitleView *_brandedTitleView;
     UIPanGestureRecognizer *_headerPanGestureRecognizer;
     UITableView *_tableView;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     UILabel *_statusLabel;
 
     NSArray *_communityConversations;
@@ -160,7 +161,7 @@ static TGCommunitySheetPosition TGCommunitySheetTargetPosition(CGFloat fullTop, 
         [dataSource communitySheetView:self configureTableView:_tableView];
         [_sheetView addSubview:_tableView];
 
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:presentation.pallete.isDark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:presentation.pallete.isDark ? UIActivityIndicatorViewStyleWhite : UIActivityIndicatorViewStyleGray];
         [_sheetView addSubview:_activityIndicator];
 
         _statusLabel = [[UILabel alloc] init];
@@ -211,7 +212,14 @@ static TGCommunitySheetPosition TGCommunitySheetTargetPosition(CGFloat fullTop, 
     CGFloat heightFraction = _brandedAppearance != nil ? _brandedAppearance.collapsedHeightFraction : TGCommunitySheetHeightFraction;
     CGFloat top = expanded ? fullTop : MAX(fullTop, bounds.size.height - CGFloor(bounds.size.height * heightFraction));
     CGFloat height = MAX(0.0f, bounds.size.height - top);
-    return CGRectMake(0.0f, visible ? top : bounds.size.height, bounds.size.width, height);
+    CGFloat width = [self sheetWidth];
+    return CGRectMake(CGFloor((bounds.size.width - width) / 2.0f), visible ? top : bounds.size.height, width, height);
+}
+
+- (CGFloat)sheetWidth
+{
+    CGFloat width = self.bounds.size.width;
+    return TGIsPad() ? MIN(width, TGCommunitySheetPadMaximumWidth) : width;
 }
 
 - (void)layoutSubviews
@@ -415,7 +423,7 @@ static TGCommunitySheetPosition TGCommunitySheetTargetPosition(CGFloat fullTop, 
         CGRect halfFrame = [self sheetFrameForBounds:self.bounds expanded:false visible:true];
         CGFloat height = self.bounds.size.height;
         CGFloat top = MAX(fullFrame.origin.y, MIN(height, _dragStartY + [recognizer translationInView:self].y));
-        _sheetView.frame = CGRectMake(0.0f, top, self.bounds.size.width, height - top);
+        _sheetView.frame = CGRectMake(fullFrame.origin.x, top, fullFrame.size.width, height - top);
         _dimView.alpha = MIN(1.0f, MAX(0.0f, (height - top) / MAX(1.0f, halfFrame.size.height)));
         [self layoutSheetContents];
         [self layoutIndicator];

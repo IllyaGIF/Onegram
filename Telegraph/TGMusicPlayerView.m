@@ -23,6 +23,11 @@
 #import "TGPresentation.h"
 #import "TGPresentationAssets.h"
 #import "TGCurrentStyle.h"
+#import "TGBrandedPlayerStyle.h"
+#import "TGClassicPlayerStyle.h"
+#import "TGMaterialPlayerGlyphs.h"
+#import "TGOnegramSettings.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGImageView.h"
 #import "../OnegramRuntime/OGPluginAvailability.h"
 #if OG_PLUGINS_AVAILABLE
 #import "../OnegramPlugins/OGPluginUI.h"
@@ -35,6 +40,33 @@
 extern UIColor *TGPlayerPluginColor(id value);
 extern NSArray *TGPlayerPluginArtworkColors(UIImage *image);
 extern NSCache *TGPlayerPluginPaletteCache(void);
+
+static const CGFloat TGMusicPlayerBarHeight = 37.0f;
+static const CGFloat TGMusicPlayerCardVerticalMargin = 2.0f;
+static const CGFloat TGMusicPlayerCardHorizontalMargin = 8.0f;
+static const CGFloat TGMusicPlayerCardRadius = 9.0f;
+static const CGFloat TGMusicPlayerGlassCardRadius = 12.0f;
+static const CGFloat TGMusicPlayerCoverInset = 4.0f;
+static const CGFloat TGMusicPlayerCoverRadius = 5.0f;
+static const CGFloat TGMusicPlayerSkipWidth = 34.0f;
+static const CGFloat TGMusicPlayerSkipGlyphSize = 22.0f;
+static const CGFloat TGMusicPlayerFillAlpha = 0.16f;
+static const CGFloat TGMusicPlayerGlassAccentAlpha = 0.35f;
+static const CGFloat TGMusicPlayerBrandedNextWidth = 26.0f;
+static const CGFloat TGMusicPlayerBrandedCoverSide = 19.0f;
+static const CGFloat TGMusicPlayerBrandedHiddenCloseInset = 9.0f;
+
+static UIImage *TGMusicPlayerGlyphImage(NSString *glyph, UIColor *color)
+{
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(TGMusicPlayerSkipGlyphSize, TGMusicPlayerSkipGlyphSize), false, 0.0f);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextAddPath(context, TGMaterialPlayerGlyphPath(glyph, TGMusicPlayerSkipGlyphSize));
+    CGContextFillPath(context);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
 
 @interface TGMusicPlayerTitleLabel : UILabel
 @property (nonatomic) bool embossedTitle;
@@ -86,6 +118,15 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     TGModernButton *_pauseButton;
     TGModernButton *_playButton;
     TGModernButton *_rateButton;
+    TGModernButton *_previousButton;
+    TGModernButton *_nextButton;
+    TGImageView *_coverView;
+    id<NSObject, NSCopying> _coverKey;
+    
+    TGClassicPlayerStyle *_classicStyle;
+    TGBrandedPlayerStyle *_brandedStyle;
+    bool _styleUpdateScheduled;
+    bool _preview;
     
     id<SDisposable> _playerStatusDisposable;
     
@@ -116,23 +157,42 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
 
 - (instancetype)initWithNavigationController:(UINavigationController *)navigationController
 {
+    return [self initWithNavigationController:navigationController previewPresentation:nil];
+}
+
+- (instancetype)initPreviewWithPresentation:(TGPresentation *)presentation
+{
+    return [self initWithNavigationController:nil previewPresentation:presentation];
+}
+
+- (instancetype)initWithNavigationController:(UINavigationController *)navigationController previewPresentation:(TGPresentation *)previewPresentation
+{
     self = [super init];
     if (self != nil)
     {
         _navigationController = navigationController;
+        _preview = previewPresentation != nil;
+        _classicStyle = [TGClassicPlayerStyle currentStyle];
+        _brandedStyle = [TGBrandedPlayerStyle currentStyle];
 #if ONEGRAM_MATERIAL
-        [TGMaterialMusicPlayerView preload];
+        if (!_preview)
+            [TGMaterialMusicPlayerView preload];
 #endif
         
         self.clipsToBounds = true;
         
         __weak TGMusicPlayerView *weakSelf = self;
-        _presentationDisposable = [TGPresentation.signal startWithNext:^(TGPresentation *next)
+        if (_preview)
+            _presentation = previewPresentation;
+        else
         {
-            __strong TGMusicPlayerView *strongSelf = weakSelf;
-            if (strongSelf != nil)
-                [strongSelf setPresentation:next];
-        }];
+            _presentationDisposable = [TGPresentation.signal startWithNext:^(TGPresentation *next)
+            {
+                __strong TGMusicPlayerView *strongSelf = weakSelf;
+                if (strongSelf != nil)
+                    [strongSelf setPresentation:next];
+            }];
+        }
         
         _minimizedBar = [[UIView alloc] init];
         _minimizedBar.backgroundColor = _presentation.pallete.navigationPanelBackgroundColor;
@@ -170,6 +230,18 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
         [_rateButton addTarget:self action:@selector(rateButtonPressed) forControlEvents:UIControlEventTouchUpInside];
         [_minimizedBar addSubview:_rateButton];
         
+        _previousButton = [[TGModernButton alloc] init];
+        _previousButton.adjustsImageWhenHighlighted = false;
+        _previousButton.hidden = true;
+        [_previousButton addTarget:self action:@selector(previousButtonPressed) forControlEvents:UIControlEventTouchUpInside];
+        [_minimizedBar addSubview:_previousButton];
+        
+        _nextButton = [[TGModernButton alloc] init];
+        _nextButton.adjustsImageWhenHighlighted = false;
+        _nextButton.hidden = true;
+        [_nextButton addTarget:self action:@selector(nextButtonPressed) forControlEvents:UIControlEventTouchUpInside];
+        [_minimizedBar addSubview:_nextButton];
+        
         _titleLabel = [[TGMusicPlayerTitleLabel alloc] init];
         _titleLabel.backgroundColor = [UIColor clearColor];
         _titleLabel.textColor = _presentation.pallete.navigationTitleColor;
@@ -198,6 +270,11 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
         _remainingTimeLabel.backgroundColor = [UIColor clearColor];
         _remainingTimeLabel.textAlignment = NSTextAlignmentCenter;
         [_minimizedBar addSubview:_remainingTimeLabel];
+        _coverView = [[TGImageView alloc] init];
+        _coverView.clipsToBounds = true;
+        _coverView.userInteractionEnabled = false;
+        _coverView.hidden = true;
+        [_minimizedBar addSubview:_coverView];
         [self setPresentation:_presentation];
         
         _playerStatusDisposable = [[TGTelegraphInstance.musicPlayer playingStatus] startWithNext:^(TGMusicPlayerStatus *status)
@@ -209,6 +286,9 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
             }
         }];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(pluginThemeChanged:) name:@"OGSDKPlayerThemeChanged" object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(settingsChanged:) name:TGOnegramSettingsDidChangeNotification object:nil];
+        if (_preview)
+            return self;
 
         _pipController = [[TGVideoMessagePIPController alloc] init];
         _pipController.messageVisibilitySignal = ^SSignal *(int64_t cid, int32_t messageId, int64_t peerId)
@@ -232,6 +312,154 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     [_presentationDisposable dispose];
 }
 
+- (void)settingsChanged:(NSNotification *)notification
+{
+    if (_styleUpdateScheduled || (![TGClassicPlayerStyle affectedByNotification:notification] && ![TGBrandedPlayerStyle affectedByNotification:notification]))
+        return;
+    _styleUpdateScheduled = true;
+    __weak TGMusicPlayerView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        [weakSelf applyStyle];
+    });
+}
+
+- (void)applyStyle
+{
+    _styleUpdateScheduled = false;
+    _classicStyle = [TGClassicPlayerStyle currentStyle];
+    _brandedStyle = [TGBrandedPlayerStyle currentStyle];
+    [self setPresentation:_presentation];
+}
+
+- (bool)showsMusic
+{
+    return _currentStatus.item != nil && !_currentStatus.item.isVoice && !_currentStatus.isVoice && !_currentStatus.item.isVideo;
+}
+
+- (bool)showsCard
+{
+    return _brandedAppearance == nil && ![self usesCurrentGlass] && _classicStyle.miniShape != TGClassicMiniShapeBar;
+}
+
+- (bool)showsCover
+{
+    if (![self showsMusic])
+        return false;
+    if (_brandedAppearance != nil)
+        return _playerLayout != TGNavigationBarMusicPlayerLayoutCompactConversation && _brandedStyle.miniIcon == TGBrandedMiniIconCover;
+    return _classicStyle.miniCover != TGClassicMiniCoverHidden;
+}
+
+- (UIEdgeInsets)barMargins
+{
+    if ([self usesCurrentGlass])
+        return [self currentMargins];
+    if ([self showsCard])
+        return UIEdgeInsetsMake(TGMusicPlayerCardVerticalMargin, TGMusicPlayerCardHorizontalMargin, TGMusicPlayerCardVerticalMargin, TGMusicPlayerCardHorizontalMargin);
+    return UIEdgeInsetsZero;
+}
+
+- (CGFloat)barHeight
+{
+    return [self showsCard] ? TGMusicPlayerBarHeight - TGMusicPlayerCardVerticalMargin * 2.0f : TGMusicPlayerBarHeight;
+}
+
+- (CGFloat)barCornerRadius
+{
+    if ([self usesCurrentGlass])
+        return _classicStyle.miniGlassShape == TGClassicMiniGlassShapeRounded ? TGMusicPlayerGlassCardRadius : TGMusicPlayerBarHeight / 2.0f;
+    if (![self showsCard])
+        return 0.0f;
+    return _classicStyle.miniShape == TGClassicMiniShapePill ? [self barHeight] / 2.0f : TGMusicPlayerCardRadius;
+}
+
+- (UIColor *)barBackgroundColor
+{
+    if (_brandedAppearance != nil || [self usesCurrentGlass])
+        return [UIColor clearColor];
+    if ([self showsCard])
+        return _presentation.pallete.isDark ? [UIColor colorWithWhite:1.0f alpha:0.1f] : [UIColor colorWithWhite:0.0f alpha:0.06f];
+    return _presentation.pallete.navigationPanelBackgroundColor;
+}
+
+- (void)configureGlassTint
+{
+    switch (_classicStyle.miniGlassTint)
+    {
+        case TGClassicMiniGlassTintPanel:
+            _currentGlassView.tint = OGCurrentGlassTintPanel;
+            break;
+        case TGClassicMiniGlassTintClear:
+            _currentGlassView.tint = OGCurrentGlassTintClear;
+            break;
+        case TGClassicMiniGlassTintAccent:
+            _currentGlassView.customTintColor = [_presentation.pallete.accentColor colorWithAlphaComponent:TGMusicPlayerGlassAccentAlpha];
+            _currentGlassView.tint = OGCurrentGlassTintCustom;
+            break;
+    }
+}
+
+- (void)applyControlColor:(UIColor *)color
+{
+    [_playButton setImage:TGTintedImage(TGImageNamed(@"MusicPlayerMinimizedPlay.png"), color) forState:UIControlStateNormal];
+    [_pauseButton setImage:TGTintedImage(TGImageNamed(@"MusicPlayerMinimizedPause.png"), color) forState:UIControlStateNormal];
+    [_previousButton setImage:TGMusicPlayerGlyphImage(TGMaterialPlayerGlyphPrevious(), color) forState:UIControlStateNormal];
+    [_nextButton setImage:TGMusicPlayerGlyphImage(TGMaterialPlayerGlyphNext(), color) forState:UIControlStateNormal];
+    _scrubbingIndicator.backgroundColor = color;
+}
+
+- (void)applyClassicStyle
+{
+    bool fill = _classicStyle.miniProgress == TGClassicMiniProgressFill;
+    if (fill)
+        [_minimizedBar insertSubview:_scrubbingIndicator belowSubview:_minimizedButton];
+    else
+        [_minimizedBar insertSubview:_scrubbingIndicator aboveSubview:_performerLabel];
+    _scrubbingIndicator.alpha = _classicStyle.miniProgress == TGClassicMiniProgressNone ? 0.0f : (fill ? TGMusicPlayerFillAlpha : 1.0f);
+
+    if ([self showsCard])
+        [self addSubview:_minimizedBarStripe];
+    else
+        [_minimizedBar insertSubview:_minimizedBarStripe aboveSubview:_minimizedButton];
+}
+
+- (void)applyBrandedStyle
+{
+    [_minimizedBar insertSubview:_scrubbingIndicator aboveSubview:_brandedDisplayView];
+    _scrubbingIndicator.alpha = _brandedStyle.miniProgress && _playerLayout != TGNavigationBarMusicPlayerLayoutCompactConversation ? 0.55f : 0.0f;
+    if (_playerLayout == TGNavigationBarMusicPlayerLayoutCompactConversation)
+        return;
+    _remainingTimeLabel.textColor = OGPlayerDisplayTextColor(_brandedAppearance.timeColor, _brandedStyle.miniDisplay);
+    _scrubbingIndicator.backgroundColor = [self brandedTitleColor];
+}
+
+- (UIColor *)brandedTitleColor
+{
+    if (_playerLayout == TGNavigationBarMusicPlayerLayoutCompactConversation)
+        return _brandedAppearance.titleColor;
+    return OGPlayerDisplayTextColor(_brandedAppearance.titleColor, _brandedStyle.miniDisplay);
+}
+
+- (void)updateCover
+{
+    bool shown = [self showsCover];
+    TGMusicPlayerItem *item = shown ? _currentStatus.item : nil;
+    _coverView.hidden = !shown;
+    if (TGObjectCompare(item.key, _coverKey))
+        return;
+    _coverKey = item.key;
+    if (item == nil)
+    {
+        [_coverView reset];
+        return;
+    }
+    [_coverView setSignal:[[TGMusicPlayerItemSignals albumArtForItem:item thumbnail:true] catch:^SSignal *(__unused id error)
+    {
+        return [SSignal single:TGImageNamed(@"MusicPlayerAlbumArtPlaceholder")];
+    }]];
+}
+
 - (void)setPresentation:(TGPresentation *)presentation
 {
     _presentation = presentation;
@@ -245,11 +473,8 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     _titleLabel.textColor = presentation.pallete.navigationTitleColor;
     _performerLabel.textColor = presentation.pallete.navigationSubtitleColor;
     
-    _scrubbingIndicator.backgroundColor = presentation.pallete.navigationButtonColor;
-    
     [_closeButton setImage:presentation.images.navigationPanelCloseIcon forState:UIControlStateNormal];
-    [_playButton setImage:TGTintedImage(TGImageNamed(@"MusicPlayerMinimizedPlay.png"), _presentation.pallete.navigationButtonColor) forState:UIControlStateNormal];
-    [_pauseButton setImage:TGTintedImage(TGImageNamed(@"MusicPlayerMinimizedPause.png"), _presentation.pallete.navigationButtonColor) forState:UIControlStateNormal];
+    [self applyControlColor:presentation.pallete.navigationButtonColor];
 
     _playButton.imageEdgeInsets = UIEdgeInsetsZero;
     _pauseButton.imageEdgeInsets = UIEdgeInsetsZero;
@@ -259,18 +484,19 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     _brandedDisplayView.hidden = !branded;
     _musicGlyphView.hidden = !branded;
     _remainingTimeLabel.hidden = !branded;
-    _minimizedBarStripe.hidden = branded;
-    _scrubbingIndicator.alpha = branded ? 0.0f : 1.0f;
+    _minimizedBarStripe.hidden = branded || [self materialBarActive];
+    if (branded)
+        [self applyBrandedStyle];
+    else
+        [self applyClassicStyle];
     _titleLabel.font = branded ? _brandedAppearance.font : TGSystemFontOfSize(12.0f);
-    _titleLabel.textAlignment = branded ? NSTextAlignmentLeft : NSTextAlignmentCenter;
-    _performerLabel.textAlignment = NSTextAlignmentCenter;
     _performerLabel.hidden = branded;
     if (branded)
     {
         _minimizedBar.backgroundColor = [UIColor clearColor];
-        _titleLabel.textColor = _brandedAppearance.titleColor;
+        _titleLabel.textColor = [self brandedTitleColor];
         _remainingTimeLabel.font = _brandedAppearance.font;
-        _remainingTimeLabel.textColor = _brandedAppearance.timeColor;
+        [_nextButton setImage:[_brandedAppearance imageForGlyph:OGMusicPlayerGlyphNext] forState:UIControlStateNormal];
         [_playButton setImage:[_brandedAppearance imageForGlyph:OGMusicPlayerGlyphPlay] forState:UIControlStateNormal];
         [_pauseButton setImage:[_brandedAppearance imageForGlyph:OGMusicPlayerGlyphPause] forState:UIControlStateNormal];
         [_closeButton setImage:[_brandedAppearance imageForGlyph:OGMusicPlayerGlyphClose] forState:UIControlStateNormal];
@@ -280,6 +506,8 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     _playButton.alpha = branded ? 0.8f : 1.0f;
     _pauseButton.alpha = branded ? 0.8f : 1.0f;
     _closeButton.alpha = branded ? 0.8f : 1.0f;
+    _nextButton.alpha = branded ? 0.8f : 1.0f;
+    _nextButton.imageEdgeInsets = UIEdgeInsetsZero;
     bool current = [self usesCurrentGlass];
     if (current && _currentGlassView == nil)
     {
@@ -288,20 +516,22 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     }
     if (current && _currentGlassView.superview != self)
         [self insertSubview:_currentGlassView atIndex:0];
-    _currentGlassView.hidden = !current;
+    _currentGlassView.hidden = !current || [self materialBarActive];
     if (current)
     {
         [TGCurrentStyle configureGlassView:_currentGlassView dark:presentation.pallete.isDark];
+        [self configureGlassTint];
         _minimizedBar.backgroundColor = [UIColor clearColor];
         _minimizedBarStripe.hidden = true;
     }
-    _minimizedBar.layer.cornerRadius = current ? 37.0f / 2.0f : 0.0f;
-    _minimizedBar.clipsToBounds = current;
+    _minimizedBar.layer.cornerRadius = [self barCornerRadius];
+    _minimizedBar.clipsToBounds = current || [self showsCard];
     bool compact = _playerLayout == TGNavigationBarMusicPlayerLayoutCompactConversation && branded;
     _titleLabel.embossedTitle = compact;
     [self updateTrackLabels];
     [self updateRateButton];
     [self updatePlayerVisibility];
+    [self updateCover];
     [self setNeedsLayout];
     [self refreshPluginTheme];
 }
@@ -331,6 +561,16 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     _brandedDisplayView.hidden = true;
     _titleLabel.textColor = [UIColor whiteColor];
     _performerLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.8f];
+    if ([self usesCoverColors])
+    {
+        [self applyControlColor:[UIColor whiteColor]];
+        [_closeButton setImage:TGTintedImage(_presentation.images.navigationPanelCloseIcon, [UIColor colorWithWhite:1.0f alpha:0.8f]) forState:UIControlStateNormal];
+    }
+}
+
+- (bool)usesCoverColors
+{
+    return _brandedAppearance == nil && _classicStyle.miniColors == TGClassicMiniColorsCover;
 }
 
 - (void)refreshPluginTheme
@@ -341,10 +581,15 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     [_pluginGradient removeFromSuperlayer];
     _pluginGradient = nil;
     bool branded = _brandedAppearance != nil;
-    _minimizedBar.backgroundColor = branded || [self usesCurrentGlass] ? [UIColor clearColor] : _presentation.pallete.navigationPanelBackgroundColor;
+    _minimizedBar.backgroundColor = [self barBackgroundColor];
+    if (!branded)
+    {
+        [self applyControlColor:_presentation.pallete.navigationButtonColor];
+        [_closeButton setImage:_presentation.images.navigationPanelCloseIcon forState:UIControlStateNormal];
+    }
     _brandedBackgroundView.hidden = !branded;
     _brandedDisplayView.hidden = !branded || _playerLayout == TGNavigationBarMusicPlayerLayoutCompactConversation;
-    _titleLabel.textColor = branded ? _brandedAppearance.titleColor : _presentation.pallete.navigationTitleColor;
+    _titleLabel.textColor = branded ? [self brandedTitleColor] : _presentation.pallete.navigationTitleColor;
     _performerLabel.textColor = _presentation.pallete.navigationSubtitleColor;
     if (_currentStatus.item == nil || _currentStatus.item.isVoice)
         return;
@@ -353,6 +598,8 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     NSString *track = [_currentStatus.item.key description] ?: @"";
     NSDictionary *theme = [cls respondsToSelector:selector] ? ((id (*)(id, SEL, id))objc_msgSend)(cls, selector, track) : nil;
     if (![theme isKindOfClass:[NSDictionary class]] || theme.count == 0)
+        theme = nil;
+    if (theme == nil && ![self usesCoverColors])
         return;
     NSMutableArray *colors = [[NSMutableArray alloc] init];
     for (id value in theme[@"palette"])
@@ -397,7 +644,7 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
 
 - (bool)usesCurrentGlass
 {
-    return _brandedAppearance == nil && [TGPresentation currentStyle];
+    return _brandedAppearance == nil && [TGPresentation floatingStyle];
 }
 
 - (CGFloat)preferredHeight
@@ -414,7 +661,7 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
 
 - (UIEdgeInsets)currentMargins
 {
-    if (![TGPresentation currentStyle] || [TGPresentation brandedIOS6Style])
+    if (![TGPresentation floatingStyle] || [TGPresentation brandedIOS6Style])
         return UIEdgeInsetsZero;
     return UIEdgeInsetsMake(6.0f, 8.0f, 6.0f, 8.0f);
 }
@@ -439,12 +686,15 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     bool branded = _brandedAppearance != nil;
     bool compact = branded && _playerLayout == TGNavigationBarMusicPlayerLayoutCompactConversation;
     _brandedDisplayView.hidden = !branded || compact;
-    _remainingTimeLabel.hidden = !branded || compact;
-    _musicGlyphView.hidden = !branded || compact || (_playerLayout != TGNavigationBarMusicPlayerLayoutStandard && _currentStatus.item.isVoice);
+    _remainingTimeLabel.hidden = !branded || compact || ([self showsMusic] && _brandedStyle.miniTime == TGBrandedMiniTimeNone);
+    bool music = [self showsMusic];
+    _musicGlyphView.hidden = !branded || compact || (_playerLayout != TGNavigationBarMusicPlayerLayoutStandard && _currentStatus.item.isVoice) || (music && _brandedStyle.miniIcon != TGBrandedMiniIconNote);
     _compactChevronView.hidden = !compact;
     _playButton.hidden = compact || !_currentStatus.paused;
     _pauseButton.hidden = compact || _currentStatus.paused;
-    _closeButton.hidden = compact;
+    _closeButton.hidden = compact || (music && !(branded ? _brandedStyle.miniClose : _classicStyle.miniClose));
+    _previousButton.hidden = branded || !music || !_classicStyle.miniPrevious;
+    _nextButton.hidden = compact || !music || !(branded ? _brandedStyle.miniNext : _classicStyle.miniNext);
     _rateButton.hidden = compact || !_currentStatus.item.isVoice;
 }
 
@@ -458,6 +708,16 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
         _titleLabel.text = _title;
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _performerLabel.text = _performer;
+    
+    bool styled = _brandedAppearance == nil && [self showsMusic];
+    bool showsPerformer = _classicStyle.miniArtist && _performer.length != 0;
+    if (styled && _classicStyle.miniCompact && showsPerformer)
+        _titleLabel.text = [NSString stringWithFormat:@"%@ — %@", _performer, _title];
+    if (styled && (_classicStyle.miniCompact || !showsPerformer))
+        _performerLabel.text = nil;
+    bool leading = _brandedAppearance != nil || (styled && _classicStyle.miniAlign != 0);
+    _titleLabel.textAlignment = leading ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+    _performerLabel.textAlignment = leading ? NSTextAlignmentLeft : NSTextAlignmentCenter;
 }
 
 - (void)updateRateButton
@@ -478,7 +738,7 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
 
 - (void)inhibitVolumeOverlay
 {
-    if (_volumeOverlayFixView != nil)
+    if (_volumeOverlayFixView != nil || _preview)
         return;
     
     UIWindow *keyWindow = [UIApplication sharedApplication].keyWindow;
@@ -497,7 +757,7 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
 - (bool)materialBarActive
 {
 #if ONEGRAM_MATERIAL
-    return _playerLayout != TGNavigationBarMusicPlayerLayoutCompactConversation && [TGMaterialMusicPlayerBarView handlesStatus:_currentStatus];
+    return !_preview && _playerLayout != TGNavigationBarMusicPlayerLayoutCompactConversation && [TGMaterialMusicPlayerBarView handlesStatus:_currentStatus];
 #else
     return false;
 #endif
@@ -525,26 +785,32 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     if (active)
         [_materialBar setStatus:_currentStatus];
     _materialBar.hidden = !active;
+    _currentGlassView.hidden = active || ![self usesCurrentGlass];
     _minimizedBar.hidden = active;
+    _minimizedBarStripe.hidden = active || _brandedAppearance != nil || [self usesCurrentGlass];
 #endif
 }
 
 - (void)setStatus:(TGMusicPlayerStatus *)status
 {
     TGMusicPlayerStatus *previousStatus = _currentStatus;
+    bool musicShown = [self showsMusic];
     _currentStatus = status;
     [self updateMaterialBar];
     if (!TGObjectCompare(status.item.key, previousStatus.item.key))
     {
 #if OG_PLUGINS_AVAILABLE
-        OGPluginUIPlayerTrackChangedWithAudio([status.item.key description], status.item.title, status.item.performer, status.item.duration, status.item.isVoice, TGMusicPlayerCurrentLocalAudioPath(status));
+        if (!_preview)
+            OGPluginUIPlayerTrackChangedWithAudio([status.item.key description], status.item.title, status.item.performer, status.item.duration, status.item.isVoice, TGMusicPlayerCurrentLocalAudioPath(status));
 #endif
         [self refreshPluginTheme];
     }
     else if (status.downloadedStatus.downloaded && !previousStatus.downloadedStatus.downloaded)
     {
+        _coverKey = nil;
 #if OG_PLUGINS_AVAILABLE
-        OGPluginUIPlayerTrackChangedWithAudio([status.item.key description], status.item.title, status.item.performer, status.item.duration, status.item.isVoice, TGMusicPlayerCurrentLocalAudioPath(status));
+        if (!_preview)
+            OGPluginUIPlayerTrackChangedWithAudio([status.item.key description], status.item.title, status.item.performer, status.item.duration, status.item.isVoice, TGMusicPlayerCurrentLocalAudioPath(status));
 #endif
     }
     if (!TGObjectCompare(status.item, previousStatus.item))
@@ -622,7 +888,13 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
         }];
     });
     
+    if ([self showsMusic] != musicShown)
+    {
+        [self updateTrackLabels];
+        [self setNeedsLayout];
+    }
     [self updatePlayerVisibility];
+    [self updateCover];
     _scrubbingIndicator.hidden = status.isVoice;
     
     if (status != nil && fabs(previousStatus.rate - status.rate) > FLT_EPSILON)
@@ -655,21 +927,44 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     }
 }
 
+- (NSString *)brandedTimeText
+{
+    CGFloat offset = MIN(1.0f, MAX(0.0f, _playbackOffset));
+    bool elapsed = [self showsMusic] && _brandedStyle.miniTime == TGBrandedMiniTimeElapsed;
+    NSInteger seconds = elapsed ? (NSInteger)(_currentStatus.duration * offset) : (NSInteger)ceil(MAX(0.0f, _currentStatus.duration * (1.0f - offset)));
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(seconds / 60), (long)(seconds % 60)];
+}
+
 - (void)layoutScrubbingIndicator
 {
     if (_brandedAppearance != nil)
     {
-        NSInteger remaining = (NSInteger)ceil(MAX(0.0f, _currentStatus.duration * (1.0f - MIN(1.0f, MAX(0.0f, _playbackOffset)))));
-        NSString *time = [NSString stringWithFormat:@"%ld:%02ld", (long)(remaining / 60), (long)(remaining % 60)];
+        NSString *time = [self brandedTimeText];
         if (![_remainingTimeLabel.text isEqualToString:time])
         {
             _remainingTimeLabel.text = time;
             [self setNeedsLayout];
         }
+        CGRect displayFrame = _brandedDisplayView.frame;
+        _scrubbingIndicator.frame = CGRectMake(displayFrame.origin.x + 12.0f, CGRectGetMaxY(displayFrame) - 5.0f, TGRetinaFloor(MAX(0.0f, displayFrame.size.width - 24.0f) * _playbackOffset), 1.5f);
         return;
     }
+    CGSize barSize = _minimizedBar.frame.size;
+    CGFloat indicatorWidth = TGRetinaFloor(barSize.width * _playbackOffset);
     CGFloat indicatorHeight = 2.0f - TGRetinaPixel;
-    _scrubbingIndicator.frame = CGRectMake(0.0f, 37.0f - indicatorHeight, TGRetinaFloor(_minimizedBar.frame.size.width *  _playbackOffset), indicatorHeight);
+    switch (_classicStyle.miniProgress)
+    {
+        case TGClassicMiniProgressTop:
+            _scrubbingIndicator.frame = CGRectMake(0.0f, 0.0f, indicatorWidth, indicatorHeight);
+            break;
+        case TGClassicMiniProgressFill:
+            _scrubbingIndicator.frame = CGRectMake(0.0f, 0.0f, indicatorWidth, barSize.height);
+            break;
+        case TGClassicMiniProgressBottom:
+        case TGClassicMiniProgressNone:
+            _scrubbingIndicator.frame = CGRectMake(0.0f, [self barHeight] - indicatorHeight, indicatorWidth, indicatorHeight);
+            break;
+    }
 }
 
 - (void)layoutSubviews
@@ -698,9 +993,17 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
             _minimizedButton.frame = _minimizedBar.bounds;
             return;
         }
-        CGRect displayFrame = CGRectMake(appearance.displayLeftInset, appearance.displayTopInset, MAX(0.0f, size.width - appearance.displayLeftInset - appearance.displayRightInset), 29.0f);
+        bool music = [self showsMusic];
+        CGFloat displayRightInset = music && _closeButton.hidden ? TGMusicPlayerBrandedHiddenCloseInset : appearance.displayRightInset;
+        if (!_nextButton.hidden)
+            displayRightInset += TGMusicPlayerBrandedNextWidth;
+        CGRect displayFrame = CGRectMake(appearance.displayLeftInset, appearance.displayTopInset, MAX(0.0f, size.width - appearance.displayLeftInset - displayRightInset), 29.0f);
+        _nextButton.frame = CGRectMake(CGRectGetMaxX(displayFrame), 0.0f, TGMusicPlayerBrandedNextWidth, size.height);
+        _nextButton.imageEdgeInsets = UIEdgeInsetsMake(appearance.controlTopInset * 2.0f + 16.0f - size.height, 0.0f, 0.0f, 0.0f);
+        _coverView.frame = CGRectMake(displayFrame.origin.x + 7.0f, displayFrame.origin.y + 5.0f, TGMusicPlayerBrandedCoverSide, TGMusicPlayerBrandedCoverSide);
+        _coverView.layer.cornerRadius = 2.0f;
         _brandedDisplayView.frame = displayFrame;
-        _brandedDisplayView.image = [theme.surfaceRenderer imageWithStyle:appearance.displaySurfaceStyle size:displayFrame.size bodyFrame:CGRectMake(0.0f, 0.0f, displayFrame.size.width, displayFrame.size.height)];
+        _brandedDisplayView.image = [theme.surfaceRenderer imageWithStyle:OGPlayerDisplaySurfaceStyle(appearance.displaySurfaceStyle, _brandedStyle.miniDisplay) size:displayFrame.size bodyFrame:CGRectMake(0.0f, 0.0f, displayFrame.size.width, displayFrame.size.height)];
         _minimizedButton.frame = displayFrame;
         _musicGlyphView.frame = CGRectMake(displayFrame.origin.x + 7.0f, appearance.controlTopInset, 16.0f, 16.0f);
         _playButton.frame = CGRectMake(0.0f, 0.0f, appearance.displayLeftInset, size.height);
@@ -716,7 +1019,10 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
         _remainingTimeLabel.frame = CGRectMake(CGRectGetMaxX(displayFrame) - 6.0f - timeWidth, displayFrame.origin.y + 7.0f, timeWidth, 15.0f);
         _rateButton.frame = conversation ? CGRectMake(CGRectGetMaxX(displayFrame) + 6.0f, displayFrame.origin.y, MAX(0.0f, _closeButton.frame.origin.x - CGRectGetMaxX(displayFrame) - 6.0f), displayFrame.size.height) : CGRectMake(_remainingTimeLabel.frame.origin.x - 28.0f, displayFrame.origin.y, 24.0f, displayFrame.size.height);
         CGFloat titleRight = conversation || _rateButton.hidden ? _remainingTimeLabel.frame.origin.x - 6.0f : _rateButton.frame.origin.x - 4.0f;
-        CGFloat titleInset = conversation && _currentStatus.item.isVoice ? 10.0f : 29.0f;
+        if (music && _remainingTimeLabel.hidden)
+            titleRight = CGRectGetMaxX(displayFrame) - 10.0f;
+        bool iconHidden = music ? _brandedStyle.miniIcon == TGBrandedMiniIconNone : conversation && _currentStatus.item.isVoice;
+        CGFloat titleInset = iconHidden ? 10.0f : (_coverView.hidden ? 29.0f : 32.0f);
         _titleLabel.frame = CGRectMake(displayFrame.origin.x + titleInset, displayFrame.origin.y + 7.0f, MAX(0.0f, titleRight - displayFrame.origin.x - titleInset), 15.0f);
         [self layoutScrubbingIndicator];
         return;
@@ -725,31 +1031,67 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
     bool current = [self usesCurrentGlass];
     self.backgroundColor = current ? [UIColor clearColor] : _presentation.pallete.navigationPanelBackgroundColor;
     
-    UIEdgeInsets margins = current ? [self currentMargins] : UIEdgeInsetsZero;
+    UIEdgeInsets margins = [self barMargins];
+    CGFloat barHeight = [self barHeight];
+    CGFloat buttonHeight = barHeight - 1.0f;
     CGFloat barWidth = MAX(0.0f, self.bounds.size.width - margins.left - margins.right);
-    _minimizedBar.frame = CGRectMake(margins.left, margins.top, barWidth, 37.0f);
+    _minimizedBar.frame = CGRectMake(margins.left, margins.top, barWidth, barHeight);
     _currentGlassView.frame = _minimizedBar.frame;
-    _currentGlassView.cornerRadius = 37.0f / 2.0f;
+    _currentGlassView.cornerRadius = [self barCornerRadius];
     _pluginGradient.frame = _minimizedBar.bounds;
     CGFloat separatorHeight = TGScreenPixel;
-    _minimizedBarStripe.frame = CGRectMake(0.0f, 37.0f - separatorHeight, barWidth, separatorHeight);
-    _closeButton.frame = CGRectMake(barWidth - 44.0f, TGRetinaPixel, 44.0f, 36.0f);
+    _minimizedBarStripe.frame = CGRectMake(0.0f, TGMusicPlayerBarHeight - separatorHeight, [self showsCard] ? self.bounds.size.width : barWidth, separatorHeight);
+    _closeButton.frame = CGRectMake(barWidth - 44.0f, TGRetinaPixel, 44.0f, buttonHeight);
     
-    CGFloat leadingInset = current ? 4.0f : 0.0f;
-    _pauseButton.frame = CGRectMake(leadingInset, 0.0f, 46.0f, 36.0f);
-    _playButton.frame = CGRectMake(leadingInset, 0.0f, 48.0f, 36.0f);
-    _rateButton.frame = CGRectMake(barWidth - 80.0f, 0.0f, 48.0f, 36.0f);
+    CGFloat leading = current ? 4.0f : 0.0f;
+    if (!_coverView.hidden)
+    {
+        CGFloat coverSide = barHeight - TGMusicPlayerCoverInset * 2.0f;
+        CGFloat coverX = [self barCornerRadius] > TGMusicPlayerGlassCardRadius ? 10.0f : 6.0f;
+        _coverView.frame = CGRectMake(coverX, TGMusicPlayerCoverInset, coverSide, coverSide);
+        _coverView.layer.cornerRadius = _classicStyle.miniCover == TGClassicMiniCoverRound ? coverSide / 2.0f : TGMusicPlayerCoverRadius;
+        leading = CGRectGetMaxX(_coverView.frame);
+    }
+    if (!_previousButton.hidden)
+    {
+        _previousButton.frame = CGRectMake(leading, 0.0f, TGMusicPlayerSkipWidth, buttonHeight);
+        leading += TGMusicPlayerSkipWidth;
+    }
+    _pauseButton.frame = CGRectMake(leading, 0.0f, 46.0f, buttonHeight);
+    _playButton.frame = CGRectMake(leading, 0.0f, 48.0f, buttonHeight);
+    leading += 46.0f;
+    if (!_nextButton.hidden)
+    {
+        _nextButton.frame = CGRectMake(leading, 0.0f, TGMusicPlayerSkipWidth, buttonHeight);
+        leading += TGMusicPlayerSkipWidth;
+    }
+    _rateButton.frame = CGRectMake(barWidth - 80.0f, 0.0f, 48.0f, buttonHeight);
     
-    CGFloat inset = _rateButton.hidden ? 54.0f : 82.0f;
-    CGFloat textWidth = MAX(0.0f, barWidth - 2.0f * inset);
+    bool music = [self showsMusic];
+    CGFloat controlsInset = _coverView.hidden && _previousButton.hidden && _nextButton.hidden ? 54.0f : leading + 6.0f;
+    CGFloat trailingInset = _closeButton.hidden ? 12.0f : 54.0f;
+    CGFloat textLeft = _rateButton.hidden ? controlsInset : 82.0f;
+    CGFloat textRight = _rateButton.hidden ? trailingInset : 82.0f;
+    if (!music || _classicStyle.miniAlign == 0)
+    {
+        CGFloat symmetricInset = MAX(textLeft, textRight);
+        if (barWidth - symmetricInset * 2.0f >= barWidth / 3.0f)
+        {
+            textLeft = symmetricInset;
+            textRight = symmetricInset;
+        }
+    }
+    CGFloat textWidth = MAX(0.0f, barWidth - textLeft - textRight);
     CGFloat titleHeight = ceil(OGPlatformFontLineHeight(_titleLabel.font));
     CGFloat performerHeight = ceil(OGPlatformFontLineHeight(_performerLabel.font));
     CGFloat textHeight = titleHeight + (_performerLabel.text.length == 0 ? 0.0f : performerHeight);
     CGFloat top = TGRetinaFloor((_minimizedBar.bounds.size.height - textHeight) / 2.0f);
-    _titleLabel.frame = CGRectMake(inset, top, textWidth, titleHeight);
-    _performerLabel.frame = CGRectMake(inset, top + titleHeight, textWidth, performerHeight);
+    _titleLabel.frame = CGRectMake(textLeft, top, textWidth, titleHeight);
+    _performerLabel.frame = CGRectMake(textLeft, top + titleHeight, textWidth, performerHeight);
 
-    _minimizedButton.frame = CGRectMake(44.0f, 0.0f, _minimizedBar.frame.size.width - 44.0f * 2.0f, _minimizedBar.frame.size.height);
+    CGFloat openLeft = _coverView.hidden ? 44.0f : 0.0f;
+    CGFloat openRight = _closeButton.hidden ? 0.0f : 44.0f;
+    _minimizedButton.frame = CGRectMake(openLeft, 0.0f, MAX(0.0f, barWidth - openLeft - openRight), barHeight);
     
     [self layoutScrubbingIndicator];
 }
@@ -767,6 +1109,16 @@ extern NSCache *TGPlayerPluginPaletteCache(void);
 - (void)playButtonPressed
 {
     [TGTelegraphInstance.musicPlayer controlPlay];
+}
+
+- (void)previousButtonPressed
+{
+    [TGTelegraphInstance.musicPlayer controlPrevious];
+}
+
+- (void)nextButtonPressed
+{
+    [TGTelegraphInstance.musicPlayer controlNext];
 }
 
 - (void)rateButtonPressed

@@ -108,10 +108,10 @@ CGFloat TGCollectionItemSwitchDescriptionWidth(CGFloat contentWidth)
     return contentWidth - (15.0f + inset) - (switchWidth + 20.0f) - 8.0f;
 }
 
-CGFloat TGCollectionItemVariantDescriptionWidth(CGFloat contentWidth, bool hasIcon)
+CGFloat TGCollectionItemVariantDescriptionWidth(CGFloat contentWidth, bool hasIcon, bool besideArrow)
 {
     CGFloat inset = TGCollectionItemDescriptionHorizontalInset();
-    return contentWidth - (hasIcon ? 59.0f : 15.0f) - 15.0f - inset * 2.0f;
+    return MAX(0.0f, contentWidth - (hasIcon ? 59.0f : 15.0f) - 15.0f - inset * 2.0f - (besideArrow ? 22.0f : 0.0f));
 }
 
 CGFloat TGCollectionItemSwitchHeightWithDescription(NSString *title, NSString *text, CGFloat contentWidth)
@@ -130,7 +130,7 @@ CGFloat TGCollectionItemVariantHeightWithDescription(NSString *title, NSString *
     CGFloat availableWidth = contentWidth - (hasIcon ? 59.0f : 15.0f) - 15.0f - inset * 2.0f - (hasArrow ? 22.0f : 0.0f);
     CGFloat titleHeight = TGCollectionItemTitleHeight(title, TGCollectionItemVariantTitleWidth(title, variant, availableWidth));
     CGFloat rowHeight = TGCollectionItemTitleRowHeight(titleHeight);
-    CGFloat textHeight = TGCollectionItemDescriptionTextHeight(text, TGCollectionItemVariantDescriptionWidth(contentWidth, hasIcon));
+    CGFloat textHeight = TGCollectionItemDescriptionTextHeight(text, TGCollectionItemVariantDescriptionWidth(contentWidth, hasIcon, hasArrow && variant.length == 0));
     if (textHeight <= 0.0f)
         return rowHeight;
     return rowHeight - OGInterfaceMetric(44.0f) + TGCollectionItemDescriptionVariantTop + textHeight + TGCollectionItemDescriptionBottom;

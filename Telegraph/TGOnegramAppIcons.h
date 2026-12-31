@@ -3,7 +3,8 @@
 typedef enum {
     TGOnegramAppIconSwitchingUnavailable = 0,
     TGOnegramAppIconSwitchingNative = 1,
-    TGOnegramAppIconSwitchingRewrite = 2
+    TGOnegramAppIconSwitchingRewrite = 2,
+    TGOnegramAppIconSwitchingLive = 3
 } TGOnegramAppIconSwitching;
 
 @interface TGOnegramAppIcon : NSObject
@@ -24,7 +25,7 @@ typedef enum {
 + (NSArray *)iconGroups;
 + (TGOnegramAppIcon *)currentIcon;
 + (TGOnegramAppIconSwitching)switching;
-+ (void)selectIcon:(TGOnegramAppIcon *)icon completion:(void (^)(bool succeeded))completion;
++ (void)selectIcon:(TGOnegramAppIcon *)icon completion:(void (^)(bool succeeded, bool homeScreenUpdated))completion;
 + (void)restoreSelectedIconIfNeeded;
 + (bool)canRestartHomeScreen;
 + (void)restartHomeScreen;

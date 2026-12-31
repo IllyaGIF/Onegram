@@ -13,15 +13,23 @@ static int64_t OGCompatUnsignedPeerId(int64_t peerId)
 typedef struct {
     int32_t constructor;
     int64_t value;
+    bool hasPeerId;
     bool hasAccessHash;
 } OGCompatPeerWireForm;
 
 static OGCompatPeerWireForm OGCompatPeerWireFormForType(int32_t peerType, int64_t peerId)
 {
     OGCompatPeerWireForm form;
+    form.hasPeerId = true;
     form.hasAccessHash = true;
     switch (peerType)
     {
+        case TLInputPeerPhotoSelfPeerType:
+            form.constructor = (int32_t)0x7da07ec9U;
+            form.value = 0;
+            form.hasPeerId = false;
+            form.hasAccessHash = false;
+            break;
         case 2:
             form.constructor = (int32_t)0x35a95cb9U;
             form.value = llabs(peerId);
@@ -151,7 +159,8 @@ static void OGCompatWriteThumbnailLocation(NSOutputStream *os, int64_t objectId,
 
     [stream writeInt32:self.big ? 1 : 0];
     [stream writeInt32:form.constructor];
-    [stream writeInt64:form.value];
+    if (form.hasPeerId)
+        [stream writeInt64:form.value];
     if (form.hasAccessHash)
         [stream writeInt64:self.access_hash];
     [stream writeInt64:self.photo_id];

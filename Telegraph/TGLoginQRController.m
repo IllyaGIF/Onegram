@@ -43,7 +43,7 @@ static NSString *TGLoginQRBase64Url(NSData *data)
     UILabel *_titleLabel;
     UIView *_codeContainerView;
     UIImageView *_codeImageView;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     UILabel *_statusLabel;
     NSArray *_stepBadgeViews;
     NSArray *_stepLabels;
@@ -132,7 +132,7 @@ static NSString *TGLoginQRBase64Url(NSData *data)
     _codeImageView.alpha = 0.0f;
     [_codeContainerView addSubview:_codeImageView];
     
-    _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     _activityIndicator.hidesWhenStopped = true;
     [_activityIndicator startAnimating];
     [_codeContainerView addSubview:_activityIndicator];

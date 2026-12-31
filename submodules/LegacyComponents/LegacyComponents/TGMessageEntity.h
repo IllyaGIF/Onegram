@@ -26,6 +26,15 @@
 
 @end
 
+@interface TGMessageEntityFormattedDate : TGMessageEntity
+
+@property (nonatomic, readonly) int32_t date;
+@property (nonatomic, readonly) int32_t formatFlags;
+
+- (instancetype)initWithRange:(NSRange)range date:(int32_t)date formatFlags:(int32_t)formatFlags;
+
+@end
+
 @interface TGMessageEntityCustomEmoji : TGMessageEntity
 
 @property (nonatomic, readonly) int64_t documentId;

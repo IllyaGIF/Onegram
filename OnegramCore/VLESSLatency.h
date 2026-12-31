@@ -8,6 +8,7 @@ extern NSString * const VLESSLatencyDidChangeNotification;
 
 - (void)updateLines:(NSArray *)lines checkedLines:(NSArray *)checkedLines;
 - (NSNumber *)latencyForLine:(NSString *)line;
+- (NSNumber *)responseForLine:(NSString *)line;
 - (NSString *)failureForLine:(NSString *)line;
 - (BOOL)isTestingLine:(NSString *)line;
 

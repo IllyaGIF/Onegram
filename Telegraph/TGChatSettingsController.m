@@ -21,6 +21,7 @@
 
 #import "TGTelegraphConversationMessageAssetsSource.h"
 #import "TGAppDelegate.h"
+#import "TGOnegramSettings.h"
 #import "../submodules/LegacyComponents/LegacyComponents/ActionStage.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGProgressWindow.h"
@@ -44,6 +45,10 @@
 #import "TGCustomActionSheet.h"
 
 #import "TGDatabase.h"
+#import "TGTLDynamic.h"
+#import "TGPrivacySignals.h"
+#import "TGAgeVerification.h"
+#import "TGPrivacyInterface.h"
 
 @interface TGChatSettingsController () <TGTextSizeControllerDelegate>
 {
@@ -61,11 +66,18 @@
     TGVariantCollectionItem *_autosavePhotosItem;
     TGSwitchCollectionItem *_saveEditedPhotosItem;
     TGSwitchCollectionItem *_autoPlayAnimationsItem;
+    TGSwitchCollectionItem *_raiseToListenItem;
+    TGSwitchCollectionItem *_raiseToRecordItem;
+    TGSwitchCollectionItem *_pauseMusicItem;
+    TGSwitchCollectionItem *_openStreetMapItem;
     TGVariantCollectionItem *_useLessDataItem;
     
     TGVariantCollectionItem *_useProxyItem;
     
     TGProgressWindow *_progressWindow;
+    
+    TGSwitchCollectionItem *_sensitiveContentItem;
+    SMetaDisposable *_sensitiveContentDisposable;
     
     MTSocksProxySettings *_proxySettings;
 }
@@ -150,13 +162,40 @@
         ]];
         [self.menuSections addSection:callsSection];
         
+        _pauseMusicItem = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.PauseMusicOnRecording") isOn:[TGOnegramSettings boolForKey:TGOnegramSettingPauseMusicOnRecording]];
+        _pauseMusicItem.interfaceHandle = _actionHandle;
+        
         TGCollectionMenuSection *otherSection = [[TGCollectionMenuSection alloc] initWithItems:@[
             [[TGHeaderCollectionItem alloc] initWithTitle:TGLocalized(@"ChatSettings.Other")],
             _autosavePhotosItem,
             _saveEditedPhotosItem,
+            _pauseMusicItem,
             _autoPlayAnimationsItem
         ]];
         [self.menuSections addSection:otherSection];
+        
+        if (iosMajorVersion() < 7)
+        {
+            _openStreetMapItem = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.OpenStreetMap") isOn:[TGOnegramSettings boolForKey:TGOnegramSettingOpenStreetMap]];
+            _openStreetMapItem.interfaceHandle = _actionHandle;
+            [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
+                _openStreetMapItem,
+                [[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"Settings.OpenStreetMapInfo")]
+            ]]];
+        }
+        
+        if (!TGIsPad() && iosMajorVersion() >= 8)
+        {
+            _raiseToListenItem = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.RaiseToListen") isOn:[TGOnegramSettings boolForKey:TGOnegramSettingRaiseToListen]];
+            _raiseToListenItem.interfaceHandle = _actionHandle;
+            _raiseToRecordItem = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.RaiseToRecord") isOn:[TGOnegramSettings boolForKey:TGOnegramSettingRaiseToRecord]];
+            _raiseToRecordItem.interfaceHandle = _actionHandle;
+            [self.menuSections addSection:[[TGCollectionMenuSection alloc] initWithItems:@[
+                _raiseToListenItem,
+                _raiseToRecordItem,
+                [[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"Settings.RaiseToListenInfo")]
+            ]]];
+        }
         
         _proxySettings = [[TGTelegramNetworking instance] context].apiEnvironment.socksProxySettings;
         NSString *proxyType = TGLocalized(@"GroupInfo.SharedMediaNone");
@@ -175,6 +214,8 @@
         ]];
         [self.menuSections addSection:proxySection];
         
+        [self loadSensitiveContentSetting];
+        
         self.navigationItem.backBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TGLocalized(@"Common.Back") style:UIBarButtonItemStylePlain target:self action:@selector(backPressed)];
     }
     return self;
@@ -184,6 +225,72 @@
 {
     [_actionHandle reset];
     [ActionStageInstance() removeWatcher:self];
+    [_sensitiveContentDisposable dispose];
+}
+
+#pragma mark -
+
+- (void)loadSensitiveContentSetting
+{
+    _sensitiveContentDisposable = [[SMetaDisposable alloc] init];
+    __weak TGChatSettingsController *weakSelf = self;
+    [_sensitiveContentDisposable setDisposable:[[[TGPrivacySignals contentSettings] deliverOn:[SQueue mainQueue]] startWithNext:^(TGTLDynamicObject *settings)
+    {
+        __strong TGChatSettingsController *strongSelf = weakSelf;
+        bool enabled = [settings flag:@"sensitive_enabled"];
+        if (strongSelf != nil && [settings flag:@"sensitive_can_change"] && (enabled || [TGAgeVerification isRequired]))
+            [strongSelf addSensitiveContentSectionEnabled:enabled];
+    }]];
+}
+
+- (void)addSensitiveContentSectionEnabled:(bool)enabled
+{
+    __weak TGChatSettingsController *weakSelf = self;
+    _sensitiveContentItem = [[TGSwitchCollectionItem alloc] initWithTitle:TGLocalized(@"Settings.SensitiveContent") isOn:enabled];
+    _sensitiveContentItem.toggled = ^(bool value, __unused TGSwitchCollectionItem *item)
+    {
+        __strong TGChatSettingsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf sensitiveContentToggled:value];
+    };
+    TGCollectionMenuSection *section = [[TGCollectionMenuSection alloc] initWithItems:@[_sensitiveContentItem, [[TGCommentCollectionItem alloc] initWithText:TGLocalized(@"Settings.SensitiveContentInfo")]]];
+    [self.menuSections insertSection:section atIndex:self.menuSections.sections.count - 1];
+    [self.collectionView reloadData];
+}
+
+- (void)sensitiveContentToggled:(bool)enabled
+{
+    if (!enabled)
+    {
+        [self saveSensitiveContentEnabled:false];
+        return;
+    }
+    [_sensitiveContentItem setIsOn:false animated:true];
+    __weak TGChatSettingsController *weakSelf = self;
+    void (^enable)(void) = ^
+    {
+        __strong TGChatSettingsController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf->_sensitiveContentItem setIsOn:true animated:true];
+        [strongSelf saveSensitiveContentEnabled:true];
+    };
+    if ([TGAgeVerification isRequired])
+        [TGAgeVerification verifyFromController:self completion:enable];
+    else
+        [TGPrivacyInterface confirmWithTitle:TGLocalized(@"SensitiveContent.Enable.Title") text:TGLocalized(@"SensitiveContent.Enable.Text") action:TGLocalized(@"SensitiveContent.Enable.Confirm") destructive:false completion:enable];
+}
+
+- (void)saveSensitiveContentEnabled:(bool)enabled
+{
+    __weak TGChatSettingsController *weakSelf = self;
+    [_sensitiveContentDisposable setDisposable:[[[TGPrivacySignals setSensitiveContentEnabled:enabled] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(__unused id error)
+    {
+        __strong TGChatSettingsController *strongSelf = weakSelf;
+        if (strongSelf != nil)
+            [strongSelf->_sensitiveContentItem setIsOn:!enabled animated:true];
+        [TGPrivacyInterface presentSaveError];
+    } completed:nil]];
 }
 
 #pragma mark -
@@ -221,6 +328,14 @@
             TGAppDelegateInstance.saveEditedPhotos = switchItem.isOn;
             [TGAppDelegateInstance saveSettings];
         }
+        else if (switchItem == _pauseMusicItem)
+            [TGOnegramSettings setBool:switchItem.isOn forKey:TGOnegramSettingPauseMusicOnRecording];
+        else if (switchItem == _openStreetMapItem)
+            [TGOnegramSettings setBool:switchItem.isOn forKey:TGOnegramSettingOpenStreetMap];
+        else if (switchItem == _raiseToListenItem)
+            [TGOnegramSettings setBool:switchItem.isOn forKey:TGOnegramSettingRaiseToListen];
+        else if (switchItem == _raiseToRecordItem)
+            [TGOnegramSettings setBool:switchItem.isOn forKey:TGOnegramSettingRaiseToRecord];
         else if (switchItem == _autoPlayAnimationsItem)
         {
             TGAppDelegateInstance.autoPlayAnimations = switchItem.isOn;

@@ -26,6 +26,8 @@
 #import "TGPresentation.h"
 #import "TGCommunitySignals.h"
 #import "TGPollSignals.h"
+#import "TGStructuredServiceMessage.h"
+#import "TGCopyProtection.h"
 #import "TGPaidMessagesSignals.h"
 #import "TGGroupCallServiceMessage.h"
 #import "TGModernButtonViewModel.h"
@@ -1982,11 +1984,47 @@ static TGUser *findUserInArray(int64_t uid, NSArray *array)
             }
             break;
         }
+        case TGMessageActionTodoCompletions:
+        case TGMessageActionTodoTasksAppended:
+        case TGMessageActionGiveawayLaunched:
+        case TGMessageActionGiveawayFinished:
+        case TGMessageActionChatThemeChanged:
+        case TGMessageActionChatWallpaperChanged:
+        case TGMessageActionSuggestedPostApproval:
+        case TGMessageActionSuggestedPostSuccess:
+        case TGMessageActionSuggestedPostRefund:
+        {
+            for (id attachment in message.mediaAttachments)
+            {
+                if ([attachment isKindOfClass:[TGReplyMessageMediaAttachment class]])
+                    _navigateToMessageId = ((TGReplyMessageMediaAttachment *)attachment).replyMessageId;
+            }
+            NSArray *boldRanges = nil;
+            actionText = [TGStructuredServiceMessage textForAction:actionMedia attachments:message.mediaAttachments peerId:message.cid outgoing:message.outgoing authorName:authorTitle boldRanges:&boldRanges];
+            NSArray *fontAttributes = [[NSArray alloc] initWithObjects:(__bridge id)[[TGTelegraphConversationMessageAssetsSource instance] messageActionTitleBoldFont], (__bridge NSString *)kCTFontAttributeName, nil];
+            NSMutableArray *boldAttributes = [[NSMutableArray alloc] init];
+            for (NSValue *nRange in boldRanges)
+            {
+                NSRange range = [nRange rangeValue];
+                [boldAttributes addObject:[[NSValue alloc] initWithBytes:&range objCType:@encode(NSRange)]];
+                [boldAttributes addObject:fontAttributes];
+                if (authorUid != 0 && authorTitle.length != 0 && range.location == 0 && [[actionText substringWithRange:range] isEqualToString:authorTitle])
+                    textCheckingResults = [[NSArray alloc] initWithObjects:[NSTextCheckingResult linkCheckingResultWithRange:range URL:[[NSURL alloc] initWithString:[[NSString alloc] initWithFormat:@"tg-user://%lld", authorUid]]], nil];
+            }
+            additionalAttributes = boldAttributes;
+            break;
+        }
         case TGMessageActionPaidMessagesRefunded:
         case TGMessageActionPollAnswerAdded:
         case TGMessageActionPollAnswerRemoved:
         {
             actionText = [TGPollSignals serviceTextForAction:actionMedia outgoing:message.outgoing authorName:authorTitle];
+            break;
+        }
+        case TGMessageActionCopyProtectionToggle:
+        case TGMessageActionCopyProtectionRequest:
+        {
+            actionText = [TGCopyProtection serviceTextForAction:actionMedia outgoing:message.outgoing peerId:message.cid];
             break;
         }
         case TGMessageActionPaidMessagesPrice:

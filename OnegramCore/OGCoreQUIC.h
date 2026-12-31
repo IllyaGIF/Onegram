@@ -37,6 +37,8 @@ typedef struct {
     size_t peerPublicKeyLength;
     int offerSecp256r1;
     size_t connectionIDLength;
+    int omitServerName;
+    uint64_t peerStreamLimit;
 } OGQUICOptions;
 
 typedef struct OGQUICConnection OGQUICConnection;
@@ -47,11 +49,14 @@ int OGQUICConnectionReceive(OGQUICConnection *connection, const uint8_t *datagra
 size_t OGQUICConnectionSend(OGQUICConnection *connection, uint8_t *out, size_t capacity, uint64_t now);
 uint64_t OGQUICConnectionTimeout(const OGQUICConnection *connection);
 void OGQUICConnectionHandleTimeout(OGQUICConnection *connection, uint64_t now);
+void OGQUICConnectionSetBandwidth(OGQUICConnection *connection, uint64_t fixedRate, uint64_t rateLimit);
 int OGQUICConnectionState(const OGQUICConnection *connection);
 const char *OGQUICConnectionError(const OGQUICConnection *connection);
 int OGQUICConnectionPeerCloseError(const OGQUICConnection *connection, uint64_t *error);
 int OGQUICConnectionPeerCertificateHash(const OGQUICConnection *connection, uint8_t out[32]);
 int OGQUICConnectionCertificateChanged(const OGQUICConnection *connection);
+int OGQUICConnectionExportKeyingMaterial(const OGQUICConnection *connection, const uint8_t *label, size_t labelLength,
+                                         const uint8_t *context, size_t contextLength, uint8_t *out, size_t length);
 void OGQUICConnectionClose(OGQUICConnection *connection, uint64_t error, const char *reason);
 
 int64_t OGQUICStreamOpen(OGQUICConnection *connection, int bidirectional);
@@ -65,6 +70,8 @@ int OGQUICStreamExists(OGQUICConnection *connection, int64_t stream);
 int OGQUICDatagramSend(OGQUICConnection *connection, const uint8_t *bytes, size_t length);
 size_t OGQUICDatagramReceive(OGQUICConnection *connection, uint8_t *bytes, size_t capacity);
 size_t OGQUICDatagramMaximum(const OGQUICConnection *connection);
+size_t OGQUICDatagramRoom(const OGQUICConnection *connection);
+size_t OGQUICDatagramsQueued(const OGQUICConnection *connection);
 
 #ifdef __cplusplus
 }

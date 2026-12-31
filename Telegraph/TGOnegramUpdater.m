@@ -1,4 +1,5 @@
 #import "TGOnegramUpdater.h"
+#import "TGCrashReportCenter.h"
 
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -7,6 +8,7 @@
 #import "../OnegramCore/OGCoreHTTPSFetch.h"
 #import "../OnegramCore/OGCoreJSON.h"
 #import "../OnegramRuntime/OGPackageInstaller.h"
+#import "../OnegramRuntime/OGRelauncher.h"
 #import "../OnegramRuntime/OGUpdateArchive.h"
 #import "../OnegramPlatform/OGPlatformUIKit.h"
 
@@ -23,7 +25,11 @@ extern char **environ;
 NSString *const TGOnegramUpdaterStateChangedNotification = @"TGOnegramUpdaterStateChangedNotification";
 
 static NSString *const TGOnegramUpdaterRepository = @"IllyaGIF/Onegram";
-static NSString *const TGOnegramUpdaterUniversalMarker = @"armv6-armv7-arm64";
+static NSString *const TGOnegramUpdaterArchitectureKey = @"OGOnegramBuildArchitecture";
+static NSString *const TGOnegramUpdaterStandardPackage = @"onegram";
+static NSString *const TGOnegramUpdaterClassicPackage = @"onegramclassic";
+static NSString *const TGOnegramUpdaterArmv7Package = @"onegramarmv7";
+static NSString *const TGOnegramUpdaterUniversalPackage = @"onegramarmv6armv7arm64";
 static NSString *const TGOnegramUpdaterLastCheckKey = @"TGOnegramUpdaterLastCheck";
 static NSString *const TGOnegramUpdaterStagingName = @".onegram-update";
 static NSString *const TGOnegramUpdaterPackageName = @"onegram-update.ipa";
@@ -74,6 +80,27 @@ static NSComparisonResult TGOnegramUpdaterCompareVersions(NSArray *lhs, NSArray 
             return left < right ? NSOrderedAscending : NSOrderedDescending;
     }
     return NSOrderedSame;
+}
+
+static NSArray *TGOnegramUpdaterPreferredPackages(void)
+{
+    if (iosMajorVersion() >= 11)
+        return @[TGOnegramUpdaterStandardPackage, TGOnegramUpdaterClassicPackage, TGOnegramUpdaterUniversalPackage];
+    NSString *architecture = [[NSBundle mainBundle] objectForInfoDictionaryKey:TGOnegramUpdaterArchitectureKey];
+    if (![architecture isKindOfClass:[NSString class]])
+        architecture = @"";
+    if ([architecture isEqualToString:@"armv7+arm64"])
+        return @[TGOnegramUpdaterStandardPackage, TGOnegramUpdaterClassicPackage, TGOnegramUpdaterUniversalPackage];
+    if ([architecture isEqualToString:@"armv7"])
+        return @[TGOnegramUpdaterArmv7Package, TGOnegramUpdaterClassicPackage, TGOnegramUpdaterUniversalPackage];
+    return @[TGOnegramUpdaterClassicPackage, TGOnegramUpdaterUniversalPackage];
+}
+
+static NSString *TGOnegramUpdaterPackageIdentifier(NSString *fileName)
+{
+    NSCharacterSet *separators = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
+    NSArray *words = [[[fileName stringByDeletingPathExtension] lowercaseString] componentsSeparatedByCharactersInSet:separators];
+    return [words componentsJoinedByString:@""];
 }
 
 static bool TGOnegramUpdaterHostIsTrusted(NSString *host)
@@ -151,22 +178,23 @@ static NSData *TGOnegramUpdaterDigestFromChecksumText(NSData *data)
             assetsByName[name] = asset;
     }
 
+    NSArray *preferredPackages = TGOnegramUpdaterPreferredPackages();
+    NSUInteger bestRank = preferredPackages.count;
     NSDictionary *package = nil;
     NSDictionary *checksum = nil;
-    for (NSString *name in [[assetsByName allKeys] sortedArrayUsingSelector:@selector(compare:)])
+    for (NSString *name in assetsByName)
     {
         if (![[[name pathExtension] lowercaseString] isEqualToString:@"ipa"])
             continue;
         NSDictionary *candidateChecksum = assetsByName[[name stringByAppendingString:@".sha256"]];
         if (candidateChecksum == nil)
             continue;
-        bool universal = [name rangeOfString:TGOnegramUpdaterUniversalMarker].location != NSNotFound;
-        if (package == nil || universal)
+        NSUInteger rank = [preferredPackages indexOfObject:TGOnegramUpdaterPackageIdentifier(name)];
+        if (rank < bestRank)
         {
+            bestRank = rank;
             package = assetsByName[name];
             checksum = candidateChecksum;
-            if (universal)
-                break;
         }
     }
     if (package == nil)
@@ -292,6 +320,13 @@ static int TGOnegramUpdaterTransferReceive(void *context, const uint8_t *bytes, 
         id lastCheck = [[NSUserDefaults standardUserDefaults] objectForKey:TGOnegramUpdaterLastCheckKey];
         _lastCheckDate = [lastCheck isKindOfClass:[NSDate class]] ? lastCheck : nil;
         unlink([[NSTemporaryDirectory() stringByAppendingPathComponent:TGOnegramUpdaterPackageName] fileSystemRepresentation]);
+        dispatch_async(_queue, ^
+        {
+            [OGUpdateArchive removeItemAtPath:[[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:TGOnegramUpdaterStagingName]];
+        });
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserver:self selector:@selector(applicationDidEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [center addObserver:self selector:@selector(applicationWillEnterForeground) name:UIApplicationWillEnterForegroundNotification object:nil];
     }
     return self;
 }
@@ -326,14 +361,20 @@ static int TGOnegramUpdaterTransferReceive(void *context, const uint8_t *bytes, 
     return access([[[NSBundle mainBundle] bundlePath] fileSystemRepresentation], W_OK | X_OK) == 0;
 }
 
+- (bool)isManagedByPackageManager
+{
+    NSString *containerName = [[[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent] lastPathComponent];
+    return [containerName isEqualToString:@"Applications"];
+}
+
 - (bool)usesSystemInstaller
 {
-    return ![self canInstallInPlace] && [OGPackageInstaller isAvailable];
+    return ![self canInstallInPlace] && ![self isManagedByPackageManager] && [OGPackageInstaller isAvailable];
 }
 
 - (bool)canInstall
 {
-    return [self canInstallInPlace] || [OGPackageInstaller isAvailable];
+    return [self canInstallInPlace] || [self usesSystemInstaller];
 }
 
 - (bool)canCancel
@@ -518,6 +559,7 @@ static int TGOnegramUpdaterTransferReceive(void *context, const uint8_t *bytes, 
                 {
                     _progress = 1.0f;
                     [self setState:TGOnegramUpdaterStateInstalled error:TGOnegramUpdaterErrorNone];
+                    [self finishInstallationInBackground];
                 }
                 else if (cancelled)
                     [self setState:TGOnegramUpdaterStateAvailable error:TGOnegramUpdaterErrorNone];
@@ -527,6 +569,51 @@ static int TGOnegramUpdaterTransferReceive(void *context, const uint8_t *bytes, 
             });
         });
     });
+}
+
+- (void)finishInstallationInBackground
+{
+    if (![self canInstallInPlace])
+        return;
+    if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground)
+        [self finishInstallation];
+    else
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(finishInstallation) name:UIApplicationDidEnterBackgroundNotification object:nil];
+}
+
+- (void)applicationDidEnterBackground
+{
+    [OGRelauncher setApplicationActive:false];
+}
+
+- (void)applicationWillEnterForeground
+{
+    [OGRelauncher setApplicationActive:true];
+}
+
+- (bool)prepareRelaunchWaitingForReplacement:(bool)waitsForReplacement
+{
+    if (![OGRelauncher prepareWaitingForReplacement:waitsForReplacement])
+    {
+        TGLog(@"UPDATE relaunch.unavailable");
+        return false;
+    }
+    [OGRelauncher setApplicationActive:[UIApplication sharedApplication].applicationState != UIApplicationStateBackground];
+    return true;
+}
+
+- (void)restart
+{
+    if (![OGRelauncher isPrepared])
+        [self prepareRelaunchWaitingForReplacement:false];
+    [self finishInstallation];
+}
+
+- (void)finishInstallation
+{
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    [TGCrashReportCenter prepareForExpectedTermination];
+    _exit(0);
 }
 
 - (TGOnegramUpdaterError)errorForArchiveStatus:(OGUpdateArchiveStatus)status
@@ -630,7 +717,7 @@ static int TGOnegramUpdaterTransferReceive(void *context, const uint8_t *bytes, 
 {
     if ([self canInstallInPlace])
         return [self performInPlaceInstallationOfRelease:release];
-    if ([OGPackageInstaller isAvailable])
+    if ([self usesSystemInstaller])
         return [self performSystemInstallationOfRelease:release];
     return TGOnegramUpdaterErrorNotWritable;
 }
@@ -656,12 +743,20 @@ static int TGOnegramUpdaterTransferReceive(void *context, const uint8_t *bytes, 
             [self setState:TGOnegramUpdaterStateInstalling error:TGOnegramUpdaterErrorNone];
     });
 
+    dispatch_sync(dispatch_get_main_queue(), ^
+    {
+        [self prepareRelaunchWaitingForReplacement:true];
+    });
     NSError *installError = nil;
     bool installed = [OGPackageInstaller installPackageAtPath:packagePath bundleIdentifier:[[NSBundle mainBundle] bundleIdentifier] progress:nil error:&installError];
     unlink([packagePath fileSystemRepresentation]);
     if (!installed)
     {
         TGLog(@"UPDATE system.install.failed error=%@", installError);
+        dispatch_sync(dispatch_get_main_queue(), ^
+        {
+            [OGRelauncher cancel];
+        });
         return TGOnegramUpdaterErrorInstall;
     }
     return TGOnegramUpdaterErrorNone;

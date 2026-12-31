@@ -13,6 +13,8 @@
 @property (nonatomic, copy) void (^returned)();
 
 - (void)setReturnKeyType:(UIReturnKeyType)returnKeyType;
++ (UIFont *)font;
++ (CGFloat)textHorizontalPadding;
 + (CGRect)textViewFrameForBounds:(CGRect)bounds insets:(UIEdgeInsets)insets safeAreaInset:(UIEdgeInsets)safeAreaInset showRemainingCount:(bool)showRemainingCount;
 + (CGFloat)heightForText:(NSString *)text textViewWidth:(CGFloat)textViewWidth;
 

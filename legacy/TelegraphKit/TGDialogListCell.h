@@ -90,6 +90,8 @@
 @property (nonatomic) bool hasExplicitContent;
 
 @property (nonatomic) bool isLastCell;
+
+- (void)setIsFirstCard:(bool)isFirstCard isLastCard:(bool)isLastCard;
 @property (nonatomic) bool disableActions;
 
 @property (nonatomic) int isSavedMessages;
@@ -151,6 +153,7 @@
 - (UIView *)avatarSnapshotView;
 - (CGRect)avatarFrame;
 - (CGRect)textContentFrame;
+- (CGRect)avatarContentFrame;
 - (CGRect)pluginDecorationAvatarRect;
 - (CGRect)pluginDecorationNameRect;
 - (void)setPluginDecorationNameColor:(UIColor *)color gradient:(NSArray *)gradient;

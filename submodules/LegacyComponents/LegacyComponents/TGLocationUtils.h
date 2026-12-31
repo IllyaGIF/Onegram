@@ -12,6 +12,7 @@
 + (NSString *)stringFromAccuracy:(CLLocationAccuracy)accuracy;
 
 + (NSString *)stringForCoordinate:(CLLocationCoordinate2D)coordinate;
++ (void)copyCoordinate:(CLLocationCoordinate2D)coordinate;
 
 @end
 

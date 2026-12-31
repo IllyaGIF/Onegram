@@ -678,7 +678,9 @@ void OGCoreH2Close(OGCoreH2Connection *connection, int32_t streamID)
         uint8_t code[4] = {0, 0, 0, 8};
         OGCoreH2WriteFrame(connection, OGCoreH2FrameReset, 0, streamID, code, 4);
     }
+    size_t unread = stream->end - stream->start;
     OGCoreH2Remove(connection, stream);
+    if (unread) OGCoreH2Acknowledge(connection, NULL, unread);
 }
 
 int OGCoreH2Pending(OGCoreH2Connection *connection)

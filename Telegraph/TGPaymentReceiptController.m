@@ -42,7 +42,7 @@
     UIView *_payButtonContainer;
     TGModernButton *_payButton;
     
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 }
 
 @end
@@ -125,7 +125,7 @@
     [super loadView];
     
     if (_receipt == nil) {
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         [self.view addSubview:_activityIndicator];
         [_activityIndicator startAnimating];
     }

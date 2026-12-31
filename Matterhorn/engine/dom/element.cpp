@@ -4,18 +4,6 @@
 
 namespace mh::dom {
 
-Node* treeRoot(Node* node)
-{
-    while (node && node->parent)
-        node = node->parent;
-    return node;
-}
-
-Element* shadowHost(Node* node)
-{
-    return node && node->type == LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT ? static_cast<Element*>(node->user) : nullptr;
-}
-
 Node* shadowRoot(Element* element)
 {
     const ElementData* entry = data(element);
@@ -55,15 +43,6 @@ Node* shadowIncludingRoot(Node* node)
     while (Element* host = shadowHost(node = treeRoot(node)))
         node = asNode(host);
     return node;
-}
-
-Node* nextInTree(Node* root, Node* node)
-{
-    if (node->first_child)
-        return node->first_child;
-    while (node != root && !node->next)
-        node = node->parent;
-    return node == root ? nullptr : node->next;
 }
 
 namespace {
@@ -180,6 +159,82 @@ Node* nextRenderedChild(Node* parent, Node* child)
     return child->next;
 }
 
+static StringView nextPiece(StringView text, usize& position, bool (*separates)(char))
+{
+    while (position < text.length() && separates(text[position]))
+        ++position;
+    const usize start = position;
+    while (position < text.length() && !separates(text[position]))
+        ++position;
+    return text.substring(start, position - start);
+}
+
+static bool separatesNames(char value)
+{
+    return isAsciiWhitespace(value);
+}
+
+static bool separatesMappings(char value)
+{
+    return value == ',';
+}
+
+static void addName(Vector<StringView, Pool::Dom>& names, StringView name)
+{
+    for (const StringView known : names) {
+        if (known == name)
+            return;
+    }
+    names.push(name);
+}
+
+static void forwardParts(Element* host, const Vector<StringView, Pool::Dom>& inner, Vector<StringView, Pool::Dom>& outer)
+{
+    const StringView mappings = attribute(host, "exportparts");
+    for (usize position = 0; position < mappings.length();) {
+        const StringView mapping = nextPiece(mappings, position, separatesMappings);
+        const usize colon = mapping.find(':');
+        const bool renames = colon != StringView::kNotFound;
+        const StringView source = (renames ? mapping.substring(0, colon) : mapping).trimmedAsciiWhitespace();
+        const StringView exposed = renames ? mapping.substring(colon + 1).trimmedAsciiWhitespace() : source;
+        if (source.isEmpty() || exposed.isEmpty() || exposed.find(':') != StringView::kNotFound)
+            continue;
+        for (const StringView name : inner) {
+            if (name == source) {
+                addName(outer, exposed);
+                break;
+            }
+        }
+    }
+}
+
+bool exposesPart(Element* element, StringView name, const Element* outermost)
+{
+    Element* host = shadowHost(treeRoot(asNode(element)));
+    if (!host)
+        return false;
+    Vector<StringView, Pool::Dom> names;
+    const StringView own = attribute(element, "part");
+    for (usize position = 0; position < own.length();) {
+        const StringView piece = nextPiece(own, position, separatesNames);
+        if (!piece.isEmpty())
+            addName(names, piece);
+    }
+    while (host != outermost && !names.isEmpty()) {
+        Vector<StringView, Pool::Dom> outer;
+        forwardParts(host, names, outer);
+        names = move(outer);
+        host = shadowHost(treeRoot(asNode(host)));
+        if (!host)
+            return false;
+    }
+    for (const StringView exposed : names) {
+        if (exposed == name)
+            return true;
+    }
+    return false;
+}
+
 Element* parentElement(Element* element)
 {
     Node* parent = element->node.parent;
@@ -213,6 +268,33 @@ Element* nextElementSibling(Element* element)
     return nullptr;
 }
 
+Element* detailsSummary(Element* details)
+{
+    for (Element* child = firstElementChild(asNode(details)); child; child = nextElementSibling(child)) {
+        if (isHtml(child) && tagId(child) == LXB_TAG_SUMMARY)
+            return child;
+    }
+    return nullptr;
+}
+
+static bool isDetails(const Element* element)
+{
+    return element && isHtml(element) && tagId(element) == LXB_TAG_DETAILS;
+}
+
+bool isDetailsSummary(Element* element)
+{
+    if (!isHtml(element) || tagId(element) != LXB_TAG_SUMMARY)
+        return false;
+    Element* parent = parentElement(element);
+    return isDetails(parent) && detailsSummary(parent) == element;
+}
+
+bool hasImplicitSummary(Element* element)
+{
+    return isDetails(element) && !detailsSummary(element);
+}
+
 Element* previousElementSibling(Element* element)
 {
     for (Node* sibling = element->node.prev; sibling; sibling = sibling->prev) {
@@ -226,20 +308,10 @@ lxb_dom_attr_t* attributeNamed(Element* element, StringView name)
 {
     if (!element->first_attr)
         return nullptr;
-    if (element->node.owner_document->type == LXB_DOM_DOCUMENT_DTYPE_XML)
+    const auto* owner = element->node.owner_document;
+    if (owner->type == LXB_DOM_DOCUMENT_DTYPE_XML)
         return lxb_dom_element_attr_by_name(element, reinterpret_cast<const lxb_char_t*>(name.data()), name.length());
-    for (auto* candidate = element->first_attr; candidate; candidate = candidate->next) {
-        size_t length = 0;
-        const auto* bytes = lxb_dom_attr_local_name(candidate, &length);
-        if (length == name.length() && StringView(reinterpret_cast<const char*>(bytes), length).equalsIgnoringAsciiCase(name))
-            return candidate;
-        if (candidate->qualified_name) {
-            bytes = lxb_dom_attr_qualified_name(candidate, &length);
-            if (length == name.length() && StringView(reinterpret_cast<const char*>(bytes), length).equalsIgnoringAsciiCase(name))
-                return candidate;
-        }
-    }
-    return nullptr;
+    return lxb_dom_element_attr_matching(element, reinterpret_cast<const lxb_char_t*>(name.data()), name.length());
 }
 
 namespace {

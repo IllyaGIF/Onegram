@@ -1,5 +1,6 @@
 #import "TGFontSizeCollectionItemView.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGPhotoEditorSliderView.h"
+#import "TGMaterialDesign.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGFont.h"
 
 #import "TGPresentation.h"
@@ -37,6 +38,7 @@
         _sliderView.opaque = false;
         _sliderView.backgroundColor = [UIColor clearColor];
         _sliderView.knobImage = knobViewImage;
+        _sliderView.materialStyle = [TGMaterialDesign slidersEnabled];
         _sliderView.trackCornerRadius = 1.0f;
         _sliderView.trackColor = TGAccentColor();
         _sliderView.backColor = UIColorRGB(0xb7b7b7);

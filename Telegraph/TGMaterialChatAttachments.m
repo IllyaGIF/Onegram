@@ -20,6 +20,9 @@
 #import "TGCustomActionSheet.h"
 #import "TGCustomAlertView.h"
 #import "TGOnegramSettings.h"
+#import "TGArticleDocument.h"
+#import "TGArticleEditorController.h"
+#import "TGPresentation.h"
 
 @interface TGMaterialChatAttachments () <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 {
@@ -54,6 +57,8 @@
 
 - (void)updateConversation:(TGConversation *)conversation
 {
+    if (_companion != nil && TGPeerIdIsChannel(_peerId) && _conversation.kind != conversation.kind)
+        _companion = nil;
     _conversation = conversation;
 }
 
@@ -97,6 +102,8 @@
     if ([UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera])
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.TakePhotoOrVideo") action:@"camera"]];
     [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"AttachmentMenu.File") action:@"file"]];
+    if ([[self companion] allowRichMessageSending])
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Attachment.Article") action:@"article"]];
     [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
 
     __weak TGMaterialChatAttachments *weakSelf = self;
@@ -111,8 +118,58 @@
             [strongSelf presentMediaPicker:true];
         else if ([action isEqualToString:@"camera"])
             [strongSelf presentCamera];
+        else if ([action isEqualToString:@"article"])
+            [strongSelf presentArticleEditor];
     } target:self];
     [sheet showFromRect:rect inView:view animated:true];
+}
+
+- (void)presentArticleEditor
+{
+    UIViewController *host = _hostController;
+    if (host == nil)
+        return;
+    int32_t replyToMessageId = _replyToMessageId;
+    __weak TGMaterialChatAttachments *weakSelf = self;
+    TGArticleEditorController *articleController = [[TGArticleEditorController alloc] initWithDraftKey:[TGArticleDocument draftKeyForPeerId:_peerId topicId:0] presentation:TGPresentation.current];
+    articleController.sendRichMessage = ^(TGRichMessage *richMessage)
+    {
+        __strong TGMaterialChatAttachments *strongSelf = weakSelf;
+        [[strongSelf companion] controllerWantsToSendRichMessage:richMessage asReplyToMessageId:replyToMessageId];
+        if (strongSelf.didSend != nil)
+            strongSelf.didSend();
+    };
+    articleController.sendText = ^(NSString *text, NSArray *entities)
+    {
+        __strong TGMaterialChatAttachments *strongSelf = weakSelf;
+        [[strongSelf companion] controllerWantsToSendTextMessage:text entities:entities asReplyToMessageId:replyToMessageId withAttachedMessages:@[] completeGroups:nil disableLinkPreviews:false botContextResult:nil botReplyMarkup:nil];
+        if (strongSelf.didSend != nil)
+            strongSelf.didSend();
+    };
+    articleController.sendMedia = ^(TGMediaAttachment *attachment)
+    {
+        __strong TGMaterialChatAttachments *strongSelf = weakSelf;
+        if ([attachment isKindOfClass:[TGImageMediaAttachment class]])
+            [[strongSelf companion] controllerWantsToSendRemoteImage:(TGImageMediaAttachment *)attachment text:nil entities:nil asReplyToMessageId:0 botContextResult:nil botReplyMarkup:nil];
+        else if ([attachment isKindOfClass:[TGDocumentMediaAttachment class]])
+            [[strongSelf companion] controllerWantsToSendRemoteDocument:(TGDocumentMediaAttachment *)attachment asReplyToMessageId:0 text:nil entities:nil botContextResult:nil botReplyMarkup:nil];
+        if (strongSelf.didSend != nil)
+            strongSelf.didSend();
+    };
+    articleController.sendLocation = ^(double latitude, double longitude)
+    {
+        __strong TGMaterialChatAttachments *strongSelf = weakSelf;
+        [[strongSelf companion] controllerWantsToSendMapWithLatitude:latitude longitude:longitude venue:nil period:0 asReplyToMessageId:0 botContextResult:nil botReplyMarkup:nil];
+        if (strongSelf.didSend != nil)
+            strongSelf.didSend();
+    };
+    TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[articleController]];
+    if (TGIsPad())
+    {
+        navigationController.presentationStyle = TGNavigationControllerPresentationStyleInFormSheet;
+        navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
+    }
+    [host presentViewController:navigationController animated:true completion:nil];
 }
 
 - (void)presentMediaPicker:(bool)file
@@ -136,6 +193,7 @@
         assetsController.inhibitDocumentCaptions = ![companion allowCaptionedDocuments];
         assetsController.localMediaCacheEnabled = [companion controllerShouldCacheServerAssets];
         assetsController.shouldStoreAssets = [companion controllerShouldStoreCapturedAssets];
+        assetsController.editingContext.spoilersAllowed = [companion allowMediaSpoilers];
         assetsController.hasTimer = [companion allowSelfDescructingMedia];
         bool allowRemoteCache = [companion controllerShouldCacheServerAssets];
 
@@ -216,9 +274,11 @@
     else if ([type isEqualToString:@"cameraVideo"])
         description = [companion videoDescriptionFromVideoURL:dict[@"url"] previewImage:dict[@"previewImage"] dimensions:[dict[@"dimensions"] CGSizeValue] duration:[dict[@"duration"] doubleValue] adjustments:dict[@"adjustments"] stickers:dict[@"stickers"] caption:caption entities:entities roundMessage:false liveUploadData:nil timer:timer];
 
-    if (description != nil && (dict[@"timer"] != nil || dict[@"groupedId"] != nil))
+    if (description != nil && (dict[@"timer"] != nil || dict[@"groupedId"] != nil || dict[@"spoiler"] != nil))
     {
         NSMutableDictionary *extended = [description mutableCopy];
+        if (dict[@"spoiler"] != nil)
+            extended[@"spoiler"] = dict[@"spoiler"];
         if (dict[@"timer"] != nil)
             extended[@"timer"] = dict[@"timer"];
         if (dict[@"groupedId"] != nil)

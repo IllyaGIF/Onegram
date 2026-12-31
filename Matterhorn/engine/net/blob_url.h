@@ -40,7 +40,8 @@ class BlobUrlStore {
 public:
     static constexpr usize maximumBlobSize = 16u << 20;
 
-    Ref<BlobUrlEntry> create(const void* owner, const Url& origin, StringView type, const u8* body, usize length);
+    Ref<BlobUrlEntry> create(const void* owner, const Url& origin, StringView type, const u8* body, usize length, StringView address = {});
+    static bool createAddress(StringView origin, Vector<char, Pool::Network>& address);
     Ref<BlobUrlEntry> find(const Url& url) const;
     void revoke(const Url& url, const Url& initiator);
     void removeOwner(const void* owner);

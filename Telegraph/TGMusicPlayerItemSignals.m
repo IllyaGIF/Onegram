@@ -392,7 +392,7 @@ static int64_t TGMusicPlayerItemAvailabilityPack(TGMusicPlayerItemAvailability v
 
 static NSUInteger const TGMusicAlbumArtRequestLimit = 512 * 1024;
 
-static NSData *TGMusicAlbumArtCacheKey(TGDocumentMediaAttachment *document, bool thumbnail, bool final)
+static NSData *TGMusicAlbumArtCacheKey(TGDocumentMediaAttachment *document, bool thumbnail, bool fromFile)
 {
     NSString *key = nil;
     if (document.documentId != 0)
@@ -402,8 +402,7 @@ static NSData *TGMusicAlbumArtCacheKey(TGDocumentMediaAttachment *document, bool
     
     if (thumbnail)
         key = [key stringByAppendingString:@"-thumb"];
-    if (final)
-        key = [key stringByAppendingString:@"-final"];
+    key = [key stringByAppendingString:fromFile ? @"-file" : @"-preview"];
     
     return [key dataUsingEncoding:NSUTF8StringEncoding];
 }
@@ -478,7 +477,7 @@ static bool TGMusicAlbumArtQueryIsValid(NSString *performer, NSString *song)
 
 + (SSignal *)albumArtForMedia:(TGDocumentMediaAttachment *)document path:(NSString *)path performer:(NSString *)performer song:(NSString *)song thumbnail:(bool)thumbnail
 {
-    NSData *finalKey = TGMusicAlbumArtCacheKey(document, thumbnail, true);
+    NSData *fileKey = TGMusicAlbumArtCacheKey(document, thumbnail, true);
     NSData *remoteKey = TGMusicAlbumArtCacheKey(document, thumbnail, false);
     
     SSignal *remoteSignal = [[self _cachedAlbumArtForKey:remoteKey] catch:^SSignal *(__unused id error)
@@ -486,7 +485,7 @@ static bool TGMusicAlbumArtQueryIsValid(NSString *performer, NSString *song)
         return [self _albumArt:[self _remoteAlbumArtForDocument:document performer:performer song:song thumbnail:thumbnail] storedForKey:remoteKey];
     }];
     
-    return [[self _cachedAlbumArtForKey:finalKey] catch:^SSignal *(__unused id error)
+    return [[self _cachedAlbumArtForKey:fileKey] catch:^SSignal *(__unused id error)
     {
         if (!TGMusicAlbumArtFileIsComplete(document, path))
             return remoteSignal;
@@ -498,7 +497,7 @@ static bool TGMusicAlbumArtQueryIsValid(NSString *performer, NSString *song)
         return [self _albumArt:[embeddedSignal catch:^SSignal *(__unused id error)
         {
             return remoteSignal;
-        }] storedForKey:finalKey];
+        }] storedForKey:fileKey];
     }];
 }
 
@@ -546,14 +545,9 @@ static bool TGMusicAlbumArtQueryIsValid(NSString *performer, NSString *song)
         }];
     }
     
-    CGSize documentThumbnailSize = CGSizeZero;
-    [document.thumbnailInfo imageUrlForLargestSize:&documentThumbnailSize];
-    bool preferDocumentThumbnail = MAX(documentThumbnailSize.width, documentThumbnailSize.height) * 2.0f >= [TGMusicUtils albumArtworkPixelSize:thumbnail].width;
-    
-    SSignal *fallbackSignal = preferDocumentThumbnail ? webSignal : documentThumbnailSignal;
-    return [(preferDocumentThumbnail ? documentThumbnailSignal : webSignal) catch:^SSignal *(__unused id error)
+    return [documentThumbnailSignal catch:^SSignal *(__unused id error)
     {
-        return fallbackSignal;
+        return webSignal;
     }];
 }
 

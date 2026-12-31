@@ -52,6 +52,11 @@ bool TouchMap::isAncestor(i32 ancestor, i32 region) const
 
 void TouchMap::prune()
 {
+    Vector<i32> reactive;
+    for (usize index = 0; index < regions.size(); ++index) {
+        if (!regions[index].isPlain())
+            reactive.push(static_cast<i32>(index));
+    }
     Vector<i32> kept;
     i32 count = 0;
     for (usize index = 0; index < regions.size(); ++index) {
@@ -63,11 +68,11 @@ void TouchMap::prune()
             const TouchRegion* container = owner >= 0 ? &regions[static_cast<usize>(owner)] : nullptr;
             needed = container && (container->frame != region.frame || !encloses(container->bounds, region.bounds))
                 && !(container->scrolls() && container->port == region.frame);
-            for (usize other = 0; !needed && other < regions.size(); ++other) {
-                const TouchRegion& candidate = regions[other];
-                const i32 position = static_cast<i32>(other);
-                needed = !candidate.isPlain() && position != owner && isAncestor(owner, position) && !isAncestor(self, position)
-                    && (candidate.frame != region.frame || intersects(candidate.bounds, region.bounds));
+            for (usize other = 0; !needed && other < reactive.size(); ++other) {
+                const i32 position = reactive[other];
+                const TouchRegion& candidate = regions[static_cast<usize>(position)];
+                needed = position != owner && (candidate.frame != region.frame || intersects(candidate.bounds, region.bounds))
+                    && isAncestor(owner, position) && !isAncestor(self, position);
             }
         }
         kept.push(needed ? count++ : -1);
@@ -172,7 +177,7 @@ TouchDecision TouchMap::decide(const TouchQuery& query, const TouchScrollSource&
         if (!isAncestor(hit, deepest) && !(region.isPlain() && effective(hit) == owner))
             return refuse("overlap", region.label);
     }
-    const bool horizontal = fabsf(query.deltaX) > fabsf(query.deltaY);
+    const bool horizontal = pansHorizontally(query.deltaX, query.deltaY);
     const u8 direction = horizontal ? (query.deltaX >= 0 ? kTouchLeft : kTouchRight) : (query.deltaY >= 0 ? kTouchUp : kTouchDown);
     bool restricted = true;
     for (i32 index = deepest; index >= 0; index = regions[static_cast<usize>(index)].parent) {
@@ -212,8 +217,8 @@ TouchDecision TouchMap::decide(const TouchQuery& query, const TouchScrollSource&
         if (horizontal ? region.stopsX : region.stopsY)
             return refuse("edge", region.label);
     }
-    const float nextX = limited(query.viewportX + query.deltaX, 0, query.viewportMaximumX);
-    const float nextY = limited(query.viewportY + query.deltaY, 0, query.viewportMaximumY);
+    const float nextX = limited(query.viewportX + query.deltaX, query.viewportMinimumX, query.viewportMaximumX);
+    const float nextY = limited(query.viewportY + query.deltaY, query.viewportMinimumY, query.viewportMaximumY);
     if (horizontal ? nextX == query.viewportX : nextY == query.viewportY)
         return refuse("edge", "viewport");
     return result;

@@ -1,5 +1,7 @@
 #include "dom/form_control.h"
 
+#include <stdio.h>
+
 #include <lexbor/dom/interfaces/character_data.h>
 
 namespace mh::dom {
@@ -15,6 +17,26 @@ void appendText(Node* root, Vector<char>& output)
         } else {
             appendText(child, output);
         }
+    }
+}
+
+void appendChildText(Node* root, Vector<char>& output)
+{
+    for (Node* child = root->first_child; child; child = child->next) {
+        if (child->type != LXB_DOM_NODE_TYPE_TEXT && child->type != LXB_DOM_NODE_TYPE_CDATA_SECTION)
+            continue;
+        const auto* text = reinterpret_cast<const lxb_dom_character_data_t*>(child);
+        output.append(reinterpret_cast<const char*>(text->data.data), text->data.length);
+    }
+}
+
+template <Pool P> void normalizeNewlines(StringView value, Vector<char, P>& output)
+{
+    for (usize index = 0; index < value.length(); ++index) {
+        const char c = value[index];
+        output.push(c == '\r' ? '\n' : c);
+        if (c == '\r' && index + 1 < value.length() && value[index + 1] == '\n')
+            ++index;
     }
 }
 
@@ -49,38 +71,125 @@ bool checkedState(Element* element)
     return hasAttribute(element, tagId(element) == LXB_TAG_OPTION ? StringView("selected") : StringView("checked"));
 }
 
+}
+
+static bool displaysSingleRow(Element* select)
+{
+    const StringView size = attribute(select, "size").trimmedAsciiWhitespace();
+    return size.isEmpty() || size == "0" || size == "1";
+}
+
+Element* nextOption(Element* select, Element* previous)
+{
+    Node* root = asNode(select);
+    const auto advance = [&](Node* node) {
+        while (node != root && !node->next)
+            node = node->parent;
+        return node == root ? nullptr : node->next;
+    };
+    for (Node* node = previous ? advance(asNode(previous)) : root->first_child; node;) {
+        const u32 tag = isElement(node) && isHtml(asElement(node)) ? tagId(asElement(node)) : 0;
+        if (tag == LXB_TAG_OPTION)
+            return asElement(node);
+        const bool skipped = tag == LXB_TAG_SELECT || tag == LXB_TAG_DATALIST || tag == LXB_TAG_HR;
+        node = node->first_child && !skipped ? node->first_child : advance(node);
+    }
+    return nullptr;
+}
+
 Element* selectedOption(Element* select)
 {
+    const bool multiple = hasAttribute(select, "multiple");
     Element* selected = nullptr;
     Element* fallback = nullptr;
     bool dirty = false;
-    Node* root = asNode(select);
-    for (Node* node = root->first_child; node;) {
-        if (isElement(node) && tagId(asElement(node)) == LXB_TAG_OPTION) {
-            Element* option = asElement(node);
-            const ElementData* state = dom::data(option);
-            dirty = dirty || (state && (state->state & kStateCheckedOverride));
-            bool disabled = hasAttribute(option, "disabled");
-            if (isElement(node->parent) && tagId(asElement(node->parent)) == LXB_TAG_OPTGROUP)
-                disabled = disabled || hasAttribute(asElement(node->parent), "disabled");
-            if (!fallback && !disabled)
-                fallback = option;
-            if (checkedState(option))
-                selected = option;
+    for (Element* option = nextOption(select, nullptr); option; option = nextOption(select, option)) {
+        const ElementData* state = dom::data(option);
+        dirty = dirty || (state && (state->state & kStateCheckedOverride));
+        if (!fallback && !formControlDisabled(option))
+            fallback = option;
+        if (checkedState(option)) {
+            selected = option;
+            if (multiple)
+                return selected;
         }
-        if (node->first_child) {
-            node = node->first_child;
-            continue;
-        }
-        while (node && node != root && !node->next)
-            node = node->parent;
-        node = node && node != root ? node->next : nullptr;
     }
-    StringView size = attribute(select, "size").trimmedAsciiWhitespace();
-    bool singleRow = size.isEmpty() || size == "0" || size == "1";
-    return selected ? selected : !dirty && singleRow ? fallback : nullptr;
+    return selected ? selected : !multiple && !dirty && displaysSingleRow(select) ? fallback : nullptr;
 }
 
+Element* optionListOwner(Node* parent)
+{
+    for (Node* node = parent; node; node = node->parent) {
+        if (!isElement(node) || !isHtml(asElement(node)))
+            continue;
+        const u32 tag = tagId(asElement(node));
+        if (tag == LXB_TAG_SELECT)
+            return asElement(node);
+        if (tag == LXB_TAG_OPTION || tag == LXB_TAG_DATALIST || tag == LXB_TAG_HR)
+            return nullptr;
+    }
+    return nullptr;
+}
+
+void optionsInserted(Document& document, Element* select, Node* inserted)
+{
+    if (hasAttribute(select, "multiple"))
+        return;
+    Element* chosen = nullptr;
+    if (tagId(asElement(inserted)) == LXB_TAG_OPTION) {
+        chosen = checkedState(asElement(inserted)) ? asElement(inserted) : nullptr;
+    } else {
+        for (Element* option = nextOption(asElement(inserted), nullptr); option; option = nextOption(asElement(inserted), option)) {
+            if (checkedState(option))
+                chosen = option;
+        }
+    }
+    if (!chosen) {
+        optionsRemoved(document, select);
+        return;
+    }
+    for (Element* option = nextOption(select, nullptr); option; option = nextOption(select, option)) {
+        if (option != chosen && checkedState(option))
+            setFormControlChecked(document, option, false);
+    }
+}
+
+void optionsRemoved(Document& document, Element* select)
+{
+    if (hasAttribute(select, "multiple") || !displaysSingleRow(select))
+        return;
+    Element* first = nullptr;
+    for (Element* option = nextOption(select, nullptr); option; option = nextOption(select, option)) {
+        if (checkedState(option))
+            return;
+        if (!first && !formControlDisabled(option))
+            first = option;
+    }
+    if (first)
+        setFormControlChecked(document, first, true);
+}
+
+void selectOptionByScript(Document& document, Element* option, bool selected)
+{
+    setFormControlChecked(document, option, selected);
+    document.ensureData(option)->state |= kStateOptionDirty;
+}
+
+void selectedAttributeChanged(Document& document, Element* option)
+{
+    ElementData* data = dom::data(option);
+    if (data && (data->state & kStateOptionDirty))
+        return;
+    const bool selected = hasAttribute(option, "selected");
+    Element* select = optionListOwner(asNode(option)->parent);
+    if (data)
+        data->state &= ~(kStateChecked | kStateCheckedOverride);
+    if (!select)
+        return;
+    if (selected)
+        optionsInserted(document, select, asNode(option));
+    else
+        optionsRemoved(document, select);
 }
 
 bool isFormControl(Element* element)
@@ -91,10 +200,59 @@ bool isFormControl(Element* element)
     return tag == LXB_TAG_INPUT || tag == LXB_TAG_TEXTAREA || tag == LXB_TAG_SELECT || tag == LXB_TAG_BUTTON;
 }
 
+bool isFormAssociatedCustomElement(const Element* element)
+{
+    const ElementData* data = dom::data(element);
+    return data && (data->customFlags & kCustomFormAssociated);
+}
+
+bool isListedControl(Element* element)
+{
+    if (!isHtml(element))
+        return false;
+    if (isFormAssociatedCustomElement(element))
+        return true;
+    switch (tagId(element)) {
+    case LXB_TAG_BUTTON:
+    case LXB_TAG_FIELDSET:
+    case LXB_TAG_INPUT:
+    case LXB_TAG_OBJECT:
+    case LXB_TAG_OUTPUT:
+    case LXB_TAG_SELECT:
+    case LXB_TAG_TEXTAREA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+Element* formOwner(const Document& document, Element* element)
+{
+    const auto isForm = [](Node* node) { return isElement(node) && isHtml(asElement(node)) && tagId(asElement(node)) == LXB_TAG_FORM; };
+    if (hasAttribute(element, "form") && isListedControl(element)) {
+        Node* root = treeRoot(asNode(element));
+        if (root->type == LXB_DOM_NODE_TYPE_DOCUMENT || shadowHost(root)) {
+            const StringView id = attribute(element, "form");
+            for (Node* node = root; node && !id.isEmpty(); node = nextInTree(root, node)) {
+                if (isElement(node) && attribute(asElement(node), "id") == id)
+                    return isForm(node) ? asElement(node) : nullptr;
+            }
+            return nullptr;
+        }
+    }
+    for (Node* node = element->node.parent; node; node = node->parent) {
+        if (isForm(node))
+            return asElement(node);
+    }
+    return document.linkedForm(element);
+}
+
 bool canBeDisabled(Element* element)
 {
     if (!isHtml(element))
         return false;
+    if (isFormAssociatedCustomElement(element))
+        return true;
     switch (tagId(element)) {
     case LXB_TAG_INPUT:
     case LXB_TAG_TEXTAREA:
@@ -118,8 +276,16 @@ bool formControlDisabled(Element* element)
         return true;
     u32 tag = tagId(element);
     if (tag == LXB_TAG_OPTION) {
-        Element* parent = parentElement(element);
-        return parent && isHtml(parent) && tagId(parent) == LXB_TAG_OPTGROUP && hasAttribute(parent, "disabled");
+        for (Element* parent = parentElement(element); parent; parent = parentElement(parent)) {
+            const u32 container = isHtml(parent) ? tagId(parent) : 0;
+            if (container == LXB_TAG_SELECT || container == LXB_TAG_OPTION || container == LXB_TAG_DATALIST || container == LXB_TAG_HR)
+                return false;
+            if (container == LXB_TAG_OPTGROUP) {
+                Element* outer = parentElement(parent);
+                return hasAttribute(parent, "disabled") && !(outer && isHtml(outer) && tagId(outer) == LXB_TAG_OPTGROUP);
+            }
+        }
+        return false;
     }
     if (tag == LXB_TAG_OPTGROUP)
         return false;
@@ -153,6 +319,83 @@ bool isTextControl(Element* element)
     return true;
 }
 
+void fieldLines(Element* element, Vector<char>& output)
+{
+    formControlValue(element, output);
+    if (!output.isEmpty() && output.last() == '\n')
+        output.push('\n');
+}
+
+bool isFileInput(Element* element)
+{
+    return isHtml(element) && tagId(element) == LXB_TAG_INPUT && attribute(element, "type").equalsIgnoringAsciiCase("file");
+}
+
+static InterfaceLanguage interfaceLanguage;
+
+static StringView chooseText(StringView english, StringView russian, StringView ukrainian)
+{
+    return interfaceLanguage == InterfaceLanguage::Russian ? russian : interfaceLanguage == InterfaceLanguage::Ukrainian ? ukrainian : english;
+}
+
+void setInterfaceLanguage(InterfaceLanguage language)
+{
+    interfaceLanguage = language;
+}
+
+StringView buttonLabel(Element* element)
+{
+    const StringView type = attribute(element, "type");
+    if (type.equalsIgnoringAsciiCase("submit"))
+        return chooseText("Submit", "Отправить", "Надіслати");
+    if (type.equalsIgnoringAsciiCase("reset"))
+        return chooseText("Reset", "Сбросить", "Скинути");
+    return {};
+}
+
+StringView fileButtonLabel(Element* element)
+{
+    return hasAttribute(element, "multiple") ? chooseText("Choose Files", "Выбрать файлы", "Вибрати файли")
+        : chooseText("Choose File", "Выбрать файл", "Вибрати файл");
+}
+
+void fileLabel(const Element* element, Vector<char>& output)
+{
+    const auto append = [&](StringView text) { output.append(text.data(), text.length()); };
+    const ElementData* data = dom::data(element);
+    const FormControlData* control = data ? data->control : nullptr;
+    if (!control || !control->fileCount) {
+        append(chooseText("No file chosen", "Файл не выбран", "Файл не вибрано"));
+    } else if (control->fileCount == 1) {
+        append(StringView(control->fileName.data(), control->fileName.size()));
+    } else {
+        char number[12];
+        const int length = snprintf(number, sizeof(number), "%u", control->fileCount);
+        append(chooseText("", "Файлов: ", "Файлів: "));
+        append(StringView(number, static_cast<usize>(length)));
+        append(chooseText(" files", "", ""));
+    }
+}
+
+void setChosenFiles(Document& document, Element* element, u32 count, StringView name)
+{
+    FormControlData& control = ensureControl(document, element);
+    control.fileCount = count;
+    control.fileName.clear();
+    control.fileName.append(name.data(), name.length());
+}
+
+StringView inputValue(Element* element)
+{
+    const ElementData* data = dom::data(element);
+    if (data && data->control && data->control->dirtyValue)
+        return StringView(data->control->value.data(), data->control->value.size());
+    if (hasAttribute(element, "value"))
+        return attribute(element, "value");
+    const StringView type = attribute(element, "type");
+    return type.equalsIgnoringAsciiCase("checkbox") || type.equalsIgnoringAsciiCase("radio") ? StringView("on") : StringView("", 0);
+}
+
 void formControlValue(Element* element, Vector<char>& output)
 {
     output.clear();
@@ -161,35 +404,23 @@ void formControlValue(Element* element, Vector<char>& output)
         output.append(data->control->value.data(), data->control->value.size());
         return;
     }
-    if (tagId(element) == LXB_TAG_TEXTAREA || tagId(element) == LXB_TAG_OPTION) {
+    if (tagId(element) == LXB_TAG_TEXTAREA) {
+        Vector<char> text;
+        appendChildText(asNode(element), text);
+        normalizeNewlines(StringView(text.data(), text.size()), output);
+        return;
+    }
+    if (tagId(element) == LXB_TAG_OPTION) {
         appendText(asNode(element), output);
         return;
     }
     if (tagId(element) == LXB_TAG_SELECT) {
-        Element* fallback = nullptr;
-        Node* node = asNode(element)->first_child;
-        while (node) {
-            if (isElement(node) && tagId(asElement(node)) == LXB_TAG_OPTION) {
-                Element* option = asElement(node);
-                if (formControlChecked(option)) {
-                    fallback = option;
-                    break;
-                }
-            }
-            if (node->first_child) {
-                node = node->first_child;
-                continue;
-            }
-            while (node && node != asNode(element) && !node->next)
-                node = node->parent;
-            node = node && node != asNode(element) ? node->next : nullptr;
-        }
-        if (fallback)
-            formControlValue(fallback, output);
+        if (Element* option = selectedOption(element))
+            formControlValue(option, output);
         return;
     }
     StringView value = attribute(element, "value");
-    if (tagId(element) == LXB_TAG_INPUT && attribute(element, "type").equalsIgnoringAsciiCase("file"))
+    if (isFileInput(element))
         return;
     if (!hasAttribute(element, "value")) {
         StringView type = attribute(element, "type");
@@ -205,17 +436,12 @@ void setFormControlValue(Document& document, Element* element, StringView value,
     Vector<char> previous;
     formControlValue(element, previous);
     Vector<char, Pool::Dom> sanitized;
-    bool multiline = tagId(element) == LXB_TAG_TEXTAREA;
-    for (usize index = 0; index < value.length(); ++index) {
-        char c = value[index];
-        if (c == '\r') {
-            if (multiline) {
-                sanitized.push('\n');
-                if (index + 1 < value.length() && value[index + 1] == '\n')
-                    ++index;
-            }
-        } else if (c != '\n' || multiline) {
-            sanitized.push(c);
+    if (tagId(element) == LXB_TAG_TEXTAREA) {
+        normalizeNewlines(value, sanitized);
+    } else {
+        for (usize index = 0; index < value.length(); ++index) {
+            if (value[index] != '\r' && value[index] != '\n')
+                sanitized.push(value[index]);
         }
     }
     bool changed = StringView(previous.data(), previous.size()) != StringView(sanitized.data(), sanitized.size());
@@ -268,7 +494,7 @@ void resetFormControlValue(Element* element)
 void resetFormControl(Element* element)
 {
     if (auto* data = dom::data(element))
-        data->state &= ~(kStateChecked | kStateCheckedOverride);
+        data->state &= ~(kStateChecked | kStateCheckedOverride | kStateOptionDirty);
     resetFormControlValue(element);
 }
 

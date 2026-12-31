@@ -474,11 +474,13 @@ void ConnectionPool::reapSessions(void* opaque)
     }
 }
 
-void ConnectionPool::wait(StringView key, ConnectionWaiter* waiter)
+void ConnectionPool::wait(StringView key, ConnectionWaiter* waiter, u8 urgency)
 {
-    Waiter entry { waiter, {} };
+    Waiter entry { waiter, {}, urgency };
     entry.key.append(key.data(), key.length());
     m_waiters.push(move(entry));
+    for (usize index = m_waiters.size() - 1; index && m_waiters[index - 1].urgency > urgency; --index)
+        swap(m_waiters[index - 1], m_waiters[index]);
     schedulePump();
 }
 

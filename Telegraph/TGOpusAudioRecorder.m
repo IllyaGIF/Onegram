@@ -7,6 +7,7 @@
  */
 
 #import "TGOpusAudioRecorder.h"
+#import "TGOnegramSettings.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -280,7 +281,8 @@ static dispatch_semaphore_t playSoundSemaphore = nil;
     [[TGOpusAudioRecorder processingQueue] dispatchOnQueue:^
     {
         TGOpusAudioRecorderReference *reference = _lifetimeReference;
-        [_currentAudioSession setDisposable:[[TGAudioSessionManager instance] requestSessionWithType:speaker ? TGAudioSessionTypePlayAndRecordHeadphones : TGAudioSessionTypePlayAndRecord interrupted:^
+        TGAudioSessionType sessionType = speaker ? TGAudioSessionTypePlayAndRecordHeadphones : TGAudioSessionTypePlayAndRecord;
+        void (^interrupted)() = ^
         {
             TGOpusAudioRecorder *strongSelf = TGOpusAudioRecorderResolveReference(reference);
             if (strongSelf != nil)
@@ -289,7 +291,10 @@ static dispatch_semaphore_t playSoundSemaphore = nil;
                     strongSelf->_pauseRecording();
                 }
             }
-        }]];
+        };
+        TGAudioSessionManager *sessionManager = [TGAudioSessionManager instance];
+        bool pausesMusic = [TGOnegramSettings boolForKey:TGOnegramSettingPauseMusicOnRecording];
+        [_currentAudioSession setDisposable:pausesMusic ? [sessionManager requestSessionWithType:sessionType interrupted:interrupted] : [sessionManager requestRecordingSessionMixedWithMusic:sessionType interrupted:interrupted]];
     } synchronous:true];
 }
 

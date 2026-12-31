@@ -56,6 +56,13 @@ typedef lxb_status_t
 struct lxb_dom_element {
     lxb_dom_node_t                 node;
 
+    uint32_t                       attr_names;
+    uint32_t                       subtree_attr_names;
+    uint32_t                       class_marks;
+    lxb_dom_attr_t                 *first_attr;
+    lxb_dom_attr_t                 *attr_id;
+    lxb_dom_attr_t                 *attr_class;
+
     /* For example: <LalAla:DiV Fix:Me="value"> */
 
     /* uppercase, with prefix: LALALA:DIV */
@@ -66,11 +73,7 @@ struct lxb_dom_element {
 
     lexbor_str_t                   *is_value;
 
-    lxb_dom_attr_t                 *first_attr;
     lxb_dom_attr_t                 *last_attr;
-
-    lxb_dom_attr_t                 *attr_id;
-    lxb_dom_attr_t                 *attr_class;
 
     lexbor_avl_node_t              *style;
     void                           *list;  /* lxb_css_rule_declaration_list_t */
@@ -131,6 +134,13 @@ lxb_dom_element_attr_append(lxb_dom_element_t *element, lxb_dom_attr_t *attr);
 
 LXB_API lxb_status_t
 lxb_dom_element_attr_remove(lxb_dom_element_t *element, lxb_dom_attr_t *attr);
+
+LXB_API lxb_dom_attr_t *
+lxb_dom_element_attr_matching(lxb_dom_element_t *element,
+                              const lxb_char_t *name, size_t length);
+
+LXB_API uint32_t
+lxb_dom_attr_name_mark(const lxb_char_t *name, size_t length);
 
 LXB_API lxb_dom_attr_t *
 lxb_dom_element_attr_by_name(lxb_dom_element_t *element,

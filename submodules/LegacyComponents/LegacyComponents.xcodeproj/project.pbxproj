@@ -510,7 +510,13 @@
 		D02660691F34A7F8000E2DC5 /* TGLocationSignals.m in Sources */ = {isa = PBXBuildFile; fileRef = D02660471F34A7F8000E2DC5 /* TGLocationSignals.m */; };
 		D026606C1F34A7F8000E2DC5 /* TGLocationTitleView.h in Headers */ = {isa = PBXBuildFile; fileRef = D026604A1F34A7F8000E2DC5 /* TGLocationTitleView.h */; };
 		D026606D1F34A7F8000E2DC5 /* TGLocationTitleView.m in Sources */ = {isa = PBXBuildFile; fileRef = D026604B1F34A7F8000E2DC5 /* TGLocationTitleView.m */; };
+		EFF695FEF60BC56F3FF65CB4 /* TGOpenStreetMapGeometry.h in Headers */ = {isa = PBXBuildFile; fileRef = 02B1D516CF4287F1B8D1F949 /* TGOpenStreetMapGeometry.h */; };
+		9D0A6974215517F21363F054 /* TGOpenStreetMapOverlay.h in Headers */ = {isa = PBXBuildFile; fileRef = 771B6B4817564750600DC60E /* TGOpenStreetMapOverlay.h */; };
+		239214C8B05DE4F5A6C3D8AC /* TGOpenStreetMapTileView.h in Headers */ = {isa = PBXBuildFile; fileRef = 895BBA63127EF6241B77F9A8 /* TGOpenStreetMapTileView.h */; };
 		D026606E1F34A7F8000E2DC5 /* TGLocationTrackingButton.h in Headers */ = {isa = PBXBuildFile; fileRef = D026604C1F34A7F8000E2DC5 /* TGLocationTrackingButton.h */; };
+		92F025A92F96E8915C48361A /* TGOpenStreetMapGeometry.m in Sources */ = {isa = PBXBuildFile; fileRef = 4ED8756BA20CDA0C29E1E051 /* TGOpenStreetMapGeometry.m */; };
+		6FAF2D89BFC72AC53225CC32 /* TGOpenStreetMapOverlay.m in Sources */ = {isa = PBXBuildFile; fileRef = B4A3CE655EF8CE0D826F2190 /* TGOpenStreetMapOverlay.m */; };
+		79AEED0FE49E37B0F077AB19 /* TGOpenStreetMapTileView.m in Sources */ = {isa = PBXBuildFile; fileRef = BE752ACE09777EA5B042F8CE /* TGOpenStreetMapTileView.m */; };
 		D026606F1F34A7F8000E2DC5 /* TGLocationTrackingButton.m in Sources */ = {isa = PBXBuildFile; fileRef = D026604D1F34A7F8000E2DC5 /* TGLocationTrackingButton.m */; };
 		D02660701F34A7F8000E2DC5 /* TGLocationUtils.h in Headers */ = {isa = PBXBuildFile; fileRef = D026604E1F34A7F8000E2DC5 /* TGLocationUtils.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		D02660711F34A7F8000E2DC5 /* TGLocationUtils.m in Sources */ = {isa = PBXBuildFile; fileRef = D026604F1F34A7F8000E2DC5 /* TGLocationUtils.m */; };
@@ -767,7 +773,9 @@
 		D07BC89E1F2A375800ED97AA /* TGPhotoCropScrollView.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8901F2A375800ED97AA /* TGPhotoCropScrollView.m */; };
 		D07BC89F1F2A375800ED97AA /* TGPhotoCropView.h in Headers */ = {isa = PBXBuildFile; fileRef = D07BC8911F2A375800ED97AA /* TGPhotoCropView.h */; };
 		D07BC8A01F2A375800ED97AA /* TGPhotoCropView.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8921F2A375800ED97AA /* TGPhotoCropView.m */; };
+		65EE6AE24F3C38F782A18719 /* TGVideoAvatarEditorController.h in Headers */ = {isa = PBXBuildFile; fileRef = 1889996318C266F923D92B83 /* TGVideoAvatarEditorController.h */; };
 		D07BC8A51F2A37A500ED97AA /* TGPhotoAvatarCropController.h in Headers */ = {isa = PBXBuildFile; fileRef = D07BC8A11F2A37A500ED97AA /* TGPhotoAvatarCropController.h */; };
+		13FF1B4C237E448D774A8D04 /* TGVideoAvatarEditorController.m in Sources */ = {isa = PBXBuildFile; fileRef = E666F0627603E1C1669460C8 /* TGVideoAvatarEditorController.m */; };
 		D07BC8A61F2A37A500ED97AA /* TGPhotoAvatarCropController.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8A21F2A37A500ED97AA /* TGPhotoAvatarCropController.m */; };
 		D07BC8A71F2A37A500ED97AA /* TGPhotoAvatarCropView.h in Headers */ = {isa = PBXBuildFile; fileRef = D07BC8A31F2A37A500ED97AA /* TGPhotoAvatarCropView.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		D07BC8A81F2A37A500ED97AA /* TGPhotoAvatarCropView.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8A41F2A37A500ED97AA /* TGPhotoAvatarCropView.m */; };
@@ -813,7 +821,13 @@
 		D07BC9101F2A380D00ED97AA /* TGPaintingWrapperView.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8E61F2A380D00ED97AA /* TGPaintingWrapperView.m */; };
 		D07BC9111F2A380D00ED97AA /* TGPaintInput.h in Headers */ = {isa = PBXBuildFile; fileRef = D07BC8E71F2A380D00ED97AA /* TGPaintInput.h */; };
 		D07BC9121F2A380D00ED97AA /* TGPaintInput.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8E81F2A380D00ED97AA /* TGPaintInput.m */; };
+		7A42255B7A10FF9874EED3F2 /* TGPaintArrowBrush.h in Headers */ = {isa = PBXBuildFile; fileRef = C8F471F4C0C4A706722E2BF2 /* TGPaintArrowBrush.h */; };
+		84F95D9D036D398832AE150A /* TGPaintBlurBrush.h in Headers */ = {isa = PBXBuildFile; fileRef = B54DF1122E3A1511458B10AA /* TGPaintBlurBrush.h */; };
+		BCAE0032CD98BE357479F7AA /* TGPhotoPaintEyedropperView.h in Headers */ = {isa = PBXBuildFile; fileRef = BF2FE6D119F54BA17628FC4E /* TGPhotoPaintEyedropperView.h */; };
 		D07BC9131F2A380D00ED97AA /* TGPaintNeonBrush.h in Headers */ = {isa = PBXBuildFile; fileRef = D07BC8E91F2A380D00ED97AA /* TGPaintNeonBrush.h */; };
+		056953D2D13AA4CB5767AFC4 /* TGPaintArrowBrush.m in Sources */ = {isa = PBXBuildFile; fileRef = BEED3676CDA668240FDFD387 /* TGPaintArrowBrush.m */; };
+		062A390D70D176D692E69D01 /* TGPaintBlurBrush.m in Sources */ = {isa = PBXBuildFile; fileRef = 03709D2F169C44D2E1D2ADDE /* TGPaintBlurBrush.m */; };
+		7BA631053ADC558C712D1764 /* TGPhotoPaintEyedropperView.m in Sources */ = {isa = PBXBuildFile; fileRef = 9DE5D1536FE16079F826489A /* TGPhotoPaintEyedropperView.m */; };
 		D07BC9141F2A380D00ED97AA /* TGPaintNeonBrush.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8EA1F2A380D00ED97AA /* TGPaintNeonBrush.m */; };
 		D07BC9151F2A380D00ED97AA /* TGPaintPanGestureRecognizer.h in Headers */ = {isa = PBXBuildFile; fileRef = D07BC8EB1F2A380D00ED97AA /* TGPaintPanGestureRecognizer.h */; };
 		D07BC9161F2A380D00ED97AA /* TGPaintPanGestureRecognizer.m in Sources */ = {isa = PBXBuildFile; fileRef = D07BC8EC1F2A380D00ED97AA /* TGPaintPanGestureRecognizer.m */; };
@@ -1704,7 +1718,13 @@
 		D02660471F34A7F8000E2DC5 /* TGLocationSignals.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGLocationSignals.m; sourceTree = "<group>"; };
 		D026604A1F34A7F8000E2DC5 /* TGLocationTitleView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGLocationTitleView.h; sourceTree = "<group>"; };
 		D026604B1F34A7F8000E2DC5 /* TGLocationTitleView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGLocationTitleView.m; sourceTree = "<group>"; };
+		02B1D516CF4287F1B8D1F949 /* TGOpenStreetMapGeometry.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOpenStreetMapGeometry.h; sourceTree = "<group>"; };
+		771B6B4817564750600DC60E /* TGOpenStreetMapOverlay.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOpenStreetMapOverlay.h; sourceTree = "<group>"; };
+		895BBA63127EF6241B77F9A8 /* TGOpenStreetMapTileView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGOpenStreetMapTileView.h; sourceTree = "<group>"; };
 		D026604C1F34A7F8000E2DC5 /* TGLocationTrackingButton.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGLocationTrackingButton.h; sourceTree = "<group>"; };
+		4ED8756BA20CDA0C29E1E051 /* TGOpenStreetMapGeometry.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOpenStreetMapGeometry.m; sourceTree = "<group>"; };
+		B4A3CE655EF8CE0D826F2190 /* TGOpenStreetMapOverlay.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOpenStreetMapOverlay.m; sourceTree = "<group>"; };
+		BE752ACE09777EA5B042F8CE /* TGOpenStreetMapTileView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGOpenStreetMapTileView.m; sourceTree = "<group>"; };
 		D026604D1F34A7F8000E2DC5 /* TGLocationTrackingButton.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGLocationTrackingButton.m; sourceTree = "<group>"; };
 		D026604E1F34A7F8000E2DC5 /* TGLocationUtils.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGLocationUtils.h; sourceTree = "<group>"; };
 		D026604F1F34A7F8000E2DC5 /* TGLocationUtils.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGLocationUtils.m; sourceTree = "<group>"; };
@@ -1961,7 +1981,9 @@
 		D07BC8901F2A375800ED97AA /* TGPhotoCropScrollView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPhotoCropScrollView.m; sourceTree = "<group>"; };
 		D07BC8911F2A375800ED97AA /* TGPhotoCropView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPhotoCropView.h; sourceTree = "<group>"; };
 		D07BC8921F2A375800ED97AA /* TGPhotoCropView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPhotoCropView.m; sourceTree = "<group>"; };
+		1889996318C266F923D92B83 /* TGVideoAvatarEditorController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGVideoAvatarEditorController.h; sourceTree = "<group>"; };
 		D07BC8A11F2A37A500ED97AA /* TGPhotoAvatarCropController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPhotoAvatarCropController.h; sourceTree = "<group>"; };
+		E666F0627603E1C1669460C8 /* TGVideoAvatarEditorController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGVideoAvatarEditorController.m; sourceTree = "<group>"; };
 		D07BC8A21F2A37A500ED97AA /* TGPhotoAvatarCropController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPhotoAvatarCropController.m; sourceTree = "<group>"; };
 		D07BC8A31F2A37A500ED97AA /* TGPhotoAvatarCropView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPhotoAvatarCropView.h; sourceTree = "<group>"; };
 		D07BC8A41F2A37A500ED97AA /* TGPhotoAvatarCropView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPhotoAvatarCropView.m; sourceTree = "<group>"; };
@@ -2007,7 +2029,13 @@
 		D07BC8E61F2A380D00ED97AA /* TGPaintingWrapperView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaintingWrapperView.m; sourceTree = "<group>"; };
 		D07BC8E71F2A380D00ED97AA /* TGPaintInput.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaintInput.h; sourceTree = "<group>"; };
 		D07BC8E81F2A380D00ED97AA /* TGPaintInput.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaintInput.m; sourceTree = "<group>"; };
+		C8F471F4C0C4A706722E2BF2 /* TGPaintArrowBrush.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaintArrowBrush.h; sourceTree = "<group>"; };
+		B54DF1122E3A1511458B10AA /* TGPaintBlurBrush.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaintBlurBrush.h; sourceTree = "<group>"; };
+		BF2FE6D119F54BA17628FC4E /* TGPhotoPaintEyedropperView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPhotoPaintEyedropperView.h; sourceTree = "<group>"; };
 		D07BC8E91F2A380D00ED97AA /* TGPaintNeonBrush.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaintNeonBrush.h; sourceTree = "<group>"; };
+		BEED3676CDA668240FDFD387 /* TGPaintArrowBrush.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaintArrowBrush.m; sourceTree = "<group>"; };
+		03709D2F169C44D2E1D2ADDE /* TGPaintBlurBrush.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaintBlurBrush.m; sourceTree = "<group>"; };
+		9DE5D1536FE16079F826489A /* TGPhotoPaintEyedropperView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPhotoPaintEyedropperView.m; sourceTree = "<group>"; };
 		D07BC8EA1F2A380D00ED97AA /* TGPaintNeonBrush.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaintNeonBrush.m; sourceTree = "<group>"; };
 		D07BC8EB1F2A380D00ED97AA /* TGPaintPanGestureRecognizer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TGPaintPanGestureRecognizer.h; sourceTree = "<group>"; };
 		D07BC8EC1F2A380D00ED97AA /* TGPaintPanGestureRecognizer.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TGPaintPanGestureRecognizer.m; sourceTree = "<group>"; };
@@ -2960,7 +2988,13 @@
 				D07BC8E61F2A380D00ED97AA /* TGPaintingWrapperView.m */,
 				D07BC8E71F2A380D00ED97AA /* TGPaintInput.h */,
 				D07BC8E81F2A380D00ED97AA /* TGPaintInput.m */,
+				C8F471F4C0C4A706722E2BF2 /* TGPaintArrowBrush.h */,
+				B54DF1122E3A1511458B10AA /* TGPaintBlurBrush.h */,
+				BF2FE6D119F54BA17628FC4E /* TGPhotoPaintEyedropperView.h */,
 				D07BC8E91F2A380D00ED97AA /* TGPaintNeonBrush.h */,
+				BEED3676CDA668240FDFD387 /* TGPaintArrowBrush.m */,
+				03709D2F169C44D2E1D2ADDE /* TGPaintBlurBrush.m */,
+				9DE5D1536FE16079F826489A /* TGPhotoPaintEyedropperView.m */,
 				D07BC8EA1F2A380D00ED97AA /* TGPaintNeonBrush.m */,
 				D07BC8EB1F2A380D00ED97AA /* TGPaintPanGestureRecognizer.h */,
 				D07BC8EC1F2A380D00ED97AA /* TGPaintPanGestureRecognizer.m */,
@@ -3231,7 +3265,9 @@
 				D07BC8901F2A375800ED97AA /* TGPhotoCropScrollView.m */,
 				D07BC8911F2A375800ED97AA /* TGPhotoCropView.h */,
 				D07BC8921F2A375800ED97AA /* TGPhotoCropView.m */,
+				1889996318C266F923D92B83 /* TGVideoAvatarEditorController.h */,
 				D07BC8A11F2A37A500ED97AA /* TGPhotoAvatarCropController.h */,
+				E666F0627603E1C1669460C8 /* TGVideoAvatarEditorController.m */,
 				D07BC8A21F2A37A500ED97AA /* TGPhotoAvatarCropController.m */,
 				D07BC8A31F2A37A500ED97AA /* TGPhotoAvatarCropView.h */,
 				D07BC8A41F2A37A500ED97AA /* TGPhotoAvatarCropView.m */,
@@ -3430,7 +3466,13 @@
 				D02660471F34A7F8000E2DC5 /* TGLocationSignals.m */,
 				D026604A1F34A7F8000E2DC5 /* TGLocationTitleView.h */,
 				D026604B1F34A7F8000E2DC5 /* TGLocationTitleView.m */,
+				02B1D516CF4287F1B8D1F949 /* TGOpenStreetMapGeometry.h */,
+				771B6B4817564750600DC60E /* TGOpenStreetMapOverlay.h */,
+				895BBA63127EF6241B77F9A8 /* TGOpenStreetMapTileView.h */,
 				D026604C1F34A7F8000E2DC5 /* TGLocationTrackingButton.h */,
+				4ED8756BA20CDA0C29E1E051 /* TGOpenStreetMapGeometry.m */,
+				B4A3CE655EF8CE0D826F2190 /* TGOpenStreetMapOverlay.m */,
+				BE752ACE09777EA5B042F8CE /* TGOpenStreetMapTileView.m */,
 				D026604D1F34A7F8000E2DC5 /* TGLocationTrackingButton.m */,
 				D026604E1F34A7F8000E2DC5 /* TGLocationUtils.h */,
 				D026604F1F34A7F8000E2DC5 /* TGLocationUtils.m */,
@@ -3926,6 +3968,7 @@
 				09750FCD1F30E53A001B9886 /* TGClipboardGalleryMixin.h in Headers */,
 				09750FB71F30DB0E001B9886 /* TGClipboardGalleryModel.h in Headers */,
 				D07BC9A61F2A49E300ED97AA /* TGItemPreviewView.h in Headers */,
+				65EE6AE24F3C38F782A18719 /* TGVideoAvatarEditorController.h in Headers */,
 				D07BC8A51F2A37A500ED97AA /* TGPhotoAvatarCropController.h in Headers */,
 				D0177A001F2139980044446D /* POPLayerExtras.h in Headers */,
 				D0F9720A1FFDA2A7002595C8 /* TGClipboardPreviewCell.h in Headers */,
@@ -4377,6 +4420,9 @@
 				D017799C1F2108670044446D /* TGMemoryImageCache.h in Headers */,
 				D07BC80C1F2A2C0B00ED97AA /* PGPhotoEnhanceLUTGenerator.h in Headers */,
 				D07BCAAA1F2B44C100ED97AA /* TGModernBarButton.h in Headers */,
+				EFF695FEF60BC56F3FF65CB4 /* TGOpenStreetMapGeometry.h in Headers */,
+				9D0A6974215517F21363F054 /* TGOpenStreetMapOverlay.h in Headers */,
+				239214C8B05DE4F5A6C3D8AC /* TGOpenStreetMapTileView.h in Headers */,
 				D026606E1F34A7F8000E2DC5 /* TGLocationTrackingButton.h in Headers */,
 				D01777821F1F93250044446D /* TGImageInfo.h in Headers */,
 				D01779ED1F2139980044446D /* POPAnimationTracer.h in Headers */,
@@ -4464,6 +4510,9 @@
 				D017781B1F1F961D0044446D /* TGMessageEntityItalic.h in Headers */,
 				D07BCBF11F2B72DC00ED97AA /* STKDataSourceWrapper.h in Headers */,
 				D07BCB701F2B6A5600ED97AA /* TGEmbedVinePlayerView.h in Headers */,
+				7A42255B7A10FF9874EED3F2 /* TGPaintArrowBrush.h in Headers */,
+				84F95D9D036D398832AE150A /* TGPaintBlurBrush.h in Headers */,
+				BCAE0032CD98BE357479F7AA /* TGPhotoPaintEyedropperView.h in Headers */,
 				D07BC9131F2A380D00ED97AA /* TGPaintNeonBrush.h in Headers */,
 				D0177A701F2201F00044446D /* TGModernGalleryDefaultHeaderView.h in Headers */,
 				098C0E5A20245179007B4539 /* TGMessageEntityPhone.h in Headers */,
@@ -4752,6 +4801,9 @@
 				D01779FF1F2139980044446D /* POPGeometry.mm in Sources */,
 				D07BC8CC1F2A37EC00ED97AA /* TGPhotoPaintSelectionContainerView.m in Sources */,
 				D07BC80F1F2A2C0B00ED97AA /* PGPhotoEnhancePass.m in Sources */,
+				92F025A92F96E8915C48361A /* TGOpenStreetMapGeometry.m in Sources */,
+				6FAF2D89BFC72AC53225CC32 /* TGOpenStreetMapOverlay.m in Sources */,
+				79AEED0FE49E37B0F077AB19 /* TGOpenStreetMapTileView.m in Sources */,
 				D026606F1F34A7F8000E2DC5 /* TGLocationTrackingButton.m in Sources */,
 				09F916AE1F5D9A4E00E0AEFA /* TGAlphacode.m in Sources */,
 				D0177A031F2139980044446D /* POPMath.mm in Sources */,
@@ -4791,6 +4843,7 @@
 				D01779861F2107D70044446D /* midl.c in Sources */,
 				D07BC7F71F2A2C0B00ED97AA /* PGContrastTool.m in Sources */,
 				D07BC9061F2A380D00ED97AA /* TGPaintCanvas.m in Sources */,
+				13FF1B4C237E448D774A8D04 /* TGVideoAvatarEditorController.m in Sources */,
 				D07BC8A61F2A37A500ED97AA /* TGPhotoAvatarCropController.m in Sources */,
 				D07BC9441F2A3E4400ED97AA /* TGSuggestionContext.m in Sources */,
 				D07BCA1E1F2A9A2B00ED97AA /* TGMediaPickerToolbarView.m in Sources */,
@@ -5166,6 +5219,9 @@
 				D07BCB3E1F2B65F100ED97AA /* TGWallpaperInfo.m in Sources */,
 				09053D7A20A5CCF10029652D /* fast-edge.cpp in Sources */,
 				D07BCA1C1F2A9A2B00ED97AA /* TGMediaPickerSelectionGestureRecognizer.m in Sources */,
+				056953D2D13AA4CB5767AFC4 /* TGPaintArrowBrush.m in Sources */,
+				062A390D70D176D692E69D01 /* TGPaintBlurBrush.m in Sources */,
+				7BA631053ADC558C712D1764 /* TGPhotoPaintEyedropperView.m in Sources */,
 				D07BC9141F2A380D00ED97AA /* TGPaintNeonBrush.m in Sources */,
 				D01778161F1F961D0044446D /* TGMessageEntityCode.m in Sources */,
 				D07BC7281F2A2A5300ED97AA /* UICollectionView+Utils.m in Sources */,

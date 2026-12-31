@@ -383,6 +383,7 @@ CGSize TGContextResultItemSize(CGSize contentSize, CGSize containerSize, UIEdgeI
 - (PSUICollectionViewCell *)collectionView:(PSUICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     TGAnimatedMediaContextResultCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"TGAnimatedMediaContextResultCell" forIndexPath:indexPath];
     [cell setSelectionColor:self.pallete.selectionColor];
+    cell.peerId = _peerId;
     if (!_doNotBindContent) {
         [cell setResult:_results.results[indexPath.row]];
     }

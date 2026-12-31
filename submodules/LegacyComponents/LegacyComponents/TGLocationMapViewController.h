@@ -55,6 +55,7 @@
 @property (nonatomic, copy) void (^liveLocationStopped)(void);
 
 @property (nonatomic, strong) TGLocationPallete *pallete;
+@property (nonatomic) bool openStreetMapDisabled;
 
 - (void)userLocationButtonPressed;
 
@@ -63,6 +64,7 @@
 
 - (void)updateInsets;
 - (void)updateMapHeightAnimated:(bool)animated;
+- (void)layoutMapAttribution;
 - (void)tableView:(UITableView *)tableView didHighlightRowAtIndexPath:(NSIndexPath *)indexPath;
 - (void)tableView:(UITableView *)tableView didUnhighlightRowAtIndexPath:(NSIndexPath *)indexPath;
 

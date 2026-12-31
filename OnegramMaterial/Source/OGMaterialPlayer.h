@@ -35,6 +35,7 @@ Q_SIGNALS:
     void paletteChanged();
 
 private:
+    bool usesCoverSeed() const;
     void updatePalette();
 
     QQmlPropertyMap *m_state;

@@ -11,7 +11,7 @@ CGFloat TGCollectionItemDescriptionTextHeight(NSString *text, CGFloat width);
 CGFloat TGCollectionItemDescriptionHorizontalInset(void);
 UIEdgeInsets TGCollectionItemContentInset(UIEdgeInsets safeAreaInset);
 CGFloat TGCollectionItemSwitchDescriptionWidth(CGFloat contentWidth);
-CGFloat TGCollectionItemVariantDescriptionWidth(CGFloat contentWidth, bool hasIcon);
+CGFloat TGCollectionItemVariantDescriptionWidth(CGFloat contentWidth, bool hasIcon, bool besideArrow);
 UIFont *TGCollectionItemTitleFont(void);
 CGFloat TGCollectionItemTitleHeight(NSString *title, CGFloat width);
 CGFloat TGCollectionItemVariantTitleWidth(NSString *title, NSString *variant, CGFloat availableWidth);

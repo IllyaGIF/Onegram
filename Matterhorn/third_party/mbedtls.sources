@@ -19,6 +19,7 @@ third_party/mbedtls/library/gcm.c
 third_party/mbedtls/library/hkdf.c
 third_party/mbedtls/library/md.c
 third_party/mbedtls/library/mps_reader.c
+third_party/mbedtls/library/nist_kw.c
 third_party/mbedtls/library/oid.c
 third_party/mbedtls/library/pk.c
 third_party/mbedtls/library/pk_ecc.c

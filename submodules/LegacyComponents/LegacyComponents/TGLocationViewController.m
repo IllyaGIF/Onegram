@@ -757,6 +757,18 @@
         }];
         [itemViews addObject:shareItem];
         
+        TGMenuSheetButtonItemView *copyItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Map.CopyCoordinates") type:TGMenuSheetButtonTypeDefault action:^
+        {
+            __strong TGMenuSheetController *strongController = weakController;
+            __strong TGLocationViewController *strongSelf = weakSelf;
+            if (strongController == nil || strongSelf == nil)
+                return;
+            
+            [strongController dismissAnimated:true];
+            [TGLocationUtils copyCoordinate:[strongSelf locationCoordinate]];
+        }];
+        [itemViews addObject:copyItem];
+        
         TGMenuSheetButtonItemView *cancelItem = [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(@"Common.Cancel") type:TGMenuSheetButtonTypeCancel action:^
         {
             __strong TGMenuSheetController *strongController = weakController;

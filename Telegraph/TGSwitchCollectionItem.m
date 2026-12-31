@@ -75,6 +75,7 @@
     [((TGSwitchCollectionItemView *)view) setFullSeparator:_fullSeparator];
     [((TGSwitchCollectionItemView *)view) setTitle:_title];
     [((TGSwitchCollectionItemView *)view) setDescriptionText:_descriptionText];
+    [((TGSwitchCollectionItemView *)view) setCounterText:_counterText expanded:_isExpanded];
     [((TGSwitchCollectionItemView *)view) setIsOn:_isOn animated:false];
     TGSwitchCollectionItemView *switchView = (TGSwitchCollectionItemView *)view;
     [switchView setIsEnabled:_isEnabled];
@@ -88,6 +89,20 @@
     ((TGSwitchCollectionItemView *)[self boundView]).delegate = self;
     
     [super unbindView];
+}
+
+- (void)setSelected:(void (^)(TGSwitchCollectionItem *))selected
+{
+    _selected = [selected copy];
+    self.selectable = selected != nil;
+    self.highlightable = selected != nil;
+    self.deselectAutomatically = selected != nil;
+}
+
+- (void)itemSelected:(id)__unused actionTarget
+{
+    if (_selected != nil)
+        _selected(self);
 }
 
 - (void)setTitle:(NSString *)title

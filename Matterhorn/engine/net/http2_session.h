@@ -24,6 +24,7 @@ public:
     virtual void onStreamHeader(StringView name, StringView value) = 0;
     virtual void onStreamHeadersComplete() = 0;
     virtual void onStreamData(const u8* data, usize length) = 0;
+    virtual void onStreamBodySent(usize length) = 0;
     virtual void onStreamClosed(StreamEnd end) = 0;
 
 protected:

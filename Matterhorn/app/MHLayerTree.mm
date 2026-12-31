@@ -1,4 +1,5 @@
 #import "MHLayerTree.h"
+#import "MHSystemSupport.h"
 
 #import <UIKit/UIKit.h>
 
@@ -179,6 +180,8 @@ void MHLayerTree::discard(Node& node)
         [tile.layer release];
     }
     node.tiles.clear();
+    if (node.live)
+        node.live->setAttached(false);
     [node.layer removeFromSuperlayer];
     [node.layer release];
     node.layer = nil;
@@ -234,8 +237,13 @@ void MHLayerTree::update(const app::PageState& state, bool incremental, float sc
         Node created;
         created.id = layer.id;
         created.kind = layer.kind;
-        created.layer = [[CALayer alloc] init];
-        created.layer.anchorPoint = CGPointZero;
+        if (layer.kind == SceneLayerKind::Live) {
+            created.live = Ref<image::LiveSurface>::retain(layer.live);
+            created.layer = [static_cast<CALayer*>(layer.live->layer()) retain];
+        } else {
+            created.layer = [[CALayer alloc] init];
+            created.layer.anchorPoint = CGPointZero;
+        }
         m_nodes.push(move(created));
     }
 }
@@ -280,6 +288,8 @@ PlaneTransform MHLayerTree::placedTransform(const PlaneTransform& transform, con
         shift.x += active->x - binding.containerX;
         shift.y += active->y - binding.containerY;
     }
+    if (binding.followsBottom)
+        shift.y += m_revealedHeight - binding.revealedHeight;
     return shift.x || shift.y ? transform * PlaneTransform::translation(shift.x, shift.y) : transform;
 }
 
@@ -297,6 +307,17 @@ void MHLayerTree::setViewportScroll(float x, float y)
         return;
     m_viewportScroll = { x, y };
     m_viewportKnown = true;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    placeBound(0);
+    [CATransaction commit];
+}
+
+void MHLayerTree::setRevealedHeight(float height)
+{
+    if (m_revealedHeight == height)
+        return;
+    m_revealedHeight = height;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     placeBound(0);
@@ -566,6 +587,14 @@ void MHLayerTree::applyGeometry(Node& node, const SceneLayer& source, bool group
         || source.binding.kind != paint::ScrollBindingKind::None;
     node.transform = source.transform;
     node.binding = source.binding;
+    if (source.kind == SceneLayerKind::Live) {
+        if (moved)
+            node.layer.transform = transformOf(source.transform);
+        if (!node.attached || node.backdrop != source.backdrop)
+            node.live->setBackdrop(source.backdrop);
+        node.backdrop = source.backdrop;
+        return;
+    }
     if (source.kind == SceneLayerKind::Surface) {
         if (moved)
             node.layer.transform = transformOf(placedTransform(source.transform, source.binding));
@@ -574,7 +603,7 @@ void MHLayerTree::applyGeometry(Node& node, const SceneLayer& source, bool group
         node.opacity = source.opacity;
         if ([node.layer respondsToSelector:@selector(setAllowsGroupOpacity:)]) {
             [node.layer setValue:[NSNumber numberWithBool:grouped] forKey:@"allowsGroupOpacity"];
-        } else {
+        } else if ([node.layer respondsToSelector:@selector(setShouldRasterize:)]) {
             node.layer.shouldRasterize = grouped && source.opacity < 1;
             node.layer.rasterizationScale = m_scale;
         }
@@ -596,7 +625,9 @@ void MHLayerTree::applyGeometry(Node& node, const SceneLayer& source, bool group
     if (!resized)
         return;
     const bool simple = uniform(source.radii);
-    node.layer.cornerRadius = simple ? source.radii.topLeftX : 0;
+    roundCorners(node.layer, simple ? source.radii.topLeftX : 0);
+    if (!layersHaveMasks())
+        return;
     if (simple) {
         node.layer.mask = nil;
         return;
@@ -685,7 +716,7 @@ void MHLayerTree::present()
         for (usize index = 0; index < layers.size(); ++index) {
             const SceneLayer& layer = layers[index];
             placements.push({ layer.id, layer.parent >= 0 ? layers[static_cast<usize>(layer.parent)].id : layer.fixed });
-            for (i32 parent = layer.parent; layer.kind == SceneLayerKind::Plane && parent >= 0; parent = layers[static_cast<usize>(parent)].parent)
+            for (i32 parent = layer.parent; (layer.kind == SceneLayerKind::Plane || layer.kind == SceneLayerKind::Live) && parent >= 0; parent = layers[static_cast<usize>(parent)].parent)
                 ++planes[static_cast<usize>(parent)];
         }
         for (usize index = 0; index < layers.size(); ++index)
@@ -708,6 +739,8 @@ void MHLayerTree::present()
             Node& child = *node(placement.id);
             CALayer* parent = placement.parent > 1 ? node(placement.parent)->layer : placement.parent ? m_fixedRoot : m_documentRoot;
             [parent addSublayer:child.layer];
+            if (child.live && !child.attached)
+                child.live->setAttached(true);
             child.attached = true;
         }
         m_placements = move(placements);

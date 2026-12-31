@@ -31,6 +31,11 @@ static NSString *OGMusicCollectionFileKey(NSString *hash, NSUInteger file)
     return [NSString stringWithFormat:@"%@:%lu", hash, (unsigned long)file];
 }
 
+static NSString *OGMusicCollectionDocumentKey(int64_t documentId)
+{
+    return [NSString stringWithFormat:@"document:%lld", documentId];
+}
+
 static NSString *OGMusicCollectionPath(void)
 {
     return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"OnegramMusicCollection.plist"];
@@ -62,11 +67,14 @@ static NSString *OGMusicCollectionPath(void)
 @interface OGMusicCollectionTrack ()
 {
     OGRuTrackerTopic *_origin;
+    TGMusicPlayerItem *_chatItem;
 }
+@property (nonatomic, strong) NSDictionary *chatDocument;
 @property (nonatomic, strong) OGRuTrackerTrack *track;
 @property (nonatomic, strong) NSString *key;
 @property (nonatomic, strong) NSString *releaseKey;
 - (instancetype)initWithTopic:(OGRuTrackerTopic *)topic track:(OGRuTrackerTrack *)track;
+- (instancetype)initWithChatDocument:(NSDictionary *)document;
 @end
 
 @implementation OGMusicCollectionTrack
@@ -83,6 +91,27 @@ static NSString *OGMusicCollectionPath(void)
     return self;
 }
 
+- (instancetype)initWithChatDocument:(NSDictionary *)document
+{
+    self = [super init];
+    if (self) {
+        _chatDocument = document;
+        _key = OGMusicCollectionDocumentKey([document[@"id"] longLongValue]);
+    }
+    return self;
+}
+
+- (bool)fromChat
+{
+    return _chatDocument != nil;
+}
+
+- (TGMusicPlayerItem *)chatItem
+{
+    if (!_chatItem && _chatDocument) _chatItem = [[OGMusicChatTrack trackWithDocument:_chatDocument] itemWithKey:@([_chatDocument[@"message"] intValue])];
+    return _chatItem;
+}
+
 - (OGRuTrackerTopic *)topic
 {
     OGRuTrackerTopic *known = [[OGMusicCollection shared] topicOfRelease:_releaseKey];
@@ -92,6 +121,11 @@ static NSString *OGMusicCollectionPath(void)
 @end
 
 @implementation OGMusicCollection
+
++ (void)observePlayback
+{
+    [self shared];
+}
 
 + (OGMusicCollection *)shared
 {
@@ -162,7 +196,13 @@ static NSString *OGMusicCollectionPath(void)
     NSMutableArray *tracks = [NSMutableArray array];
     if (![entries isKindOfClass:[NSArray class]]) return tracks;
     for (NSDictionary *entry in entries) {
-        if (![entry isKindOfClass:[NSDictionary class]] || ![entry[@"release"] isKindOfClass:[NSString class]]) continue;
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *chat = entry[@"chat"];
+        if ([chat isKindOfClass:[NSDictionary class]] && [chat[@"id"] isKindOfClass:[NSNumber class]] && [chat[@"document"] isKindOfClass:[NSData class]]) {
+            [tracks addObject:[[OGMusicCollectionTrack alloc] initWithChatDocument:chat]];
+            continue;
+        }
+        if (![entry[@"release"] isKindOfClass:[NSString class]]) continue;
         NSString *release = entry[@"release"];
         OGRuTrackerTopic *topic = _topics[release];
         if (!topic) {
@@ -208,6 +248,10 @@ static NSString *OGMusicCollectionPath(void)
 {
     NSMutableArray *entries = [NSMutableArray arrayWithCapacity:tracks.count];
     for (OGMusicCollectionTrack *track in tracks) {
+        if (track.fromChat) {
+            [entries addObject:@{@"chat": track.chatDocument}];
+            continue;
+        }
         OGRuTrackerTopic *topic = _topics[track.releaseKey];
         if (topic && !releases[track.releaseKey]) releases[track.releaseKey] = [topic document];
         [entries addObject:@{@"release": track.releaseKey, @"track": [track.track document]}];
@@ -273,7 +317,8 @@ static NSString *OGMusicCollectionPath(void)
         }
     }
     _playingStatus = status;
-    NSString *key = [status.item.media isKindOfClass:[OGTorrentTrack class]] ? _playingThumbnailKey : nil;
+    bool fromChat = [OGMusicChatTrack keepsItem:status.item] && !TGPeerIdIsSecretChat(status.item.conversationId);
+    NSString *key = fromChat || [status.item.media isKindOfClass:[OGTorrentTrack class]] ? _playingThumbnailKey : nil;
     if (!key || ![key isEqualToString:_listeningKey]) {
         _listeningKey = key;
         _listeningRecorded = false;
@@ -281,7 +326,7 @@ static NSString *OGMusicCollectionPath(void)
     if (!key || _listeningRecorded || status.paused) return;
     NSTimeInterval threshold = status.duration > 0 ? MIN(OGMusicCollectionListenedSeconds, status.duration / 2) : OGMusicCollectionListenedSeconds;
     if (status.offset * status.duration < threshold) return;
-    OGMusicCollectionTrack *track = [self trackForItem:status.item];
+    OGMusicCollectionTrack *track = fromChat ? [[OGMusicCollectionTrack alloc] initWithChatDocument:[OGMusicChatTrack documentOfItem:status.item]] : [self trackForItem:status.item];
     if (!track) return;
     _listeningRecorded = true;
     NSUInteger index = [self indexOfKey:track.key in:_history];
@@ -313,7 +358,7 @@ static NSString *OGMusicCollectionPath(void)
     NSMutableArray *releases = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
     for (OGMusicCollectionTrack *track in collection->_history) {
-        if ([seen containsObject:track.releaseKey]) continue;
+        if (track.fromChat || [seen containsObject:track.releaseKey]) continue;
         [seen addObject:track.releaseKey];
         [releases addObject:track.topic];
         if (releases.count == OGMusicCollectionRecentReleaseLimit) break;
@@ -371,7 +416,7 @@ static NSString *OGMusicCollectionPath(void)
     if ([item.media isKindOfClass:[OGTorrentTrack class]]) return [self keyOfItem:item];
     if ([item.media isKindOfClass:[TGDocumentMediaAttachment class]]) {
         TGDocumentMediaAttachment *document = item.media;
-        if (document.documentId) return [NSString stringWithFormat:@"document:%lld", document.documentId];
+        if (document.documentId) return OGMusicCollectionDocumentKey(document.documentId);
         if (document.localDocumentId) return [NSString stringWithFormat:@"local:%lld", document.localDocumentId];
     }
     return item.key ? [NSString stringWithFormat:@"message:%lld:%lld:%@", TGTelegraphInstance.clientUserId, item.conversationId, item.key] : nil;
@@ -392,6 +437,16 @@ static NSString *OGMusicCollectionPath(void)
         return [TGMusicPlayerItemSignals albumArtForItem:item thumbnail:true];
     }];
     return [self thumbnailForKey:[self thumbnailKeyForItem:item] source:art];
+}
+
++ (void)reloadThumbnailForItem:(TGMusicPlayerItem *)item
+{
+    NSString *key = [self thumbnailKeyForItem:item];
+    if (![self cachedThumbnailForKey:key]) return;
+    OGMusicCollection *collection = [self shared];
+    [collection->_thumbnails removeObjectForKey:key];
+    if ([collection->_playingThumbnailKey isEqual:key]) collection->_playingThumbnail = nil;
+    [[self thumbnailForItem:item] startWithNext:nil];
 }
 
 + (SSignal *)thumbnailForKey:(NSString *)key source:(SSignal *)source

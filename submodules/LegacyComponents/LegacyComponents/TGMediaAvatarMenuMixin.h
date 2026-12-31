@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "LegacyComponentsContext.h"
+#import "TGVideoAvatarEditorController.h"
 
 @class TGViewController;
 @class TGMenuSheetController;
@@ -8,6 +9,8 @@
 @interface TGMediaAvatarMenuMixin : NSObject
 
 @property (nonatomic, copy) void (^didFinishWithImage)(UIImage *image);
+@property (nonatomic, copy) TGVideoAvatarCompletion didFinishWithVideo;
+@property (nonatomic, copy) NSString *videoCoverPrompt;
 @property (nonatomic, copy) void (^didFinishWithDelete)(void);
 @property (nonatomic, copy) void (^didFinishWithView)(void);
 @property (nonatomic, copy) void (^didDismiss)(void);

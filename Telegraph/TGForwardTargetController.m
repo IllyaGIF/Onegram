@@ -1,4 +1,5 @@
 #import "TGForwardTargetController.h"
+#import "TGForwardOptions.h"
 #import "../OnegramPlatform/OGPlatformUIKit.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
@@ -852,6 +853,9 @@
         }
     }
     
+    if (_willSendToTarget)
+        _willSendToTarget();
+    
     id<ASWatcher> watcher = _watcherHandle.delegate;
     if (watcher != nil && [watcher respondsToSelector:@selector(actionStageActionRequested:options:)])
         [watcher actionStageActionRequested:@"willForwardMessages" options:[[NSDictionary alloc] initWithObjectsAndKeys:self, @"controller", _selectedTarget, @"target", nil]];
@@ -934,7 +938,7 @@
                         bool grouped = [batch[@"grouped"] boolValue];
                         int64_t fromPeerId = [batch[@"peerId"] longLongValue];
                         int64_t fromPeerAccessHash = [batch[@"accessHash"] longLongValue];
-                        [[TGSendMessageSignals forwardMessagesWithMessageIds:batch[@"items"] toPeerIds:@[@(user.uid)] fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped] startWithNext:nil];
+                        [[TGSendMessageSignals forwardMessagesWithMessageIds:batch[@"items"] toPeerIds:@[@(user.uid)] fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped options:[TGForwardOptions optionsForMessage:_forwardMessages[0]]] startWithNext:nil];
                     }
                     
                     [[[TGProgressWindow alloc] init] dismissWithSuccess];

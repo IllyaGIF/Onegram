@@ -3,6 +3,7 @@
 #import "TGCollectionViewUpdateContext.h"
 
 #import "TGCollectionItemView.h"
+#import "TGCollectionMenuView.h"
 
 @interface TGCollectionMenuSection ()
 
@@ -147,6 +148,9 @@
                 if (additionalActions != nil)
                     additionalActions();
             } completion:nil];
+            
+            if ([collectionView isKindOfClass:[TGCollectionMenuView class]] && ((TGCollectionMenuView *)collectionView).contentHost != nil)
+                return true;
             
             for (NSIndexPath *indexPath in [collectionView indexPathsForVisibleItems])
             {

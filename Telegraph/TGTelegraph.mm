@@ -1,6 +1,9 @@
 #import "OGMediaFetchSession.h"
 #import "TGSendAsSignals.h"
+#import "TGRingtoneStore.h"
+#import "TGExtendedNotificationSignals.h"
 #import "TGTelegraph.h"
+#import "TGPendingContactNotes.h"
 #import "TGCloudThemeWallpaper.h"
 #import "TGOnegramActivityLog.h"
 
@@ -145,7 +148,10 @@ extern CFAbsoluteTime mainLaunchTimestamp;
 #import "TGInterfaceManager.h"
 
 #import "TGModernSendCommonMessageActor.h"
+#import "TGPreparedRichMessage.h"
 #import "TGPreparedMessage.h"
+#import "TGPreparedForwardedMessage.h"
+#import "TGForwardOptions.h"
 #import "TGMessageSendOptions.h"
 #import "TGModernSendSecretMessageActor.h"
 
@@ -1400,6 +1406,7 @@ static void discardRetainedMiniApp()
         self.clientUserId = 0;
         self.clientIsActivated = false;
         [TGAppDelegateInstance saveSettings];
+        [TGExtendedNotificationSignals resetCachedStorySettings];
         
         [[TGDatabase instance] dropDatabase];
         if (!soft)
@@ -3601,6 +3608,7 @@ static void discardRetainedMiniApp()
             }
             
             [requestActor exportContactsSuccess:importedArray popularContacts:popularArray users:importedContacts.users];
+            [TGPendingContactNotes contactsImported:importedArray requestedPhoneNumbers:[contacts valueForKey:@"phoneNumber"]];
         }
         else
         {
@@ -3970,6 +3978,8 @@ static void discardRetainedMiniApp()
     if (actor.preparedMessage.sendOptions.silent)
         sendMessage.flags |= (1 << 5);
     sendMessage.scheduleDate = actor.preparedMessage.sendOptions.scheduleDate;
+    if ([actor.preparedMessage isKindOfClass:[TGPreparedRichMessage class]])
+        sendMessage.serializedRichMessage = [(TGPreparedRichMessage *)actor.preparedMessage serializedInput];
     CFAbsoluteTime sendStart = CFAbsoluteTimeGetCurrent();
     
     return [[TGTelegramNetworking instance] performRpc:sendMessage completionBlock:^(id result, __unused int64_t responseTime, MTRpcError *error)
@@ -4229,8 +4239,10 @@ static void discardRetainedMiniApp()
 
     TLMetaRpc *request = nil;
     TLInputPeer *monoforumPeer = [self monoforumInputPeerForPreparedMessage:actor.preparedMessage];
+    TGForwardOptions *forwardOptions = [actor.preparedMessage isKindOfClass:[TGPreparedForwardedMessage class]] ? ((TGPreparedForwardedMessage *)actor.preparedMessage).forwardOptions : nil;
+    int32_t forwardOptionFlags = (forwardOptions ?: [TGForwardOptions defaultOptions]).requestFlags;
 
-    if (topMessageId != 0 || monoforumPeer != nil || actor.preparedMessage.sendAs != nil || actor.preparedMessage.allowPaidStars > 0 || actor.preparedMessage.effectId != 0 || actor.preparedMessage.sendOptions != nil)
+    if (forwardOptionFlags != 0 || topMessageId != 0 || monoforumPeer != nil || actor.preparedMessage.sendAs != nil || actor.preparedMessage.allowPaidStars > 0 || actor.preparedMessage.effectId != 0 || actor.preparedMessage.sendOptions != nil)
     {
         TGIOS6ForwardMessagesToThreadRpc *forwardMessages = [[TGIOS6ForwardMessagesToThreadRpc alloc] init];
         forwardMessages.toPeer = [self createInputPeerForConversation:conversationId accessHash:accessHash];
@@ -4255,10 +4267,7 @@ static void discardRetainedMiniApp()
         }
         if (TGPeerIdIsChannel(conversationId) && !notifyMembers)
             forwardMessages.flags |= (1 << 5);
-        if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesForwardNoAuthor])
-            forwardMessages.flags |= (1 << 11);
-        if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesForwardNoCaption])
-            forwardMessages.flags |= (1 << 11) | (1 << 12);
+        forwardMessages.flags |= forwardOptionFlags;
         request = forwardMessages;
     }
     else
@@ -4276,10 +4285,6 @@ static void discardRetainedMiniApp()
                 forwardMessages.flags |= (1 << 5);
             }
         }
-        if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesForwardNoAuthor])
-            forwardMessages.flags |= (1 << 11);
-        if ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesForwardNoCaption])
-            forwardMessages.flags |= (1 << 11) | (1 << 12);
         request = forwardMessages;
     }
 
@@ -4782,9 +4787,11 @@ static void discardRetainedMiniApp()
             NSString *tone = [NSString stringWithFormat:@"%d", toneId];
             peerNotifySettings.sound = tone;
             peerNotifySettings.soundTitle = tone;
+            peerNotifySettings.soundRingtoneId = [TGRingtoneStore documentIdForSoundId:toneId];
         }
     }
 
+    [TGExtendedNotificationSignals applyCachedStorySettingsForPeerId:peerId toSettings:peerNotifySettings];
     updatePeerNotifySettings.settings = peerNotifySettings;
     
     return [[TGTelegramNetworking instance] performRpc:updatePeerNotifySettings completionBlock:^(id result, __unused int64_t responseTime, MTRpcError *error)

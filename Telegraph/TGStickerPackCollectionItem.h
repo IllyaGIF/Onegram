@@ -23,6 +23,7 @@ typedef enum {
 @property (nonatomic) bool unread;
 @property (nonatomic) TGStickerPackItemStatus status;
 @property (nonatomic) bool isChecked;
+@property (nonatomic) bool hidesStickerCount;
 
 @property (nonatomic, copy) void (^previewStickerPack)();
 @property (nonatomic, copy) void (^deleteStickerPack)();

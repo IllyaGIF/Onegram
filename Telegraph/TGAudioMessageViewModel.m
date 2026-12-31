@@ -618,7 +618,7 @@ static UIImage *TGAudioMessageTranscribeButtonImage(UIColor *color, int state)
     if (_textModel.text.length != 0 && ![_textModel.text isEqualToString:@" "]) {
         textSize = _textModel.frame.size;
         width = MAX(width, CGCeil(textSize.width));
-        textSize.height += 10.0f;
+        textSize.height += 10.0f + [self timeRowSpacingForTextModel:_textModel];
         if (infoWidth < FLT_EPSILON) {
             height -= 10.0f;
         }

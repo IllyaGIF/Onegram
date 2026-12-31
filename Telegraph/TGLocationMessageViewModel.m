@@ -12,14 +12,18 @@
 #import "TGModernFlatteningViewModel.h"
 
 #import "TGPresentation.h"
+#import "TGSecretChatMaps.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGLocationSignals.h"
 #import "../submodules/LegacyComponents/LegacyComponents/TGImageUtils.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGPeerIdAdapter.h"
 
 @interface TGLocationMessageViewModel ()
 {
     TGModernTextViewModel *_venueAddressModel;
     TGVenueAttachment *_venue;
+    NSString *_mapUri;
+    int64_t _peerId;
     
     TGModernImageViewModel *_pinShadowModel;
     TGModernImageViewModel *_pinBackgroundModel;
@@ -46,7 +50,8 @@
         subtitle = venue.address;
     }
     
-    [imageInfo addImageWithSize:size url:[[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&noPin=1&offset=-18", latitude, longitude, (int)size.width, (int)size.height]];
+    NSString *mapUri = [[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&noPin=1&offset=-18", latitude, longitude, (int)size.width, (int)size.height];
+    [imageInfo addImageWithSize:size url:[TGSecretChatMaps thumbnailUri:mapUri forPeerId:message.cid]];
     
     _ignoreMessageLifetime = true;
     _ignoreEditing = true;
@@ -56,6 +61,8 @@
     if (self != nil)
     {
         _venue = venue;
+        _mapUri = mapUri;
+        _peerId = message.cid;
         
         self.imageModel.ignoresInvertColors = false;
         self.imageModel.frame = CGRectMake(0, 0, size.width, size.height);
@@ -94,6 +101,34 @@
         [self addSubmodel:_pinIconModel];
     }
     return self;
+}
+
+- (void)dealloc
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:TGSecretChatMapSourceChangedNotification object:nil];
+}
+
+- (void)bindViewToContainer:(UIView *)container viewStorage:(TGModernViewStorage *)viewStorage
+{
+    [super bindViewToContainer:container viewStorage:viewStorage];
+    
+    if (!TGPeerIdIsSecretChat(_peerId))
+        return;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateMapUri) name:TGSecretChatMapSourceChangedNotification object:nil];
+    [self updateMapUri];
+    [TGSecretChatMaps askForSourceIfNeededInPeerId:_peerId];
+}
+
+- (void)unbindView:(TGModernViewStorage *)viewStorage
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:TGSecretChatMapSourceChangedNotification object:nil];
+    
+    [super unbindView:viewStorage];
+}
+
+- (void)updateMapUri
+{
+    [self.imageModel setUri:[TGSecretChatMaps thumbnailUri:_mapUri forPeerId:_peerId]];
 }
 
 - (void)updateMessage:(TGMessage *)message viewStorage:(TGModernViewStorage *)viewStorage sizeUpdated:(bool *)sizeUpdated

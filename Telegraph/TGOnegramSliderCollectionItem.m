@@ -7,10 +7,14 @@
 #import "TGPresentation.h"
 #import "TGFlatControls.h"
 
+static const CGFloat TGOnegramSliderHeight = 78.0f;
+static const CGFloat TGOnegramSliderStopsHeight = 22.0f;
+
 @interface TGOnegramSliderCollectionItemView : TGCollectionItemView
 {
     UILabel *_titleLabel;
     UILabel *_valueLabel;
+    NSArray *_stopLabels;
     UISlider *_slider;
 }
 
@@ -38,7 +42,7 @@
         _valueLabel.textAlignment = NSTextAlignmentRight;
         [self addSubview:_valueLabel];
 
-        _slider = [[UISlider alloc] init];
+        _slider = TGSliderControlCreate();
         [_slider addTarget:self action:@selector(sliderChanged) forControlEvents:UIControlEventValueChanged];
         [_slider addTarget:self action:@selector(sliderCommitted) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [self addSubview:_slider];
@@ -51,12 +55,52 @@
     [super setPresentation:presentation];
     _titleLabel.textColor = presentation.pallete.collectionMenuTextColor;
     _valueLabel.textColor = presentation.pallete.collectionMenuVariantColor;
+    [self updateStopColors];
     if (TGFlatControlsEnabled())
         TGFlatControlsApplySliderStyle(_slider, presentation.pallete.collectionMenuAccentColor, presentation.pallete.collectionMenuAccessoryColor);
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
     else if ([_slider respondsToSelector:@selector(setMinimumTrackTintColor:)])
         _slider.minimumTrackTintColor = presentation.pallete.collectionMenuAccentColor;
 #endif
+}
+
+- (void)reloadStopLabels
+{
+    for (UILabel *label in _stopLabels)
+        [label removeFromSuperview];
+    NSMutableArray *labels = [[NSMutableArray alloc] init];
+    for (NSString *title in _item.stopTitles)
+    {
+        UILabel *label = [[UILabel alloc] init];
+        label.backgroundColor = [UIColor clearColor];
+        label.font = TGSystemFontOfSize(14.0f);
+        label.text = title;
+        [self addSubview:label];
+        [labels addObject:label];
+    }
+    _stopLabels = labels;
+    [self updateStopColors];
+}
+
+- (void)updateStopColors
+{
+    NSInteger selectedIndex = [_item selectedStopIndex];
+    TGPresentationPallete *pallete = self.presentation.pallete;
+    [_stopLabels enumerateObjectsUsingBlock:^(UILabel *label, NSUInteger index, __unused BOOL *stop)
+    {
+        label.textColor = (NSInteger)index == selectedIndex ? pallete.collectionMenuAccentColor : pallete.collectionMenuVariantColor;
+    }];
+}
+
+- (void)layoutStopLabelsAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)width
+{
+    NSUInteger count = _stopLabels.count;
+    [_stopLabels enumerateObjectsUsingBlock:^(UILabel *label, NSUInteger index, __unused BOOL *stop)
+    {
+        CGFloat labelWidth = MIN(width / count, CGCeil(OGPlatformTextSize(label.text, label.font, CGSizeMake(width, TGOnegramSliderStopsHeight), UILineBreakModeTailTruncation).width));
+        CGFloat position = count < 2 ? 0.0f : (CGFloat)index / (CGFloat)(count - 1);
+        label.frame = CGRectMake(x + CGFloor((width - labelWidth) * position), y, labelWidth, TGOnegramSliderStopsHeight);
+    }];
 }
 
 - (float)sliderPositionForValue:(NSInteger)value
@@ -80,6 +124,9 @@
 {
     TGOnegramSliderCollectionItem *item = _item;
     _titleLabel.text = item.title;
+    _titleLabel.hidden = item.title.length == 0;
+    _valueLabel.hidden = _titleLabel.hidden;
+    [self reloadStopLabels];
     _slider.minimumValue = (float)item.minimumValue;
     _slider.maximumValue = (float)item.maximumValue;
     _slider.value = [self sliderPositionForValue:item.value];
@@ -95,6 +142,7 @@
         return;
     item.value = value;
     _valueLabel.text = item.valueFormatter != nil ? item.valueFormatter(value) : [[NSString alloc] initWithFormat:@"%d", (int)value];
+    [self updateStopColors];
     [self setNeedsLayout];
     if (item.valueChanged != nil)
         item.valueChanged(value);
@@ -119,7 +167,8 @@
     CGFloat valueWidth = MIN(width * 0.4f, CGCeil(OGPlatformTextSize(_valueLabel.text, _valueLabel.font, CGSizeMake(width, 24.0f), UILineBreakModeTailTruncation).width));
     _titleLabel.frame = CGRectMake(originX, 11.0f, width - valueWidth - 8.0f, 22.0f);
     _valueLabel.frame = CGRectMake(maxX - valueWidth, 11.0f, valueWidth, 22.0f);
-    _slider.frame = CGRectMake(originX, 38.0f, width, 30.0f);
+    [self layoutStopLabelsAtX:originX y:_titleLabel.hidden ? 11.0f : 35.0f width:width];
+    _slider.frame = CGRectMake(originX, self.bounds.size.height - 40.0f, width, 30.0f);
 }
 
 @end
@@ -149,7 +198,18 @@
 
 - (CGSize)itemSizeForContainerSize:(CGSize)containerSize
 {
-    return CGSizeMake(containerSize.width, 78.0f);
+    bool stacksStops = _stopTitles.count != 0 && _title.length != 0;
+    return CGSizeMake(containerSize.width, TGOnegramSliderHeight + (stacksStops ? TGOnegramSliderStopsHeight : 0.0f));
+}
+
+- (NSInteger)selectedStopIndex
+{
+    NSInteger lastIndex = (NSInteger)_stopTitles.count - 1;
+    NSInteger range = _maximumValue - _minimumValue;
+    if (lastIndex < 1 || range <= 0)
+        return NSNotFound;
+    NSInteger position = (_reversed ? _maximumValue - _value : _value - _minimumValue) * lastIndex;
+    return position % range == 0 ? position / range : NSNotFound;
 }
 
 - (void)bindView:(TGCollectionItemView *)view

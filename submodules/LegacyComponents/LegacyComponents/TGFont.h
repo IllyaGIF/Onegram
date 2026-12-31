@@ -16,6 +16,8 @@ typedef NS_ENUM(NSInteger, TGEmojiRenderMode)
     TGEmojiRenderModeCombined = 2
 };
 
+extern NSString *const TGEmojiRenderModeChangedNotification;
+
 #ifdef __cplusplus
 extern "C" {
 #endif

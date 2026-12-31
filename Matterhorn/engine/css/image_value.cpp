@@ -451,7 +451,7 @@ bool consumeImageSet(ValueStream& stream, const Token& token, Value& value)
     ValueStream inner(stream.tokens(), stream.source(), stream.blockContents(token), stream.arena());
     ImageSetOption options[32];
     u32 count = 0;
-    bool prefixed = token.value.length() > 8;
+    bool prefixed = token.isFunction("-webkit-image-set");
     do {
         if (count == 32)
             return false;
@@ -512,6 +512,28 @@ bool consumeImageSet(ValueStream& stream, const Token& token, Value& value)
     return true;
 }
 
+}
+
+const Value* selectImage(const Value* value, float deviceScale, float& resolution)
+{
+    resolution = 1;
+    if (!value || value->kind != ValueKind::ImageSet)
+        return value;
+    const css::ImageSet& set = *static_cast<const css::ImageSet*>(value->pointer);
+    const css::ImageSetOption* best = nullptr;
+    for (u32 index = 0; index < set.count; ++index) {
+        const css::ImageSetOption& option = set.options[index];
+        if (!(option.resolution > 0))
+            continue;
+        const bool closer = !best || (best->resolution < deviceScale ? option.resolution > best->resolution
+            : option.resolution >= deviceScale && option.resolution < best->resolution);
+        if (closer)
+            best = &option;
+    }
+    if (!best)
+        return nullptr;
+    resolution = best->resolution;
+    return &best->image;
 }
 
 bool consumeImage(ValueStream& stream, Value& value)

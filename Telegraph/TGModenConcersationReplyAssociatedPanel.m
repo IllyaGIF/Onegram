@@ -1,10 +1,13 @@
+#import "TGSpoilerThumbnail.h"
 #import "TGModenConcersationReplyAssociatedPanel.h"
+#import "TGInputPanelOptionsHint.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernButton.h"
 
 #import "TGDatabase.h"
+#import "TGStoryMediaAttachment.h"
 #import "TGInterfaceAssets.h"
 #import "TGTelegraph.h"
 
@@ -20,6 +23,7 @@
 
 #import "TGPresentation.h"
 #import "TGPollMediaAttachment.h"
+#import "TGStructuredMediaAttachment.h"
 
 @interface TGModenConcersationReplyAssociatedPanel ()
 {
@@ -163,6 +167,24 @@
         }
         index++;
     }
+}
+
+- (void)scheduleOptionsHint
+{
+    __weak TGModenConcersationReplyAssociatedPanel *weakSelf = self;
+    [TGInputPanelOptionsHint scheduleForKind:TGInputPanelOptionsHintReply present:^bool
+    {
+        __strong TGModenConcersationReplyAssociatedPanel *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.window == nil || strongSelf->_isCondensed)
+            return false;
+        [TGInputPanelOptionsHint fadeLabel:strongSelf->_contentLabel changes:^
+        {
+            strongSelf->_contentLabel.text = [TGInputPanelOptionsHint textForKind:TGInputPanelOptionsHintReply];
+            [strongSelf setNeedsLayout];
+            [strongSelf layoutIfNeeded];
+        }];
+        return true;
+    }];
 }
 
 - (void)handleTap:(UITapGestureRecognizer *)__unused gestureRecognizer {
@@ -589,6 +611,17 @@
             text = TGLocalized(@"Message.Contact");
             textColor = mediaTextColor;
         }
+        else if ([attachment isKindOfClass:[TGStoryMediaAttachment class]])
+        {
+            text = TGLocalized(@"Message.Story");
+            textColor = mediaTextColor;
+            break;
+        }
+        else if ([attachment isKindOfClass:[TGStructuredMediaAttachment class]])
+        {
+            text = [(TGStructuredMediaAttachment *)attachment previewText];
+            textColor = mediaTextColor;
+        }
         else if ([attachment isKindOfClass:[TGPollMediaAttachment class]])
         {
             text = [(TGPollMediaAttachment *)attachment previewText];
@@ -623,6 +656,9 @@
     
     if (_isCondensed)
         imageSignal = nil;
+    
+    if (imageSignal != nil && [TGSpoilerThumbnail coversMessage:message])
+        imageSignal = [TGSpoilerThumbnail coveredThumbnailSignal:imageSignal size:CGSizeMake(35.0f, 35.0f) cornerRadius:[TGReplyHeaderModel thumbnailCornerRadius]];
 
     if (imageSignal != nil)
     {

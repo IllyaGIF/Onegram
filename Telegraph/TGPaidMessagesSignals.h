@@ -61,10 +61,6 @@ extern NSString *const TGPaidMessagesStarsKey;
 + (SSignal *)topUpFormForOption:(TGStarsTopUpOption *)option;
 + (SSignal *)sendTopUpForm:(TGStarsTopUpForm *)form credentials:(NSString *)credentials;
 
-+ (SSignal *)chargeStarsForNonContacts;
-+ (SSignal *)setChargeStarsForNonContacts:(int64_t)stars;
-+ (SSignal *)freeExceptionUserIds;
-+ (SSignal *)setFreeExceptionUserIds:(NSArray *)userIds;
 + (SSignal *)chargedStarsFromUserId:(int64_t)userId;
 + (SSignal *)revenueFromUserId:(int64_t)userId;
 + (SSignal *)setFeeRemoved:(bool)removed forUserId:(int64_t)userId refundCharged:(bool)refundCharged;

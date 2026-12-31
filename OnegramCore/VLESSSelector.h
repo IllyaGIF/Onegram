@@ -9,6 +9,7 @@
                            timeout:(NSTimeInterval)timeoutPerConfig;
 
 @property (nonatomic, readonly) NSString *lastReport;
+@property (nonatomic, readonly) NSString *lastFailure;
 
 @property (atomic, readonly) NSUInteger progressDone;
 @property (atomic, readonly) NSUInteger progressTotal;

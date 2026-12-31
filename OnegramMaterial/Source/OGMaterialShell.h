@@ -17,6 +17,7 @@ class OGMaterialShell : public QObject
     Q_PROPERTY(QQmlPropertyMap *state READ state CONSTANT FINAL)
     Q_PROPERTY(OGMaterialListModel *dialogs READ dialogs CONSTANT FINAL)
     Q_PROPERTY(OGMaterialListModel *contacts READ contacts CONSTANT FINAL)
+    Q_PROPERTY(bool moving READ isMoving WRITE setMoving NOTIFY movingChanged FINAL)
 
 public:
     explicit OGMaterialShell(QObject *parent = nullptr);
@@ -30,9 +31,13 @@ public:
 
     void setStateValue(const QString &key, const QVariant &value);
 
+    bool isMoving() const;
+    void setMoving(bool moving);
+
     Q_INVOKABLE void trigger(const QString &action, const QVariantMap &payload = QVariantMap());
 
 Q_SIGNALS:
+    void movingChanged(bool moving);
     void actionTriggered(const QString &action, const QVariantMap &payload);
 
 private:
@@ -40,4 +45,5 @@ private:
     OGMaterialListModel *m_dialogs;
     OGMaterialListModel *m_contacts;
     QHash<QString, OGMaterialListModel *> m_lists;
+    bool m_moving;
 };

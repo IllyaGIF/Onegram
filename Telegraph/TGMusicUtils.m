@@ -5,7 +5,7 @@
 #endif
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
-@interface TGMusicID3ArtworkReader : NSObject
+@interface TGMusicFileArtworkReader : NSObject
 
 + (UIImage *)albumArtworkForURL:(NSURL *)url;
 
@@ -44,7 +44,7 @@ static const CGFloat TGMusicAlbumArtworkThumbnailSide = 48.0f;
     AVAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
     if (asset == nil)
     {
-        completion([self albumArtwork:[TGMusicID3ArtworkReader albumArtworkForURL:url] thumbnail:false]);
+        completion([self albumArtwork:[TGMusicFileArtworkReader albumArtworkForURL:url] thumbnail:false]);
         return;
     }
     
@@ -67,11 +67,11 @@ static const CGFloat TGMusicAlbumArtworkThumbnailSide = 48.0f;
         }
         
         if (image == nil)
-            image = [TGMusicID3ArtworkReader albumArtworkForURL:url];
+            image = [TGMusicFileArtworkReader albumArtworkForURL:url];
         completion([self albumArtwork:image thumbnail:false]);
     }];
 #else
-    completion([self albumArtwork:[TGMusicID3ArtworkReader albumArtworkForURL:url] thumbnail:false]);
+    completion([self albumArtwork:[TGMusicFileArtworkReader albumArtworkForURL:url] thumbnail:false]);
 #endif
 }
 
@@ -84,6 +84,15 @@ static const uint8_t TGID3ExtendedHeaderFlag = 0x40;
 static const uint8_t TGID3v23EncodedFrameFlags = 0x80 | 0x40;
 static const uint8_t TGID3v24EncodedFrameFlags = 0x08 | 0x04;
 static const uint8_t TGID3v24FrameUnsynchronisationFlag = 0x02;
+
+static const uint8_t TGID3v24FooterFlag = 0x10;
+
+static const uint8_t TGFLACMagic[4] = {0x66, 0x4c, 0x61, 0x43};
+static const NSUInteger TGFLACBlockHeaderLength = 4;
+static const uint8_t TGFLACLastBlockFlag = 0x80;
+static const uint8_t TGFLACPictureBlockType = 6;
+static const uint32_t TGFLACFrontCoverPictureType = 3;
+static const NSUInteger TGFLACPictureDimensionsLength = 16;
 
 static const uint8_t TGID3v2Artwork[3] = {0x50, 0x49, 0x43};
 static const uint8_t TGID3v3Artwork[4] = {0x41, 0x50, 0x49, 0x43};
@@ -112,11 +121,88 @@ const uint8_t TGPNGMagic[4] = {0x89, 0x50, 0x4e, 0x47};
 #define V3_LYRICS           @[@((uint8)0x55), @((uint8)0x53), @((uint8)0x4C), @((uint8)0x54)]
 #define V3_TITLE            @[@((uint8)0x54), @((uint8)0x49), @((uint8)0x54), @((uint8)0x32)]
 
-@implementation TGMusicID3ArtworkReader
+@implementation TGMusicFileArtworkReader
 
 + (UIImage *)albumArtworkForURL:(NSURL *)url
 {
     NSData *data = url.path == nil ? nil : [NSData dataWithContentsOfFile:url.path options:NSDataReadingMappedIfSafe error:nil];
+    return [self artworkInID3TagOfData:data] ?: [self artworkInFLACBlocksOfData:data];
+}
+
++ (NSUInteger)lengthOfID3TagInData:(NSData *)data
+{
+    const uint8_t *header = data.bytes;
+    if (data.length < TGID3HeaderLength || memcmp(header, TGID3Magic, 3) != 0)
+        return 0;
+    NSUInteger footerLength = (header[5] & TGID3v24FooterFlag) ? TGID3HeaderLength : 0;
+    return TGID3HeaderLength + [self syncsafeInteger:header + 6] + footerLength;
+}
+
++ (UIImage *)artworkInFLACBlocksOfData:(NSData *)data
+{
+    const uint8_t *bytes = data.bytes;
+    NSUInteger length = data.length;
+    NSUInteger position = [self lengthOfID3TagInData:data];
+    if (length < sizeof(TGFLACMagic) || position > length - sizeof(TGFLACMagic) || memcmp(bytes + position, TGFLACMagic, sizeof(TGFLACMagic)) != 0)
+        return nil;
+    position += sizeof(TGFLACMagic);
+    
+    UIImage *firstImage = nil;
+    bool lastBlock = false;
+    while (!lastBlock && length - position >= TGFLACBlockHeaderLength)
+    {
+        const uint8_t *header = bytes + position;
+        lastBlock = (header[0] & TGFLACLastBlockFlag) != 0;
+        uint8_t blockType = header[0] & ~TGFLACLastBlockFlag;
+        NSUInteger blockLength = ((NSUInteger)header[1] << 16) | ((NSUInteger)header[2] << 8) | header[3];
+        position += TGFLACBlockHeaderLength;
+        if (blockLength > length - position)
+            break;
+        
+        if (blockType == TGFLACPictureBlockType && blockLength >= 4)
+        {
+            bool frontCover = [self bigEndianInteger:bytes + position] == TGFLACFrontCoverPictureType;
+            if (frontCover || firstImage == nil)
+            {
+                UIImage *image = [self imageInFLACPictureBlock:[data subdataWithRange:NSMakeRange(position, blockLength)]];
+                if (image != nil && frontCover)
+                    return image;
+                if (image != nil)
+                    firstImage = image;
+            }
+        }
+        position += blockLength;
+    }
+    return firstImage;
+}
+
++ (UIImage *)imageInFLACPictureBlock:(NSData *)block
+{
+    const uint8_t *bytes = block.bytes;
+    NSUInteger length = block.length;
+    NSUInteger position = 4;
+    for (NSUInteger field = 0; field < 2; field++)
+    {
+        if (length < position || length - position < 4)
+            return nil;
+        NSUInteger fieldLength = [self bigEndianInteger:bytes + position];
+        position += 4;
+        if (fieldLength > length - position)
+            return nil;
+        position += fieldLength;
+    }
+    if (length - position < TGFLACPictureDimensionsLength + 4)
+        return nil;
+    position += TGFLACPictureDimensionsLength;
+    NSUInteger imageLength = [self bigEndianInteger:bytes + position];
+    position += 4;
+    if (imageLength == 0 || imageLength > length - position)
+        return nil;
+    return [UIImage imageWithData:[block subdataWithRange:NSMakeRange(position, imageLength)]];
+}
+
++ (UIImage *)artworkInID3TagOfData:(NSData *)data
+{
     if (data.length < TGID3HeaderLength)
         return nil;
     

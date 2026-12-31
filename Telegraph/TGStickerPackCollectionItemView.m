@@ -192,7 +192,7 @@
         title = TGLocalized(@"StickerPack.BuiltinPackName");
     _titleLabel.text = title;
     
-    _subtitleLabel.text = [[NSString alloc] initWithFormat:TGLocalized([TGStringUtils integerValueFormat:@"StickerPack.StickerCount_" value:stickerPack.documents.count]), [[NSString alloc] initWithFormat:@"%d", (int)stickerPack.documents.count]];
+    _subtitleLabel.text = _hidesStickerCount ? nil : [[NSString alloc] initWithFormat:TGLocalized([TGStringUtils integerValueFormat:@"StickerPack.StickerCount_" value:stickerPack.documents.count]), [[NSString alloc] initWithFormat:@"%d", (int)stickerPack.documents.count]];
     
     if (((TGStickerPackIdReference *)stickerPack.packReference).shortName.length == 0) {
         [self setOptionText:TGLocalized(@"StickerSettings.ContextHide")];

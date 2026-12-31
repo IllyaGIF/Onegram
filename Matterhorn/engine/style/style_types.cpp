@@ -219,91 +219,11 @@ u32 floatBits(float value)
     return value == 0 ? 0 : bits;
 }
 
-double evaluateNode(const css::CalcNode* node, float basis)
+double calcLeaf(const Value& leaf, const void* basis)
 {
-    switch (node->op) {
-    case css::CalcOp::Leaf: {
-        const Value& leaf = node->leaf;
-        if (leaf.kind == css::ValueKind::Dimension && leaf.unit == css::Unit::Percent)
-            return basis * leaf.number / 100;
-        return leaf.number;
-    }
-    case css::CalcOp::Sum: {
-        double total = 0;
-        for (u16 index = 0; index < node->childCount; ++index)
-            total += evaluateNode(node->children[index], basis);
-        return total;
-    }
-    case css::CalcOp::Product: {
-        double total = 1;
-        for (u16 index = 0; index < node->childCount; ++index)
-            total *= evaluateNode(node->children[index], basis);
-        return total;
-    }
-    case css::CalcOp::Negate:
-        return -evaluateNode(node->children[0], basis);
-    case css::CalcOp::Invert: {
-        double value = evaluateNode(node->children[0], basis);
-        return value == 0 ? 0 : 1 / value;
-    }
-    case css::CalcOp::Min: {
-        double result = evaluateNode(node->children[0], basis);
-        for (u16 index = 1; index < node->childCount; ++index) {
-            double value = evaluateNode(node->children[index], basis);
-            result = value < result ? value : result;
-        }
-        return result;
-    }
-    case css::CalcOp::Max: {
-        double result = evaluateNode(node->children[0], basis);
-        for (u16 index = 1; index < node->childCount; ++index) {
-            double value = evaluateNode(node->children[index], basis);
-            result = value > result ? value : result;
-        }
-        return result;
-    }
-    case css::CalcOp::Clamp: {
-        double low = evaluateNode(node->children[0], basis);
-        double middle = evaluateNode(node->children[1], basis);
-        double high = evaluateNode(node->children[2], basis);
-        double result = middle < high ? middle : high;
-        return low > result ? low : result;
-    }
-    case css::CalcOp::Abs:
-        return fabs(evaluateNode(node->children[0], basis));
-    case css::CalcOp::Sign: {
-        double value = evaluateNode(node->children[0], basis);
-        return value > 0 ? 1 : value < 0 ? -1 : 0;
-    }
-    case css::CalcOp::Round: {
-        double value = evaluateNode(node->children[0], basis);
-        double step = node->childCount > 1 ? evaluateNode(node->children[1], basis) : 1;
-        if (step == 0)
-            return 0;
-        double quotient = value / step;
-        switch (node->rounding) {
-        case 1:
-            return ceil(quotient) * step;
-        case 2:
-            return floor(quotient) * step;
-        case 3:
-            return trunc(quotient) * step;
-        default:
-            return floor(quotient + 0.5) * step;
-        }
-    }
-    case css::CalcOp::Mod: {
-        double a = evaluateNode(node->children[0], basis);
-        double b = evaluateNode(node->children[1], basis);
-        return b == 0 ? 0 : a - b * floor(a / b);
-    }
-    case css::CalcOp::Rem: {
-        double a = evaluateNode(node->children[0], basis);
-        double b = evaluateNode(node->children[1], basis);
-        return b == 0 ? 0 : fmod(a, b);
-    }
-    }
-    return 0;
+    if (leaf.kind == css::ValueKind::Dimension && leaf.unit == css::Unit::Percent)
+        return *static_cast<const float*>(basis) * leaf.number / 100;
+    return leaf.number;
 }
 
 }
@@ -320,7 +240,7 @@ float CalcExpression::evaluate(float basis) const
 
 float evaluateCalcNode(const css::CalcNode* root, float basis)
 {
-    double result = evaluateNode(root, basis);
+    double result = css::evaluateCalc(root, calcLeaf, &basis);
     if (result != result)
         return 0;
     if (result > 3.0e38)

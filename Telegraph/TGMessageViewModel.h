@@ -39,6 +39,13 @@ typedef struct {
     CGFloat bottomPostInset;
 } TGMessageViewModelLayoutConstants;
 
+typedef struct {
+    CGPoint dateOrigin;
+    CGPoint firstCheckOrigin;
+    CGPoint secondCheckOrigin;
+    CGPoint progressOrigin;
+} TGMaterialMessageStatusLayout;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -54,6 +61,7 @@ CGFloat TGMessageUnsentButtonOffset(void);
 CGRect TGMessageUnsentButtonFrame(CGRect frame, CGRect contentFrame);
 CGFloat TGMessageFontPointSize(CGFloat points);
 CGFloat TGMessageFontMetric(CGFloat points);
+TGMaterialMessageStatusLayout TGMaterialMessageStatusLayoutMake(CGRect bubbleFrame, bool outgoing, bool reservesChecks, CGSize dateSize, CGFloat dateCapHeight, CGFloat bottomOffset);
 void TGUpdateMessageViewModelLayoutConstants(CGFloat baseFontPointSize);
 bool TGMessageViewModelShouldDisplayConversationAvatar(TGConversation *author, TGModernViewContext *context);
     

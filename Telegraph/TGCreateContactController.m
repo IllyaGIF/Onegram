@@ -9,6 +9,9 @@
 #import "TGUserInfoCollectionItem.h"
 #import "TGUserInfoEditingPhoneCollectionItem.h"
 #import "TGUserInfoAddPhoneCollectionItem.h"
+#import "TGUserInfoEditingAboutCollectionItem.h"
+#import "TGPendingContactNotes.h"
+#import "TGProfileSignals.h"
 
 #import "TGPhoneLabelPickerController.h"
 
@@ -30,6 +33,7 @@
     NSIndexPath *_currentLabelPickerIndexPath;
     
     TGContactMediaAttachment *_attachment;
+    TGUserInfoEditingAboutCollectionItem *_noteItem;
 }
 
 @end
@@ -42,6 +46,7 @@
     if (self != nil)
     {
         [self _commonInit:true];
+        [self addNoteSection];
         
         _activateNameEditingOnReset = true;
     }
@@ -54,6 +59,7 @@
     if (self != nil)
     {
         [self _commonInit:true];
+        [self addNoteSection];
         
         _uid = uid;
         _user = [[TGDatabaseInstance() loadUser:_uid] copy];
@@ -97,6 +103,7 @@
     if (self != nil)
     {
         [self _commonInit:true];
+        [self addNoteSection];
         
         _user = [[TGUser alloc] init];
         _user.firstName = firstName;
@@ -311,6 +318,37 @@
     }
 }
 
+- (void)addNoteSection
+{
+    _noteItem = [[TGUserInfoEditingAboutCollectionItem alloc] init];
+    _noteItem.maxLength = [TGProfileSignals contactNoteLengthLimit];
+    _noteItem.placeholder = TGLocalized(@"AddContact.NotePlaceholder");
+    _noteItem.showRemainingCount = true;
+    __weak TGCreateContactController *weakSelf = self;
+    _noteItem.heightChanged = ^
+    {
+        __strong TGCreateContactController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        [strongSelf.collectionLayout invalidateLayout];
+        [strongSelf.collectionView layoutSubviews];
+    };
+    NSUInteger phonesSectionIndex = [self indexForSection:self.phonesSection];
+    if (phonesSectionIndex != NSNotFound)
+        [self.menuSections insertSection:[[TGCollectionMenuSection alloc] initWithItems:@[_noteItem]] atIndex:phonesSectionIndex + 1];
+}
+
+- (void)saveNoteForPhoneNumbers:(NSArray *)phoneNumbers
+{
+    NSString *note = [_noteItem.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (note.length == 0)
+        return;
+    if (_uid != 0 && [TGDatabaseInstance() uidIsRemoteContact:_uid])
+        [[TGProfileSignals updateNote:note forUserId:_uid] startWithNext:nil];
+    else
+        [TGPendingContactNotes setNote:note forPhoneNumbers:[phoneNumbers valueForKey:@"number"]];
+}
+
 - (void)_resetCollectionView
 {
     [super _resetCollectionView];
@@ -364,6 +402,8 @@
         phonebookContact.firstName = self.userInfoItem.editingFirstName == nil ? @"" : self.userInfoItem.editingFirstName;
         phonebookContact.lastName = self.userInfoItem.editingLastName == nil ? @"" : self.userInfoItem.editingLastName;
         phonebookContact.phoneNumbers = phoneNumbers;
+        
+        [self saveNoteForPhoneNumbers:phoneNumbers];
         
         NSMutableDictionary *options = [[NSMutableDictionary alloc] init];
         options[@"contact"] = phonebookContact;

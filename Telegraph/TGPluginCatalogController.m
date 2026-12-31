@@ -271,7 +271,7 @@ static void TGPluginCatalogReportError(NSString *message)
     [_downloads removeObjectForKey:key];
     [self postChange];
     if (path.length != 0)
-        [TGPluginsController presentInstallPromptForPath:path fileName:fileName];
+        [TGPluginsController presentCatalogInstallPromptForPath:path fileName:fileName];
     else
         TGPluginCatalogReportError(error);
 }

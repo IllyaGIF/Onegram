@@ -10,6 +10,7 @@ Item {
     property string initials
     property int colorIndex: 0
     property bool saved: false
+    property bool archive: false
     property bool online: false
     property int size: 52
 
@@ -19,21 +20,24 @@ Item {
         return MD.Token.isDarkTheme ? Qt.darker(base, 1.2) : base;
     }
 
+    readonly property bool symbolic: saved || archive
+    readonly property bool pictured: uri.length > 0 && !symbolic
+
     implicitWidth: size
     implicitHeight: size
 
     Rectangle {
         anchors.fill: parent
         radius: width / 2
-        color: root.saved ? MD.Token.color.primary : root.placeholderColor
-        visible: avatarImage.status !== Image.Ready
+        color: root.saved ? MD.Token.color.primary : (root.archive ? MD.Token.color.outline : root.placeholderColor)
+        opacity: avatarImage.status === Image.Ready ? 0 : 1
 
         MD.Text {
             anchors.centerIn: parent
-            visible: !root.saved
+            visible: !root.symbolic
             text: root.initials
             color: "#ffffff"
-            typescale: root.size >= 48 ? MD.Token.typescale.title_medium : MD.Token.typescale.label_large
+            typescale: root.size >= 96 ? MD.Token.typescale.headline_medium : root.size >= 48 ? MD.Token.typescale.title_medium : MD.Token.typescale.label_large
             prominent: true
             wrapMode: Text.NoWrap
             elide: Text.ElideNone
@@ -41,12 +45,12 @@ Item {
 
         Loader {
             anchors.centerIn: parent
-            active: root.saved
+            active: root.symbolic
             sourceComponent: RowIcon {
-                text: MD.Token.icon.bookmark
+                text: root.archive ? MD.Token.icon.archive : MD.Token.icon.bookmark
                 fill: true
                 size: Math.round(root.size * 0.46)
-                color: MD.Token.color.on_primary
+                color: root.archive ? MD.Token.color.surface : MD.Token.color.on_primary
             }
         }
     }
@@ -54,13 +58,12 @@ Item {
     Image {
         id: avatarImage
         anchors.fill: parent
-        visible: root.uri.length > 0 && !root.saved
         asynchronous: true
         cache: true
         smooth: true
         fillMode: Image.PreserveAspectCrop
         sourceSize: Qt.size(Math.ceil(root.size * Screen.devicePixelRatio), Math.ceil(root.size * Screen.devicePixelRatio))
-        source: visible ? MaterialImages.avatar(root.uri) : ""
+        source: root.pictured ? MaterialImages.avatar(root.uri) : ""
     }
 
     Loader {

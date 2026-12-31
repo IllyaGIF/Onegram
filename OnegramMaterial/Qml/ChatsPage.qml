@@ -10,8 +10,25 @@ Item {
     property bool active: false
     property string searchText: ""
     readonly property string query: searchText.trim().toLowerCase()
+    readonly property bool searching: query.length > 0
     readonly property var shellState: host.shellState
+    readonly property bool archiveShown: shellState.archiveShown
+    readonly property bool filtered: shellState.selectedFolder > 0 || shellState.unreadOnly
+    readonly property var searchRows: host.shell.list("search")
+    readonly property bool showsLocalMatches: searchRows.count === 0 && shellState.searching
     property bool fabShown: true
+
+    onQueryChanged: host.shell.trigger("search", { "text": query })
+    onArchiveShownChanged: Qt.callLater(list.positionViewAtBeginning)
+
+    Connections {
+        target: page.host
+
+        function onTabReselected(tab) {
+            if (tab === 0)
+                list.scrollToStart();
+        }
+    }
 
     opacity: active ? 1 : 0
     scale: active ? 1 : 0.96
@@ -47,12 +64,20 @@ Item {
             text: page.shellState.connectionTitle
         }
 
+        SessionReviewBanner {
+            Layout.fillWidth: true
+            review: page.shellState.sessionReview
+            onConfirmed: page.host.shell.trigger("confirmSession", {})
+            onRejected: page.host.shell.trigger("rejectSession", {})
+        }
+
         TabList {
             id: list
             objectName: "chatList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            model: page.query.length > 0 ? matches : page.host.shell.dialogs
+            model: page.searching ? (page.showsLocalMatches ? matches : page.searchRows) : page.host.shell.dialogs
+            onModelChanged: page.fabShown = true
 
             property real lastContentY: 0
 
@@ -61,6 +86,25 @@ Item {
                 if (Math.abs(delta) > 4) {
                     page.fabShown = delta < 0 || contentY <= originY + 4;
                     lastContentY = contentY;
+                }
+            }
+
+            section.property: page.searching && !page.showsLocalMatches ? "section" : ""
+            section.delegate: Item {
+                id: sectionHeader
+                required property string section
+                width: ListView.view ? ListView.view.width : 0
+                height: section.length > 0 ? 32 : 0
+                visible: height > 0
+
+                MD.Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: sectionHeader.section
+                    typescale: MD.Token.typescale.title_small
+                    color: MD.Token.color.primary
+                    wrapMode: Text.NoWrap
                 }
             }
 
@@ -109,16 +153,53 @@ Item {
                         }
                     }
 
+                    TouchRow {
+                        objectName: "archiveBack"
+                        width: parent.width
+                        height: visible ? 48 : 0
+                        visible: page.archiveShown && !page.searching
+                        leftPadding: 16
+                        rightPadding: 16
+                        onClicked: page.host.shell.trigger("closeArchive", {})
+
+                        contentItem: Row {
+                            spacing: 16
+
+                            RowIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: MD.Token.icon.arrow_back
+                                size: 24
+                                color: MD.Token.color.on_surface
+                            }
+
+                            MD.Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: page.host.tr("OnegramChats.Archive", "Archived chats")
+                                typescale: MD.Token.typescale.title_medium
+                                color: MD.Token.color.on_surface
+                                wrapMode: Text.NoWrap
+                            }
+                        }
+                    }
+
                     FolderTabs {
                         width: parent.width
                         host: page.host
-                        visible: page.query.length === 0 && (page.shellState.folders?.length ?? 0) > 1
+                        visible: !page.searching && !page.archiveShown && (page.shellState.folders?.length ?? 0) > 1
+                    }
+
+                    UnreadOnlyPanel {
+                        width: parent.width
+                        title: page.host.tr("ChatList.UnreadOnlyPanel.ShowAll", "Show All Chats")
+                        subtitle: page.host.tr("ChatList.UnreadOnlyPanel.Info", "only unread chats shown")
+                        shown: !page.searching && !page.archiveShown && page.shellState.unreadOnly === true
+                        onClicked: page.host.shell.trigger("showAllChats", {})
                     }
                 }
             }
 
             onAtYEndChanged: {
-                if (atYEnd && count > 0 && page.query.length === 0)
+                if (atYEnd && count > 0 && !page.searching && !page.archiveShown)
                     page.host.shell.trigger("loadMore", {});
             }
 
@@ -153,7 +234,7 @@ Item {
             MD.CircularIndicator {
                 objectName: "chatLoadingIndicator"
                 anchors.centerIn: parent
-                visible: page.host.shell.dialogs.count === 0 && page.shellState.dialogsLoading
+                visible: page.searching ? page.shellState.searching && list.count === 0 : page.host.shell.dialogs.count === 0 && page.shellState.dialogsLoading
                 indeterminate: true
                 running: visible
             }
@@ -163,10 +244,21 @@ Item {
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: -48
                 width: parent.width - 64
-                visible: page.host.shell.dialogs.count === 0 && !page.shellState.dialogsLoading
-                icon: MD.Token.icon.forum
-                title: page.host.tr("DialogList.NoMessagesTitle", "You have no conversations yet")
-                subtitle: page.host.tr("Material.EmptyChatsText", "Start messaging by pressing the pencil button below.")
+                visible: !page.searching && page.host.shell.dialogs.count === 0 && !page.shellState.dialogsLoading
+                icon: page.filtered ? MD.Token.icon.folder : MD.Token.icon.forum
+                title: page.filtered ? page.host.tr("Material.EmptyFolder", "No chats here yet") : page.host.tr("DialogList.NoMessagesTitle", "You have no conversations yet")
+                subtitle: page.filtered ? "" : page.host.tr("Material.EmptyChatsText", "Start messaging by pressing the pencil button below.")
+            }
+
+            EmptyState {
+                objectName: "chatSearchEmptyState"
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: -48
+                width: parent.width - 64
+                visible: page.searching && !page.shellState.searching && list.count === 0
+                icon: MD.Token.icon.search_off
+                title: page.host.tr("Conversation.SearchNoResults", "No Results")
+                subtitle: ""
             }
         }
     }
@@ -176,7 +268,7 @@ Item {
         objectName: "composeButton"
         anchors.right: parent.right
         anchors.rightMargin: 16
-        y: page.fabShown ? page.height - height - 16 : page.height + 8
+        y: page.fabShown && !page.searching ? page.height - height - 16 : page.height + 8
         icon.name: MD.Token.icon.edit
 
         Behavior on y {

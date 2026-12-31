@@ -77,6 +77,12 @@ public:
 
     bool contains(const K& key) const { return find(key) != nullptr; }
 
+    void prefetch(const K& key) const
+    {
+        if (m_capacity)
+            __builtin_prefetch(&m_hashes[storedHash(key) & (m_capacity - 1)]);
+    }
+
     template <typename... Args> AddResult add(const K& key, Args&&... args)
     {
         u32 hash = storedHash(key);
@@ -104,6 +110,8 @@ public:
 
     bool remove(const K& key)
     {
+        if (!m_size)
+            return false;
         u32 slot = findSlot(key, storedHash(key));
         if (slot == kNotFound)
             return false;
@@ -124,6 +132,22 @@ public:
         u32 needed = capacityFor(count);
         if (needed > m_capacity)
             rehash(needed);
+    }
+
+    bool tryGrow()
+    {
+        if (!needsGrowth())
+            return true;
+        const u32 capacity = m_capacity ? m_capacity * 2 : kMinimumCapacity;
+        auto* hashes = static_cast<u32*>(memory::tryAllocate(P, sizeof(u32) * capacity));
+        auto* entries = hashes ? static_cast<Entry*>(memory::tryAllocate(P, sizeof(Entry) * capacity)) : nullptr;
+        if (entries) {
+            moveTo(hashes, entries, capacity);
+            return true;
+        }
+        if (hashes)
+            memory::deallocate(P, hashes, sizeof(u32) * capacity);
+        return false;
     }
 
     template <typename F> void forEach(F&& visitor)
@@ -228,12 +252,18 @@ private:
     void rehash(u32 newCapacity)
     {
         MH_CHECK(isPowerOfTwo(newCapacity));
+        auto* hashes = static_cast<u32*>(memory::allocate(P, sizeof(u32) * newCapacity));
+        moveTo(hashes, static_cast<Entry*>(memory::allocate(P, sizeof(Entry) * newCapacity)), newCapacity);
+    }
+
+    void moveTo(u32* hashes, Entry* entries, u32 newCapacity)
+    {
         u32* oldHashes = m_hashes;
         Entry* oldEntries = m_entries;
         u32 oldCapacity = m_capacity;
 
-        m_hashes = static_cast<u32*>(memory::allocate(P, sizeof(u32) * newCapacity));
-        m_entries = static_cast<Entry*>(memory::allocate(P, sizeof(Entry) * newCapacity));
+        m_hashes = hashes;
+        m_entries = entries;
         m_capacity = newCapacity;
         for (u32 index = 0; index < newCapacity; ++index)
             m_hashes[index] = 0;

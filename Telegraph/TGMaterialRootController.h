@@ -10,5 +10,6 @@
 - (instancetype)initWithDialogListController:(TGDialogListController *)dialogListController presentation:(TGPresentation *)presentation;
 
 - (void)localizationUpdated;
+- (NSArray *)rowsForConversations:(NSArray *)conversations;
 
 @end

@@ -16,10 +16,11 @@ namespace md = material_color_utilities;
 static const int OGMaterialPlayerSampleSide = 112;
 static const int OGMaterialPlayerQuantizedColors = 128;
 
-bool OGMaterialPlayerSeedFromImage(const QImage &image, QRgb *seed)
+QList<QRgb> OGMaterialSeedsFromImage(const QImage &image, int count, QRgb fallback)
 {
+    QList<QRgb> seeds;
     if (image.isNull() || image.width() <= 0 || image.height() <= 0)
-        return false;
+        return seeds;
 
     QImage sample = image;
     int longestSide = qMax(image.width(), image.height());
@@ -37,16 +38,23 @@ bool OGMaterialPlayerSeedFromImage(const QImage &image, QRgb *seed)
 
     md::QuantizerResult quantized = md::QuantizeCelebi(pixels, OGMaterialPlayerQuantizedColors);
     if (quantized.color_to_count.empty())
-        return false;
+        return seeds;
 
     md::ScoreOptions options;
-    options.desired = 1;
+    options.desired = size_t(qMax(1, count));
     options.filter = true;
-    options.fallback_color_argb = int(*seed);
-    std::vector<md::Argb> ranked = md::RankedSuggestions(quantized.color_to_count, options);
-    if (ranked.empty())
+    options.fallback_color_argb = int(fallback);
+    for (md::Argb color : md::RankedSuggestions(quantized.color_to_count, options))
+        seeds.append(color);
+    return seeds;
+}
+
+bool OGMaterialPlayerSeedFromImage(const QImage &image, QRgb *seed)
+{
+    QList<QRgb> seeds = OGMaterialSeedsFromImage(image, 1, *seed);
+    if (seeds.isEmpty())
         return false;
-    *seed = ranked.front();
+    *seed = seeds.first();
     return true;
 }
 
@@ -66,7 +74,11 @@ QVariantMap OGMaterialPlayerPaletteFromSeed(QRgb seed, bool dark)
         { "primaryContainer", md::MaterialDynamicColors::PrimaryContainer() },
         { "onPrimaryContainer", md::MaterialDynamicColors::OnPrimaryContainer() },
         { "secondaryContainer", md::MaterialDynamicColors::SecondaryContainer() },
-        { "onSecondaryContainer", md::MaterialDynamicColors::OnSecondaryContainer() }
+        { "onSecondaryContainer", md::MaterialDynamicColors::OnSecondaryContainer() },
+        { "tertiaryContainer", md::MaterialDynamicColors::TertiaryContainer() },
+        { "onTertiaryContainer", md::MaterialDynamicColors::OnTertiaryContainer() },
+        { "surfaceHighest", md::MaterialDynamicColors::SurfaceContainerHighest() },
+        { "outline", md::MaterialDynamicColors::Outline() }
     };
 
     QVariantMap palette;

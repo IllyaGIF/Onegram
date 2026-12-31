@@ -14,6 +14,7 @@ enum class RequestDestination : u8 {
     Style,
     Font,
     Media,
+    Track,
     Manifest,
     Worker,
 };
@@ -47,6 +48,7 @@ bool isSameOrigin(const Url& a, const Url& b);
 bool isSameSite(const Url& a, const Url& b);
 FetchSite classifySite(const Url& initiator, const Url& target);
 bool computeReferrer(const Url& referrer, const Url& target, ReferrerPolicy policy, Vector<char, Pool::Network>& out);
+bool hidesOrigin(const Url& origin, const Url& target, ReferrerPolicy policy);
 ReferrerPolicy parseReferrerPolicy(StringView value, ReferrerPolicy fallback);
 StringView destinationName(RequestDestination destination);
 StringView modeName(RequestMode mode);

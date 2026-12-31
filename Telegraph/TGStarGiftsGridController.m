@@ -29,7 +29,7 @@ static const NSInteger TGStarGiftsGridCreateTab = -2;
     bool _reachedEnd;
     TGProfileGridView *_gridView;
     UILabel *_emptyLabel;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     SMetaDisposable *_loadDisposable;
     
     int32_t _collectionId;
@@ -147,7 +147,7 @@ static const NSInteger TGStarGiftsGridCreateTab = -2;
     _emptyLabel.hidden = true;
     [self.view addSubview:_emptyLabel];
 
-    _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     _activityIndicator.hidesWhenStopped = true;
     [self.view addSubview:_activityIndicator];
 

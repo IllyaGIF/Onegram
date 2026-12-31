@@ -117,6 +117,8 @@ static SSignal *OGPeerDialogsDatabaseSignal(const char *file, int line, id (^blo
 
 @end
 
+static const NSTimeInterval TGPeerReadStatesValidationRetryDelay = 30.0;
+
 @implementation TGGroupManagementSignals
 
 + (SSignal *)makeGroupWithTitle:(NSString *)title users:(NSArray *)users {
@@ -643,7 +645,7 @@ static SSignal *OGPeerDialogsDatabaseSignal(const char *file, int line, id (^blo
         SSignal *appliedReadStates = [[maybeAppliedReadStates onNext:^(NSDictionary *dict) {
             NSDictionary *readStates = [dict objectForKey:@"readStates"];
             NSMutableDictionary *mentionStates = [dict objectForKey:@"mentionStates"];
-            [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:readStates resetPeerUnseenMentionsStates:mentionStates clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+            [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:readStates resetPeerUnseenMentionsStates:mentionStates clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
         }] retryIf:^bool(id error) {
             if ([error respondsToSelector:@selector(boolValue)] && [error boolValue]) {
                 return true;
@@ -652,10 +654,28 @@ static SSignal *OGPeerDialogsDatabaseSignal(const char *file, int line, id (^blo
             }
         }];
         
-        return [appliedReadStates catch:^SSignal *(__unused id error) {
-            return [SSignal complete];
+        return [appliedReadStates catch:^SSignal *(id error) {
+            return [self _recoverPeerReadStatesValidation:peers error:error];
         }];
     }];
+}
+
++ (SSignal *)_recoverPeerReadStatesValidation:(NSArray *)peers error:(id)error {
+    int32_t errorCode = [error isKindOfClass:[MTRpcError class]] ? ((MTRpcError *)error).errorCode : 0;
+    if (errorCode != 400 && errorCode != 403) {
+        return [[SSignal defer:^SSignal *{
+            return [self _validateGlobalPeerReadStates:peers];
+        }] delay:TGPeerReadStatesValidationRetryDelay onQueue:[SQueue concurrentDefaultQueue]];
+    }
+    if (peers.count == 1) {
+        TGConversation *peer = peers[0];
+        [TGDatabaseInstance() transactionResetPeerReadStates:@{@(peer.conversationId): [NSNull null]}];
+        return [SSignal complete];
+    }
+    NSUInteger half = peers.count / 2;
+    SSignal *first = [self _validateGlobalPeerReadStates:[peers subarrayWithRange:NSMakeRange(0, half)]];
+    SSignal *second = [self _validateGlobalPeerReadStates:[peers subarrayWithRange:NSMakeRange(half, peers.count - half)]];
+    return [first then:second];
 }
 
 + (SSignal *)validatePeerReadStates:(SSignal *)peers {
@@ -1111,7 +1131,7 @@ static SSignal *OGPeerDialogsDatabaseSignal(const char *file, int line, id (^blo
                      }
                  }];
                 
-                [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:updatePeerDrafts removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+                [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:updatePeerDrafts removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
                 
                 for (TGConversation *conversation in conversations) {
                     if (conversation.conversationId == peerId) {

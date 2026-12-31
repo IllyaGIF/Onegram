@@ -2,12 +2,16 @@
 
 #include "platform/trace.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 namespace mh::script {
 
 void ScriptProfiler::beginTask(u64 now)
 {
+    static const bool requested = getenv("MH_JSPROFILE") != nullptr;
+    if (!requested)
+        return;
     m_active = true;
     m_lastSample = now;
     if (!m_windowStart)
@@ -20,17 +24,19 @@ void ScriptProfiler::resume(u64 now)
         m_lastSample = now;
 }
 
-ScriptProfiler::Entry* ScriptProfiler::entryFor(JSRuntime* runtime, JSValueConst function)
+ScriptProfiler::Entry* ScriptProfiler::entryFor(const js::StackFrame& frame)
 {
-    void* key = JS_VALUE_GET_PTR(function);
-    if (Entry* existing = m_entries.find(key))
+    if (Entry* existing = m_entries.find(frame.identity))
         return existing;
     if (m_entries.size() >= kEntryLimit)
         return nullptr;
-    return m_entries.add(key, Entry { JS_DupValueRT(runtime, function), 0, 0, 0 }).value;
+    Entry entry {};
+    memcpy(entry.name, frame.function, sizeof(entry.name));
+    memcpy(entry.location, frame.location, sizeof(entry.location));
+    return m_entries.add(frame.identity, entry).value;
 }
 
-void ScriptProfiler::sample(JSRuntime* runtime, u64 now)
+void ScriptProfiler::sample(js::Runtime* runtime, u64 now)
 {
     if (!m_active || now - m_lastSample < kSampleIntervalMicroseconds)
         return;
@@ -38,20 +44,19 @@ void ScriptProfiler::sample(JSRuntime* runtime, u64 now)
     m_lastSample = now;
     m_sampledTime += elapsed;
     ++m_sampleCount;
-    JSValue stack[kStackDepth];
-    const int depth = JS_CaptureStackFunctions(runtime, stack, kStackDepth);
+    js::StackFrame stack[kStackDepth];
+    const int depth = js::captureStack(runtime, stack, kStackDepth);
     if (depth <= 0) {
         m_untrackedTime += elapsed;
         return;
     }
     for (int index = 0; index < depth; ++index) {
-        void* key = JS_VALUE_GET_PTR(stack[index]);
         bool repeated = false;
         for (int previous = 0; previous < index && !repeated; ++previous)
-            repeated = JS_VALUE_GET_PTR(stack[previous]) == key;
+            repeated = stack[previous].identity == stack[index].identity;
         if (repeated)
             continue;
-        Entry* entry = entryFor(runtime, stack[index]);
+        Entry* entry = entryFor(stack[index]);
         if (!entry) {
             if (index == 0)
                 m_untrackedTime += elapsed;
@@ -65,12 +70,12 @@ void ScriptProfiler::sample(JSRuntime* runtime, u64 now)
     }
 }
 
-void ScriptProfiler::reportRanking(JSRuntime* runtime, u32 navigation, const char* kind, bool bySelfTime)
+void ScriptProfiler::reportRanking(u32 navigation, const char* kind, bool bySelfTime)
 {
     auto timeOf = [bySelfTime](const Entry& entry) { return bySelfTime ? entry.selfTime : entry.totalTime; };
     const Entry* ranked[kReportedEntries] {};
     u32 count = 0;
-    m_entries.forEach([&](void* const&, const Entry& entry) {
+    m_entries.forEach([&](const u64&, const Entry& entry) {
         const u64 time = timeOf(entry);
         if (!time)
             return;
@@ -88,9 +93,8 @@ void ScriptProfiler::reportRanking(JSRuntime* runtime, u32 navigation, const cha
         ranked[position] = &entry;
     });
     for (u32 index = 0; index < count; ++index) {
-        char name[96];
-        char location[320];
-        JS_DescribeStackFunction(runtime, ranked[index]->function, name, sizeof(name), location, sizeof(location));
+        const char* name = ranked[index]->name;
+        const char* location = ranked[index]->location;
         const char* lastSlash = strrchr(location, '/');
         const u64 time = timeOf(*ranked[index]);
         platform::trace::event(kind, navigation, "rank=%u ms=%.1f share=%.1f samples=%u fn=%s at=%s",
@@ -99,24 +103,27 @@ void ScriptProfiler::reportRanking(JSRuntime* runtime, u32 navigation, const cha
     }
 }
 
-void ScriptProfiler::report(JSRuntime* runtime, u32 navigation, u64 now)
+void ScriptProfiler::report(u32 navigation, u64 now)
 {
-    if (!m_windowStart || now - m_windowStart < kReportIntervalMicroseconds)
-        return;
+    if (m_windowStart && now - m_windowStart >= kReportIntervalMicroseconds)
+        flush(navigation, now);
+}
+
+void ScriptProfiler::flush(u32 navigation, u64 now)
+{
     if (m_sampleCount) {
         platform::trace::event("js.profile", navigation,
             "window_ms=%.1f sampled_ms=%.1f samples=%u functions=%u untracked_ms=%.1f",
             (now - m_windowStart) / 1000.0, m_sampledTime / 1000.0, m_sampleCount, m_entries.size(), m_untrackedTime / 1000.0);
-        reportRanking(runtime, navigation, "js.profile.self", true);
-        reportRanking(runtime, navigation, "js.profile.total", false);
+        reportRanking(navigation, "js.profile.self", true);
+        reportRanking(navigation, "js.profile.total", false);
     }
-    clear(runtime);
+    clear();
     m_windowStart = now;
 }
 
-void ScriptProfiler::clear(JSRuntime* runtime)
+void ScriptProfiler::clear()
 {
-    m_entries.forEach([&](void* const&, Entry& entry) { JS_FreeValueRT(runtime, entry.function); });
     m_entries.clear();
     m_sampledTime = 0;
     m_untrackedTime = 0;

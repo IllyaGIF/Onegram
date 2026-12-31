@@ -291,8 +291,8 @@ class Instance;
 struct FuncRefEntry {
     Instance* instance { nullptr };
     u32 funcIndex { 0 };
-    void* hostCallable { nullptr };
     bool isNull { true };
+    bool hasCallable { false };
 };
 
 class Table {
@@ -311,6 +311,13 @@ public:
 
     const FuncRefEntry* getFunc(u32 index) const { return index < m_funcs.size() ? &m_funcs[index] : nullptr; }
     bool setFunc(u32 index, const FuncRefEntry& entry, u64 rawHandle);
+    void setHasCallable(u32 index) { m_funcs[index].hasCallable = true; }
+
+    void* holder() const { return m_holder; }
+    void setHolder(void* holder) { m_holder = holder; }
+    bool addReferencedInstance(Instance& instance);
+    const Vector<Instance*, Pool::Script>& referencedInstances() const { return m_referencedInstances; }
+    bool pruneReferencedInstances();
 
     Table() = default;
     ~Table() = default;
@@ -319,6 +326,9 @@ private:
     TableType m_type {};
     Vector<u64, Pool::Script> m_entries;
     Vector<FuncRefEntry, Pool::Script> m_funcs;
+    Vector<Instance*, Pool::Script> m_referencedInstances;
+    usize m_pruneThreshold { 16 };
+    void* m_holder { nullptr };
 };
 
 class Global {
@@ -358,11 +368,14 @@ private:
     Value m_value {};
 };
 
-using HostFuncCallback = bool (*)(void* hostContext, u32 importIndex, const FuncType& sig, const Value* args, Value* results, Error& error);
+struct HostInterface {
+    void* context { nullptr };
+    bool (*call)(void* context, void* activation, u32 importIndex, const FuncType& sig, const Value* args, Value* results, Error& error) { nullptr };
+    void (*retainInTable)(void* activation, Table& table, Instance& instance) { nullptr };
+    bool (*shouldContinue)(void* activation) { nullptr };
+};
 
-struct HostImports {
-    void* hostContext { nullptr };
-    HostFuncCallback callHostFunc { nullptr };
+struct ImportedObjects {
     Vector<Ref<Memory>, Pool::Script> memories;
     Vector<Ref<Table>, Pool::Script> tables;
     Vector<Ref<Global>, Pool::Script> globals;
@@ -372,7 +385,8 @@ class Instance {
 public:
     AtomicRefCount refCount { 1 };
 
-    static Ref<Instance> instantiate(Ref<Module> module, const HostImports& imports, Error& error);
+    static Ref<Instance> create(Ref<Module> module, const HostInterface& host, const ImportedObjects& imports, Error& error);
+    bool initialize(void* activation, Error& error);
     static void destroy(Instance* instance);
 
     Module& module() const { return *m_module; }
@@ -380,13 +394,12 @@ public:
     Table* table(u32 index = 0) const { return index < m_tables.size() ? m_tables[index].get() : nullptr; }
     Global* global(u32 index) const { return index < m_globals.size() ? m_globals[index].get() : nullptr; }
 
-    void setHostContext(void* context, HostFuncCallback callback)
-    {
-        m_hostContext = context;
-        m_hostCallback = callback;
-    }
+    void* hostContext() const { return m_host.context; }
+    bool isExecuting() const { return m_activeEntries > 0; }
+    bool isReferenced() const { return m_isReferenced; }
+    void setReferenced(bool referenced) { m_isReferenced = referenced; }
 
-    bool invoke(u32 funcIndex, const Value* args, u32 argCount, Value* results, u32 resultCount, Error& error);
+    bool invoke(void* activation, u32 funcIndex, const Value* args, u32 argCount, Value* results, u32 resultCount, Error& error);
 
     explicit Instance(Ref<Module> module)
         : m_module(move(module))
@@ -396,7 +409,10 @@ public:
 
 private:
 
-    bool initializeState(const HostImports& imports, Error& error);
+    bool allocateState(const ImportedObjects& imports, Error& error);
+    bool fillState(Error& error);
+    void storeFunc(Table& table, u32 index, u64 functionReference);
+    void copyTableEntry(Table& destination, u32 destinationIndex, const Table& source, u32 sourceIndex);
     bool evalInitExpr(const InitExpr& expr, Value& out, Error& error);
     bool enterFunction(u32 funcIndex, const Value* args, u32 argCount, Value* results, u32 resultCount, u32 depth, Error& error);
     bool executeFunction(u32 localFuncIndex, Value* frame, u32 depth, Error& error);
@@ -404,8 +420,10 @@ private:
     const CompiledFunction* compiledFunction(u32 localFuncIndex, Error& error);
 
     Ref<Module> m_module;
-    void* m_hostContext { nullptr };
-    HostFuncCallback m_hostCallback { nullptr };
+    HostInterface m_host;
+    void* m_activation { nullptr };
+    u32 m_activeEntries { 0 };
+    bool m_isReferenced { false };
     Vector<Ref<Memory>, Pool::Script> m_memories;
     Vector<Ref<Table>, Pool::Script> m_tables;
     Vector<Ref<Global>, Pool::Script> m_globals;

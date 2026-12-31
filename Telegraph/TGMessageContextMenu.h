@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import "TGCollectionItem.h"
 
+@class TGReactionFlightView;
+
 typedef enum {
     TGMessageContextMenuStyleIOS = 0,
     TGMessageContextMenuStyleAndroid = 1
@@ -11,7 +13,9 @@ typedef enum {
 @property (nonatomic, readonly) TGMessageContextMenuStyle style;
 
 @property (nonatomic, copy) void (^actionSelected)(NSDictionary *action);
-@property (nonatomic, copy) void (^reactionSelected)(NSString *reaction);
+@property (nonatomic, copy) void (^reactionSelected)(NSString *reaction, TGReactionFlightView *flight, bool large);
+@property (nonatomic, copy) void (^reactionSectionsRequested)(void);
+@property (nonatomic, weak) UIView *reactionFlightHostView;
 @property (nonatomic, copy) void (^customReactionsRequested)(void);
 @property (nonatomic, copy) void (^dismissed)(void);
 @property (nonatomic) UIEdgeInsets contentInsets;
@@ -20,9 +24,11 @@ typedef enum {
 
 + (TGMessageContextMenuStyle)currentStyle;
 + (UIImage *)blurredSnapshotOfView:(UIView *)view;
++ (void)prepareReactionsForWidth:(CGFloat)width;
 
 - (instancetype)initWithActions:(NSArray *)actions style:(TGMessageContextMenuStyle)style sourceRect:(CGRect)sourceRect previewImage:(UIImage *)previewImage backgroundImage:(UIImage *)backgroundImage;
 - (void)setReactions:(NSArray *)reactions chosenReactions:(NSArray *)chosenReactions customReactionsAvailable:(bool)customReactionsAvailable;
+- (void)setReactionSections:(NSArray *)sections;
 - (void)setInfoTitle:(NSString *)title forAction:(NSString *)action;
 - (void)setAccessoryView:(UIView *)accessoryView forAction:(NSString *)action;
 - (void)beginTrackingTouch;

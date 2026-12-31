@@ -21,6 +21,7 @@ typedef enum {
 @interface OGLogCatalog : NSObject
 
 + (NSArray *)installedApplicationDocumentsPaths;
++ (NSArray *)containerDocumentsPathsForBundleIdentifier:(NSString *)bundleIdentifier;
 + (NSArray *)applicationEntriesWithDocumentsPath:(NSString *)documentsPath;
 + (NSArray *)helperEntries;
 + (NSArray *)systemEntriesWithAdditionalDirectories:(NSArray *)directories;

@@ -1,6 +1,7 @@
 #import "VLESSLatency.h"
 #import "VLESSSession.h"
 #import "VLESSSubscriptions.h"
+#import "VLESSChain.h"
 #import "OGCoreSocket.h"
 
 #include <errno.h>
@@ -82,7 +83,8 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
     if (datagram) return OGCoreSocketEcho([config.host UTF8String], kVLPingTimeout);
     OGCoreConnectFailure reason = OGCoreConnectOK;
     int ms = -1;
-    int fd = OGCoreSocketConnect([config.host UTF8String], config.port, kVLPingTimeout, &reason, &ms);
+    BOOL shadowed = [config usesShadowTLS] && config.shadowTLSPort;
+    int fd = OGCoreSocketConnect([shadowed ? config.shadowTLSAddress : config.host UTF8String], shadowed ? config.shadowTLSPort : config.port, kVLPingTimeout, &reason, &ms);
     if (fd < 0) {
         *failure = [VLESSSession descriptionForConnectFailure:reason];
         return -1;
@@ -106,9 +108,11 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
     NSInteger checkFailures;
     BOOL checked;
     NSString *failure;
+    NSString *relay;
 }
 
 - (void)forgetMeasurements;
+- (BOOL)adoptRelay:(NSString *)line;
 - (BOOL)unavailable;
 - (VLLatencyJob)dueJobAt:(NSTimeInterval)now allowCheck:(BOOL)allowCheck;
 
@@ -119,7 +123,17 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
 - (void)dealloc {
     [config release];
     [failure release];
+    [relay release];
     [super dealloc];
+}
+
+- (BOOL)adoptRelay:(NSString *)line {
+    if (relay == line || [relay isEqualToString:line]) return NO;
+    [relay release];
+    relay = [line copy];
+    unsupported = ![config isSupported];
+    [self forgetMeasurements];
+    return YES;
 }
 
 - (void)forgetMeasurements {
@@ -141,12 +155,13 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
 }
 
 - (VLLatencyJob)dueJobAt:(NSTimeInterval)now allowCheck:(BOOL)allowCheck {
-    if (!datagram && pingedAt <= 0) return VLLatencyJobPing;
-    if (allowCheck) {
-        NSTimeInterval checkEvery = checkFailures == 0 ? (config.protocol == VLProtocolHysteria2 ? kVLDatagramCheckInterval : kVLCheckInterval)
+    if (!datagram && !relay && pingedAt <= 0) return VLLatencyJobPing;
+    if (allowCheck || relay) {
+        NSTimeInterval checkEvery = checkFailures == 0 ? (config.protocol == VLProtocolHysteria2 || config.protocol == VLProtocolTUIC ? kVLDatagramCheckInterval : kVLCheckInterval)
                                   : checkFailures < kVLFailuresForUnavailable ? kVLRetryInterval : kVLFailedRetryInterval;
         if (!checked || VLLatencyIntervalPassed(checkedAt, checkEvery, now)) return VLLatencyJobCheck;
     }
+    if (relay) return VLLatencyJobNone;
     NSTimeInterval pingEvery = pingFailures == 0 ? kVLPingInterval : pingFailures < kVLFailuresForUnavailable ? kVLRetryInterval
                              : datagram ? kVLEchoRetryInterval : kVLFailedRetryInterval;
     if (VLLatencyIntervalPassed(pingedAt, pingEvery, now)) return VLLatencyJobPing;
@@ -221,9 +236,10 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
         VLESSConfig *config = [VLESSConfig configFromURI:line];
         state->config = [config retain];
         state->unsupported = ![config isSupported];
-        state->datagram = config.protocol == VLProtocolHysteria2 || config.protocol == VLProtocolWireGuard;
+        state->datagram = config.protocol == VLProtocolHysteria2 || config.protocol == VLProtocolTUIC || config.protocol == VLProtocolWireGuard;
         state->pingMs = -1;
         state->checkMs = -1;
+        [state adoptRelay:[VLESSChain relayLineForLine:line]];
         [_states setObject:state forKey:line];
     }
     return state;
@@ -246,6 +262,7 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
         for (NSString *line in lines) {
             if (![line isKindOfClass:[NSString class]] || [queued containsObject:line] || [_running containsObject:line]) continue;
             VLLatencyState *state = [self stateForLine:line];
+            if ([state adoptRelay:[VLESSChain relayLineForLine:line]]) changed = YES;
             if (state->unsupported) continue;
             VLLatencyJob job = [state dueJobAt:now allowCheck:[checkable containsObject:line]];
             if (job == VLLatencyJobNone) continue;
@@ -273,6 +290,7 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
         VLESSConfig *config = nil;
         BOOL datagram = NO;
         unsigned long generation = 0;
+        NSString *relay = nil;
         @synchronized (self) {
             if (_queue.count) {
                 NSDictionary *entry = [_queue objectAtIndex:0];
@@ -282,6 +300,7 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
                 config = [[state->config retain] autorelease];
                 datagram = state->datagram;
                 generation = _generation;
+                relay = [[state->relay retain] autorelease];
                 [_queue removeObjectAtIndex:0];
                 [_queuedLines removeObject:line];
                 [_running addObject:line];
@@ -307,7 +326,7 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
         BOOL current = OGCoreSocketNetworkGeneration() == generation;
         @synchronized (self) {
             VLLatencyState *state = [self stateForLine:line];
-            if (!current || generation != _generation) {
+            if (!current || generation != _generation || (relay != state->relay && ![relay isEqualToString:state->relay])) {
                 [_running removeObject:line];
                 [pool drain];
                 continue;
@@ -351,6 +370,15 @@ static int VLLatencyPing(VLESSConfig *config, BOOL datagram, NSString **failure)
         if (state->pingMs >= 0) return [NSNumber numberWithInt:state->pingMs];
         if (state->checkMs >= 0) return [NSNumber numberWithInt:state->checkMs];
         return nil;
+    }
+}
+
+- (NSNumber *)responseForLine:(NSString *)line {
+    if (!line) return nil;
+    @synchronized (self) {
+        VLLatencyState *state = [_states objectForKey:line];
+        BOOL known = state && !state->unsupported && state->config.protocol != VLProtocolWireGuard && ![state unavailable];
+        return known && state->pingMs >= 0 && state->checkMs >= 0 ? [NSNumber numberWithInt:state->checkMs] : nil;
     }
 }
 

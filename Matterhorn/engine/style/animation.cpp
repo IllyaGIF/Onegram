@@ -1,5 +1,6 @@
 #include "style/animation.h"
 #include "style/transform_animation.h"
+#include "style/value_converter.h"
 
 #include "css/value_parser.h"
 
@@ -83,20 +84,24 @@ double linear(const Value& easing, double progress, bool before)
     return mix(left, right, (progress - positions[first]) / interval);
 }
 
-Length combineLength(const Length& a, const Length& b, const Length* base, double progress)
+bool combineLength(const Length& a, const Length& b, const Length* base, double progress, Length& result)
 {
-    if (a.isNumber() && b.isNumber() && (!base || base->isNumber()))
-        return Length::number(mix(a.value(), b.value(), progress) + (base ? base->value() : 0));
+    if (a.isNumber() && b.isNumber() && (!base || base->isNumber())) {
+        result = Length::number(mix(a.value(), b.value(), progress) + (base ? base->value() : 0));
+        return true;
+    }
     const auto linear = [](const Length& length) { return length.isFixed() || length.isPercent() || length.type() == LengthType::Calc; };
     if (!linear(a) || !linear(b) || (base && !linear(*base)))
-        return progress < 0.5 ? a : b;
+        return false;
     const float pixels = mix(a.value(), b.value(), progress) + (base ? base->value() : 0);
     const float percent = mix(a.percentValue(), b.percentValue(), progress) + (base ? base->percentValue() : 0);
     if (a.isFixed() && b.isFixed() && (!base || base->isFixed()))
-        return Length::fixed(pixels);
-    if (a.isPercent() && b.isPercent() && (!base || base->isPercent()))
-        return Length::percent(percent);
-    return Length::calc(pixels, percent);
+        result = Length::fixed(pixels);
+    else if (a.isPercent() && b.isPercent() && (!base || base->isPercent()))
+        result = Length::percent(percent);
+    else
+        result = Length::calc(pixels, percent);
+    return true;
 }
 
 u32 mixedColor(u32 a, u32 b, double progress)
@@ -114,8 +119,36 @@ u32 mixedColor(u32 a, u32 b, double progress)
     return result;
 }
 
+bool lengthOf(Arena& arena, const Value& value, Length& length)
+{
+    const bool simple = value.kind == css::ValueKind::Dimension && (value.unit == css::Unit::Percent || css::unitCategory(value.unit) == css::UnitCategory::Length);
+    if (!simple && (value.kind != css::ValueKind::Calc || static_cast<const css::CalcValue*>(value.pointer)->category != css::UnitCategory::Length))
+        return false;
+    ConversionContext context { arena };
+    length = convertLength(value, context);
+    return true;
+}
+
+Value lengthValue(Arena& arena, const Length& length)
+{
+    if (length.isFixed())
+        return Value::dimension(length.value(), css::Unit::Px);
+    if (length.isPercent() || (length.type() == LengthType::Calc && !length.value()))
+        return Value::dimension(length.percentValue(), css::Unit::Percent);
+    return css::makeCalcSum(arena, Value::dimension(length.percentValue(), css::Unit::Percent),
+        Value::dimension(length.value(), css::Unit::Px), false, css::UnitCategory::Length);
+}
+
 bool interpolateTree(Arena& arena, const Value& a, const Value& b, double progress, Value& output)
 {
+    Length first, last;
+    if ((a.kind == css::ValueKind::Calc || b.kind == css::ValueKind::Calc || a.unit != b.unit) && lengthOf(arena, a, first) && lengthOf(arena, b, last)) {
+        Length combined;
+        if (!combineLength(first, last, nullptr, progress, combined))
+            return false;
+        output = lengthValue(arena, combined);
+        return true;
+    }
     if (a.kind != b.kind || a.detail != b.detail || a.unit != b.unit)
         return false;
     output = a;
@@ -146,11 +179,155 @@ bool interpolateTree(Arena& arena, const Value& a, const Value& b, double progre
         output.pointer = values;
         return true;
     }
+    case css::ValueKind::Empty:
     case css::ValueKind::Keyword:
         return true;
     default:
         return false;
     }
+}
+
+struct ValueLayers {
+    explicit ValueLayers(const Value* value, css::ListSeparator separator)
+    {
+        if (!value || value->isKeyword(Keyword::None))
+            return;
+        const bool list = value->kind == css::ValueKind::List && value->separator() == separator;
+        items = list ? value->items() : value;
+        count = list ? value->count : 1;
+    }
+
+    const Value* items { nullptr };
+    u32 count { 0 };
+};
+
+u32 commonMultiple(u32 first, u32 last)
+{
+    u32 a = first, b = last;
+    while (b) {
+        const u32 remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return first / a * last;
+}
+
+bool interpolateRepeatedList(Arena& arena, const Value* a, const Value* b, double progress, Value& output)
+{
+    const ValueLayers first(a, css::ListSeparator::Comma), last(b, css::ListSeparator::Comma);
+    if (!first.count || !last.count)
+        return false;
+    const u32 count = commonMultiple(first.count, last.count);
+    if (count > 256)
+        return false;
+    if (count == 1)
+        return interpolateTree(arena, *first.items, *last.items, progress, output);
+    auto* values = arena.makeArray<Value>(count);
+    for (u32 index = 0; index < count; ++index) {
+        if (!interpolateTree(arena, first.items[index % first.count], last.items[index % last.count], progress, values[index]))
+            return false;
+    }
+    output = css::makeList(arena, values, count, css::ListSeparator::Comma);
+    return true;
+}
+
+bool interpolateShadow(Arena& arena, const Value* a, const Value* b, double progress, u32 currentColor, Value& output)
+{
+    const Value& shape = a ? *a : *b;
+    if (shape.kind != css::ValueKind::List || shape.count < 4 || (a && b && a->count != b->count))
+        return false;
+    const u32 colorIndex = shape.count == 4 ? 3 : 4;
+    const auto colorOf = [&](const Value* shadow) -> u32 {
+        if (!shadow)
+            return 0;
+        const Value& color = shadow->items()[colorIndex];
+        return color.kind == css::ValueKind::Color ? color.rgba() : currentColor;
+    };
+    Value parts[6];
+    for (u32 index = 0; index < shape.count; ++index) {
+        if (index == colorIndex) {
+            const bool current = a && b && a->items()[index].kind != css::ValueKind::Color && b->items()[index].kind != css::ValueKind::Color;
+            parts[index] = current ? shape.items()[index] : Value::colorValue(mixedColor(colorOf(a), colorOf(b), progress));
+            continue;
+        }
+        parts[index] = shape.items()[index];
+        if (index > colorIndex) {
+            if (a && b && a->items()[index].kind != b->items()[index].kind)
+                return false;
+            continue;
+        }
+        if (parts[index].kind != css::ValueKind::Dimension)
+            return false;
+        const double value = mix(a ? a->items()[index].number : 0, b ? b->items()[index].number : 0, progress);
+        parts[index].number = static_cast<float>(index == 2 ? fmax(0, value) : value);
+    }
+    output = css::makeList(arena, parts, shape.count, css::ListSeparator::Space);
+    return true;
+}
+
+bool interpolateShadowList(Arena& arena, const Value* a, const Value* b, double progress, u32 currentColor, Value& output)
+{
+    const ValueLayers first(a, css::ListSeparator::Comma), last(b, css::ListSeparator::Comma);
+    const u32 count = first.count > last.count ? first.count : last.count;
+    if (!count) {
+        output = Value::keyword(Keyword::None);
+        return true;
+    }
+    auto* shadows = arena.makeArray<Value>(count);
+    for (u32 index = 0; index < count; ++index) {
+        if (!interpolateShadow(arena, index < first.count ? &first.items[index] : nullptr, index < last.count ? &last.items[index] : nullptr,
+                progress, currentColor, shadows[index]))
+            return false;
+    }
+    output = css::makeList(arena, shadows, count, css::ListSeparator::Comma);
+    return true;
+}
+
+bool interpolateFilterList(Arena& arena, const Value* a, const Value* b, double progress, u32 currentColor, Value& output)
+{
+    const ValueLayers first(a, css::ListSeparator::Space), last(b, css::ListSeparator::Space);
+    const u32 count = first.count > last.count ? first.count : last.count;
+    if (!count) {
+        output = Value::keyword(Keyword::None);
+        return true;
+    }
+    auto* functions = arena.makeArray<Value>(count);
+    for (u32 index = 0; index < count; ++index) {
+        const Value* from = index < first.count ? &first.items[index] : nullptr;
+        const Value* to = index < last.count ? &last.items[index] : nullptr;
+        const Value& shape = from ? *from : *to;
+        if (shape.kind != css::ValueKind::Function || shape.count != 1 || (from && to && (to->kind != css::ValueKind::Function || to->functionName() != from->functionName())))
+            return false;
+        const Keyword name = shape.functionName();
+        Value argument = shape.items()[0];
+        if (name == Keyword::DropShadow) {
+            if (!interpolateShadow(arena, from ? from->items() : nullptr, to ? to->items() : nullptr, progress, currentColor, argument))
+                return false;
+        } else {
+            const bool additive = name == Keyword::Brightness || name == Keyword::Contrast || name == Keyword::Opacity || name == Keyword::Saturate;
+            const auto amount = [&](const Value* function, double& number) {
+                number = additive ? 1 : 0;
+                if (!function)
+                    return true;
+                const Value& value = function->items()[0];
+                if (value.kind != css::ValueKind::Number && value.kind != css::ValueKind::Dimension)
+                    return false;
+                number = value.kind == css::ValueKind::Dimension && value.unit == css::Unit::Percent ? value.number / 100 : value.number;
+                return true;
+            };
+            double start, end;
+            if (!amount(from, start) || !amount(to, end))
+                return false;
+            if (argument.unit == css::Unit::Percent)
+                argument = Value::numberValue(0);
+            const double value = mix(start, end, progress);
+            const bool bounded = name == Keyword::Grayscale || name == Keyword::Invert || name == Keyword::Opacity || name == Keyword::Sepia;
+            argument.number = static_cast<float>(name == Keyword::HueRotate ? value : fmax(0, bounded ? fmin(1, value) : value));
+        }
+        functions[index] = css::makeFunction(arena, name, &argument, 1);
+    }
+    output = css::makeList(arena, functions, count, css::ListSeparator::Space);
+    return true;
 }
 
 }
@@ -446,25 +623,31 @@ bool interpolateAnimationProperty(css::PropertyId property, StorageKind kind, vo
         return true;
     }
     case StorageKind::Integer: {
+        if (*static_cast<const i32*>(first) == kIntegerAuto || *static_cast<const i32*>(last) == kIntegerAuto
+            || (add && *static_cast<const i32*>(underlying) == kIntegerAuto))
+            return false;
         const auto base = add ? *static_cast<const i32*>(underlying) : 0;
         const auto value = floor(mix(*static_cast<const i32*>(first), *static_cast<const i32*>(last), progress) + base + 0.5);
         *static_cast<i32*>(result) = static_cast<i32>(fmax(-2147483648.0, fmin(2147483647.0, value)));
         return true;
     }
     case StorageKind::Length:
-        *static_cast<Length*>(result) = combineLength(*static_cast<const Length*>(first), *static_cast<const Length*>(last),
-            add ? static_cast<const Length*>(underlying) : nullptr, progress);
-        return true;
+        return combineLength(*static_cast<const Length*>(first), *static_cast<const Length*>(last),
+            add ? static_cast<const Length*>(underlying) : nullptr, progress, *static_cast<Length*>(result));
     case StorageKind::LengthPair: {
         const auto& a = *static_cast<const LengthPair*>(first);
         const auto& b = *static_cast<const LengthPair*>(last);
         const auto* base = add ? static_cast<const LengthPair*>(underlying) : nullptr;
-        *static_cast<LengthPair*>(result) = {
-            combineLength(a.first, b.first, base ? &base->first : nullptr, progress),
-            combineLength(a.second, b.second, base ? &base->second : nullptr, progress) };
+        LengthPair pair;
+        if (!combineLength(a.first, b.first, base ? &base->first : nullptr, progress, pair.first)
+            || !combineLength(a.second, b.second, base ? &base->second : nullptr, progress, pair.second))
+            return false;
+        *static_cast<LengthPair*>(result) = pair;
         return true;
     }
     case StorageKind::Color:
+        if (static_cast<const StyleColor*>(first)->kind == ColorKind::Auto || static_cast<const StyleColor*>(last)->kind == ColorKind::Auto)
+            return false;
         *static_cast<StyleColor*>(result) = StyleColor::absolute(mixedColor(static_cast<const StyleColor*>(first)->resolve(currentColor),
             static_cast<const StyleColor*>(last)->resolve(currentColor), progress));
         return true;
@@ -480,9 +663,31 @@ bool interpolateAnimationProperty(css::PropertyId property, StorageKind kind, vo
         const auto* b = static_cast<const TreeRef*>(last)->get();
         Value interpolated;
         const auto* base = static_cast<const TreeRef*>(underlying)->get();
-        const bool ok = property == css::PropertyId::Transform
-            ? interpolateTransform(scratch, a, b, base, progress, composition, interpolated)
-            : a && b && interpolateTree(scratch, *a, *b, progress, interpolated);
+        bool ok;
+        switch (property) {
+        case css::PropertyId::Transform:
+            ok = interpolateTransform(scratch, a, b, base, progress, composition, interpolated);
+            break;
+        case css::PropertyId::BoxShadow:
+        case css::PropertyId::TextShadow:
+            ok = interpolateShadowList(scratch, a, b, progress, currentColor, interpolated);
+            break;
+        case css::PropertyId::Filter:
+        case css::PropertyId::BackdropFilter:
+            ok = interpolateFilterList(scratch, a, b, progress, currentColor, interpolated);
+            break;
+        case css::PropertyId::BackgroundPositionX:
+        case css::PropertyId::BackgroundPositionY:
+        case css::PropertyId::BackgroundSize:
+        case css::PropertyId::MaskPositionX:
+        case css::PropertyId::MaskPositionY:
+        case css::PropertyId::MaskSize:
+            ok = interpolateRepeatedList(scratch, a, b, progress, interpolated);
+            break;
+        default:
+            ok = a && b && interpolateTree(scratch, *a, *b, progress, interpolated);
+            break;
+        }
         if (!ok)
             return false;
         *static_cast<TreeRef*>(result) = makeTree(interpolated);

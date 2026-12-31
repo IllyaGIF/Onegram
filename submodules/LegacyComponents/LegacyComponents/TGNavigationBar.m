@@ -774,6 +774,13 @@ static void OGCompatNavBarApplyEdgeButtonFonts(UINavigationBar *navigationBar, U
     return 37.0f;
 }
 
+- (CGFloat)visibleMusicPlayerHeight
+{
+    if (!_showMusicPlayerView || _musicPlayerSuppressed || _musicPlayerHostView != nil)
+        return 0.0f;
+    return _minimizedMusicPlayer ? 2.0f : self.musicPlayerHeight;
+}
+
 - (void)setMusicPlayerHostView:(UIView *)musicPlayerHostView
 {
     if (_musicPlayerHostView != musicPlayerHostView)
@@ -824,11 +831,13 @@ static void OGCompatNavBarApplyEdgeButtonFonts(UINavigationBar *navigationBar, U
         return;
     _musicPlayerSuppressed = musicPlayerSuppressed;
     _musicPlayerContainer.hidden = musicPlayerSuppressed;
+    [self setNeedsLayout];
 }
 
 - (void)showMusicPlayerView:(bool)show animation:(void (^)())animation
 {
     _showMusicPlayerView = show;
+    [self setNeedsLayout];
     if (show)
     {
         if (_musicPlayerContainer == nil)
@@ -882,6 +891,7 @@ static void OGCompatNavBarApplyEdgeButtonFonts(UINavigationBar *navigationBar, U
     if (_minimizedMusicPlayer != minimizedMusicPlayer)
     {
         _minimizedMusicPlayer = minimizedMusicPlayer;
+        [self setNeedsLayout];
         if (_showMusicPlayerView)
         {
             [UIView animateWithDuration:0.25 delay:0.0 options:7 << 16 animations:^

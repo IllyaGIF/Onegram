@@ -69,6 +69,7 @@
             break;
             
         case TGMediaAssetsControllerSetProfilePhotoIntent:
+        case TGMediaAssetsControllerSetProfileMediaIntent:
         case TGMediaAssetsControllerPassportIntent:
             hasEditing = true;
             break;
@@ -258,7 +259,7 @@
                 return TGMediaAssetsVideoCellKind;
                 
             case TGMediaAssetGifType:
-                if (_intent == TGMediaAssetsControllerSetProfilePhotoIntent || _intent == TGMediaAssetsControllerSetCustomWallpaperIntent || _intent == TGMediaAssetsControllerPassportIntent || _intent == TGMediaAssetsControllerPassportMultipleIntent)
+                if (_intent == TGMediaAssetsControllerSetProfilePhotoIntent || _intent == TGMediaAssetsControllerSetProfileMediaIntent || _intent == TGMediaAssetsControllerSetCustomWallpaperIntent || _intent == TGMediaAssetsControllerPassportIntent || _intent == TGMediaAssetsControllerPassportMultipleIntent)
                     return TGMediaAssetsPhotoCellKind;
                 else
                     return TGMediaAssetsGifCellKind;
@@ -356,9 +357,24 @@
     return mixin;
 }
 
+- (void)presentVideoAvatarEditorForAsset:(TGMediaAsset *)asset
+{
+    TGMediaAssetsController *assetsController = (TGMediaAssetsController *)self.navigationController;
+    TGVideoAvatarEditorController *controller = [[TGVideoAvatarEditorController alloc] initWithContext:_context asset:asset];
+    controller.coverPrompt = assetsController.videoAvatarCoverPrompt;
+    controller.completion = assetsController.videoAvatarCompletionBlock;
+    [assetsController pushViewController:controller animated:true];
+}
+
 - (void)collectionView:(PSUICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath
 {
     TGMediaAsset *asset = [self _itemAtIndexPath:indexPath];
+
+    if (_intent == TGMediaAssetsControllerSetProfileMediaIntent && asset.type == TGMediaAssetVideoType)
+    {
+        [self presentVideoAvatarEditorForAsset:asset];
+        return;
+    }
 
     if (_intent == TGMediaAssetsControllerSetCustomWallpaperIntent)
     {
@@ -382,7 +398,7 @@
     }
 
     __weak TGMediaAssetsPickerController *weakSelf = self;
-    if (_intent == TGMediaAssetsControllerSetProfilePhotoIntent)
+    if (_intent == TGMediaAssetsControllerSetProfilePhotoIntent || _intent == TGMediaAssetsControllerSetProfileMediaIntent)
     {
         TGPhotoEditorController *controller = [[TGPhotoEditorController alloc] initWithContext:_context item:asset intent:TGPhotoEditorControllerAvatarIntent adjustments:nil caption:nil screenImage:thumbnailImage availableTabs:[TGPhotoEditorController defaultTabsForAvatarIntent] selectedTab:TGPhotoEditorCropTab];
         controller.editingContext = self.editingContext;

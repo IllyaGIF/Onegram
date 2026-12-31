@@ -4,6 +4,7 @@
 #include "base/vector.h"
 #include "platform/file.h"
 #include "text/sfnt.h"
+#include "text/space_effect.h"
 
 struct hb_face_t;
 struct hb_font_t;
@@ -67,12 +68,27 @@ public:
     hb_face_t* harfBuzzFace() const { return m_face; }
     u32 glyphFor(u32 code) const;
     bool covers(u32 code) const { return glyphFor(code) != 0; }
-    bool spaceSensitive() const;
+    SpaceEffect spaceEffect() const;
+    bool coversAscii(u32 code) const
+    {
+        if (!m_asciiCoverageKnown)
+            loadAsciiCoverage();
+        return m_asciiCoverage[code >> 5] & (1u << (code & 31));
+    }
+
+    bool coversAsciiLetters() const
+    {
+        constexpr u32 kLetters = 0x07fffffe;
+        if (!m_asciiCoverageKnown)
+            loadAsciiCoverage();
+        return (m_asciiCoverage[2] & m_asciiCoverage[3] & kLetters) == kLetters;
+    }
 
     FontFace() = default;
     ~FontFace();
 
 private:
+    void loadAsciiCoverage() const;
     friend class Font;
     Ref<FontData> m_data;
     u32 m_index { 0 };
@@ -80,7 +96,10 @@ private:
     FaceMetrics m_metrics {};
     hb_face_t* m_face { nullptr };
     hb_font_t* m_coverage { nullptr };
-    mutable i8 m_spaceSensitive { -1 };
+    mutable SpaceEffect m_spaceEffect { SpaceEffect::None };
+    mutable bool m_spaceEffectKnown { false };
+    mutable u32 m_asciiCoverage[4] {};
+    mutable bool m_asciiCoverageKnown { false };
 };
 
 struct FontMetrics {
@@ -93,6 +112,8 @@ struct FontMetrics {
     float xHeight;
     float capHeight;
     float zeroAdvance;
+    float averageAdvance;
+    float maximumAdvance;
     float ideographicAdvance;
     float spaceAdvance;
     float underlinePosition;

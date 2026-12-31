@@ -192,7 +192,7 @@ static UIImage *TGUserInfoStarsRatingBadgeImage(int32_t level, UIColor *color)
     
     UIImageView *_avatarIconView;
     UIImageView *_avatarOverlay;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     bool _avatarPlaceholderDisabled;
     
     int64_t _uidForPlaceholderCalculation;
@@ -1219,7 +1219,7 @@ NSString *TGIOS6ProfileMusicTitle(TGDocumentMediaAttachment *document)
         
         if (_activityIndicator == nil)
         {
-            _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+            _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
             _activityIndicator.userInteractionEnabled = false;
             CGRect activityFrame = _activityIndicator.frame;
             activityFrame.origin = CGPointMake(_avatarView.frame.origin.x + CGFloor((_avatarView.frame.size.width - activityFrame.size.width) / 2.0f), _avatarView.frame.origin.y + CGFloor((_avatarView.frame.size.height - activityFrame.size.height) / 2.0f));

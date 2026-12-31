@@ -30,6 +30,7 @@ typedef struct {
 } OGCoreSocketAddress;
 
 int OGCoreSocketPrepare(int fd);
+int OGCoreSocketHasNetwork(void);
 int OGCoreSocketResolve(const char *host, unsigned short port, double timeout, OGCoreSocketAddress *addresses, int capacity, OGCoreConnectFailure *failure);
 int OGCoreSocketPreferredFamily(const char *host);
 void OGCoreSocketRememberFamily(const char *host, int family);

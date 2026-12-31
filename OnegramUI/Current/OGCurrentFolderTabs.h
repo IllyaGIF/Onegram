@@ -39,6 +39,10 @@ FOUNDATION_EXPORT NSArray *OGCurrentFolderTabsFillSlotWidths(NSArray *itemWidths
 @property (nonatomic, retain) UIColor *badgeTextColor;
 @property (nonatomic, retain) UIFont *titleFont;
 @property (nonatomic, retain) UIFont *badgeFont;
+@property (nonatomic) BOOL connected;
+@property (nonatomic, retain) UIColor *segmentColor;
+@property (nonatomic, retain) UIColor *selectedSegmentColor;
+@property (nonatomic, retain) UIColor *selectedTitleColor;
 
 - (void)setTabs:(NSArray *)tabs selectedIndex:(NSInteger)selectedIndex animated:(BOOL)animated;
 - (void)setSelectedIndex:(NSInteger)selectedIndex animated:(BOOL)animated;

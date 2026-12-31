@@ -533,6 +533,9 @@ static bool TGMessageTextMayContainPhone(NSString *text)
             } else if ([entity isKindOfClass:[TGMessageEntityBlockquote class]]) {
                 if (entity.range.length != 0)
                     [textCheckingResults addObject:[[TGTextCheckingResult alloc] initWithRange:entity.range type:TGTextCheckingResultTypeBlockquote contents:@""]];
+            } else if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]]) {
+                if (entity.range.length != 0)
+                    [textCheckingResults addObject:[[TGTextCheckingResult alloc] initWithRange:entity.range type:TGTextCheckingResultTypeLink contents:[NSString stringWithFormat:@"tg-date://%d", ((TGMessageEntityFormattedDate *)entity).date]]];
             } else if ([entity isKindOfClass:[TGMessageEntityMention class]]) {
                 if (entity.range.length > 1) {
                     [textCheckingResults addObject:[[TGTextCheckingResult alloc] initWithRange:entity.range type:TGTextCheckingResultTypeMention contents:[text substringWithRange:NSMakeRange(entity.range.location + 1, entity.range.length - 1)]]];
@@ -1010,6 +1013,9 @@ static bool TGMessageTextMayContainPhone(NSString *text)
                     } else if ([entity isKindOfClass:[TGMessageEntityBlockquote class]]) {
                         if (entity.range.length != 0)
                             [textCheckingResults addObject:[[TGTextCheckingResult alloc] initWithRange:entity.range type:TGTextCheckingResultTypeBlockquote contents:@""]];
+                    } else if ([entity isKindOfClass:[TGMessageEntityFormattedDate class]]) {
+                        if (entity.range.length != 0)
+                            [textCheckingResults addObject:[[TGTextCheckingResult alloc] initWithRange:entity.range type:TGTextCheckingResultTypeLink contents:[NSString stringWithFormat:@"tg-date://%d", ((TGMessageEntityFormattedDate *)entity).date]]];
                     } else if ([entity isKindOfClass:[TGMessageEntityMention class]]) {
                         if (entity.range.length > 1) {
                             [textCheckingResults addObject:[[TGTextCheckingResult alloc] initWithRange:entity.range type:TGTextCheckingResultTypeMention contents:[_text substringWithRange:NSMakeRange(entity.range.location + 1, entity.range.length - 1)]]];

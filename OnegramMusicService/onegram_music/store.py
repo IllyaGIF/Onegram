@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import queue
 import re
 import sqlite3
 import threading
@@ -23,6 +24,10 @@ QUERY_TOKENS = 8
 REFERENCE_BATCH = 500
 PREFIX_LENGTH = 2
 ARTIST_QUERY_RELEASES = 2
+READERS = 6
+READER_CACHE_KILOBYTES = 8192
+RANKING_SECONDS = 1.5
+PROGRESS_INSTRUCTIONS = 10000
 WORD = re.compile(r"\w+", re.UNICODE)
 
 SCHEMA = """
@@ -252,8 +257,56 @@ def _ranked(scored, seeders, limit, identity, relevance):
     return ranked
 
 
+class QueryTimeout(Exception):
+    pass
+
+
+class Readers:
+    def __init__(self, path, count):
+        self._path = path
+        self._idle = queue.LifoQueue()
+        for _ in range(count):
+            self._idle.put(None)
+
+    def _open(self):
+        connection = sqlite3.connect(str(self._path), check_same_thread=False, isolation_level=None)
+        connection.execute("PRAGMA query_only = 1")
+        connection.execute("PRAGMA cache_size = -%d" % READER_CACHE_KILOBYTES)
+        return connection
+
+    def fetch(self, sql, parameters, seconds):
+        connection = self._idle.get()
+        try:
+            if connection is None:
+                connection = self._open()
+            if seconds is None:
+                return connection.execute(sql, parameters).fetchall()
+            deadline = time.monotonic() + seconds
+            connection.set_progress_handler(lambda: time.monotonic() > deadline, PROGRESS_INSTRUCTIONS)
+            try:
+                return connection.execute(sql, parameters).fetchall()
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+                    raise QueryTimeout()
+                raise
+            finally:
+                connection.set_progress_handler(None, 0)
+        finally:
+            self._idle.put(connection)
+
+    def close(self):
+        while True:
+            try:
+                connection = self._idle.get_nowait()
+            except queue.Empty:
+                return
+            if connection is not None:
+                connection.close()
+
+
 class Store:
     def __init__(self, path):
+        self._readers = Readers(path, READERS)
         self._connection = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._lock = threading.RLock()
         with self._lock:
@@ -272,6 +325,7 @@ class Store:
                 self._connection.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
 
     def close(self):
+        self._readers.close()
         with self._lock:
             self._connection.close()
 
@@ -286,9 +340,8 @@ class Store:
             self._connection.execute("COMMIT")
             return result
 
-    def _query(self, sql, parameters=()):
-        with self._lock:
-            return self._connection.execute(sql, parameters).fetchall()
+    def _query(self, sql, parameters=(), seconds=None):
+        return self._readers.fetch(sql, parameters, seconds)
 
     def replace_forums(self, forums):
         def work(connection):
@@ -442,19 +495,37 @@ class Store:
         rows = self._query("SELECT title, length, performer, album FROM tracks WHERE id = ?", ((release.topic_id << TRACK_SHIFT) | file_index,))
         return Track(release, file_index, *rows[0]) if rows else None
 
-    def search(self, query, limit):
+    def search_releases(self, query, limit):
         expression = match_expression(query)
         if expression is None:
-            return [], []
+            return []
         release_rows = self._query(
             "SELECT bm25(release_index), %s FROM release_index JOIN releases r ON r.topic_id = release_index.rowid"
             " WHERE release_index MATCH ? AND r.seeders > 0 AND r.state != 2 ORDER BY rank LIMIT ?" % RELEASE_COLUMNS,
             (expression, SEARCH_CANDIDATES))
         releases = [(row[0], _release(row[1:])) for row in release_rows]
-        track_rows = self._query(
-            "SELECT bm25(track_index), t.id, t.title, t.length, t.performer, t.album, %s FROM track_index JOIN tracks t ON t.id = track_index.rowid"
-            " JOIN releases r ON r.topic_id = (t.id >> %d) WHERE track_index MATCH ? AND r.seeders > 0 AND r.state = 1"
-            " ORDER BY rank LIMIT ?" % (RELEASE_COLUMNS, TRACK_SHIFT), (expression, TRACK_CANDIDATES))
+        tokens = _words(query)[:QUERY_TOKENS]
+        return _ranked(releases, lambda release: release.seeders, limit, lambda release: release.topic_id,
+                       lambda release: _release_relevance(release, tokens))
+
+    def _track_rows(self, expression):
+        try:
+            return self._query(
+                "SELECT bm25(track_index), t.id, t.title, t.length, t.performer, t.album, %s FROM track_index JOIN tracks t ON t.id = track_index.rowid"
+                " JOIN releases r ON r.topic_id = (t.id >> %d) WHERE track_index MATCH ? AND r.seeders > 0 AND r.state = 1"
+                " ORDER BY rank LIMIT ?" % (RELEASE_COLUMNS, TRACK_SHIFT), (expression, TRACK_CANDIDATES), RANKING_SECONDS)
+        except QueryTimeout:
+            return self._query(
+                "SELECT 0.0, t.id, t.title, t.length, t.performer, t.album, %s FROM"
+                " (SELECT rowid AS id FROM track_index WHERE track_index MATCH ? ORDER BY rowid DESC LIMIT ?) newest"
+                " JOIN tracks t ON t.id = newest.id JOIN releases r ON r.topic_id = (t.id >> %d) WHERE r.seeders > 0 AND r.state = 1"
+                % (RELEASE_COLUMNS, TRACK_SHIFT), (expression, TRACK_CANDIDATES))
+
+    def search_tracks(self, query, limit):
+        expression = match_expression(query)
+        if expression is None:
+            return []
+        track_rows = self._track_rows(expression)
         tracks = []
         for row in track_rows:
             release = _release(row[6:])
@@ -464,10 +535,8 @@ class Store:
         title_releases = {track.release.topic_id for _, track in tracks if _track_relevance(track, tokens) == 0}
         artist_query = len(artist_releases) >= ARTIST_QUERY_RELEASES and len(artist_releases) > len(title_releases)
         relevance = _artist_track_relevance if artist_query else _track_relevance
-        return (_ranked(releases, lambda release: release.seeders, limit, lambda release: release.topic_id,
-                        lambda release: _release_relevance(release, tokens)),
-                _ranked(tracks, lambda track: track.release.seeders, limit, lambda track: track.identity,
-                        lambda track: relevance(track, tokens)))
+        return _ranked(tracks, lambda track: track.release.seeders, limit, lambda track: track.identity,
+                       lambda track: relevance(track, tokens))
 
     def track_candidates(self, text, limit):
         expression = match_expression(text, False)

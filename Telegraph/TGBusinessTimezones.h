@@ -8,5 +8,8 @@
 + (SSignal *)updates;
 + (NSInteger)utcOffsetForTimezoneId:(NSString *)timezoneId;
 + (NSInteger)localUtcOffset;
++ (NSArray *)sortedTimezoneIds;
++ (NSString *)titleForTimezoneId:(NSString *)timezoneId;
++ (NSString *)offsetTitleForTimezoneId:(NSString *)timezoneId;
 
 @end

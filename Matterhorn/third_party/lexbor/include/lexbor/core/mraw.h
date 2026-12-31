@@ -25,13 +25,21 @@ extern "C" {
     : sizeof(size_t))
 
 
+#define LEXBOR_MRAW_SMALL_COUNT 64
+
 typedef struct {
     lexbor_mem_t *mem;
     lexbor_bst_t *cache;
     size_t       ref_count;
+    size_t       live_size;
+    uint64_t     small_sizes;
+    void         *small[LEXBOR_MRAW_SMALL_COUNT];
 }
 lexbor_mraw_t;
 
+
+LXB_API void
+lexbor_mraw_quarantine(bool enabled);
 
 LXB_API lexbor_mraw_t *
 lexbor_mraw_create(void);

@@ -24,6 +24,7 @@ struct PropertySink {
 
     Declaration items[kCapacity];
     u32 count { 0 };
+    bool asksForAbsent { false };
 
     void add(PropertyId property, const Value& value, u8 flags)
     {

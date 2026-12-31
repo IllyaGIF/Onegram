@@ -866,6 +866,11 @@ static void TGSetLegacyInterfaceOrientation(UIInterfaceOrientation interfaceOrie
     return false;
 }
 
+- (bool)allowsFullWidthPopGestureAtPoint:(CGPoint)__unused point
+{
+    return false;
+}
+
 - (UIPopoverController *)popoverController
 {
     if ([self.navigationController isKindOfClass:[TGNavigationController class]])
@@ -1402,6 +1407,15 @@ static void TGSetLegacyInterfaceOrientation(UIInterfaceOrientation interfaceOrie
     return [self _updateControllerInsetForOrientation:orientation statusBarHeight:statusBarHeight keyboardHeight:keyboardHeight force:(bool)force notify:notify];
 }
 
+- (CGFloat)padNavigationBarHeight
+{
+    if (!TGIsPad() || iosMajorVersion() < 12)
+        return 0.0f;
+    
+    UINavigationBar *navigationBar = self.navigationController.navigationBar;
+    return navigationBar == nil ? 0.0f : [navigationBar sizeThatFits:navigationBar.bounds.size].height;
+}
+
 - (CGFloat)navigationBarHeightForInterfaceOrientation:(UIInterfaceOrientation)orientation
 {
     static CGFloat portraitHeight = 44.0f;
@@ -1423,7 +1437,8 @@ static void TGSetLegacyInterfaceOrientation(UIInterfaceOrientation interfaceOrie
         }
     });
     
-    return (UIInterfaceOrientationIsPortrait(orientation) ? portraitHeight : landscapeHeight) + _additionalNavigationBarHeight;
+    CGFloat height = UIInterfaceOrientationIsPortrait(orientation) ? portraitHeight : landscapeHeight;
+    return MAX(height, [self padNavigationBarHeight]) + _additionalNavigationBarHeight;
 }
 
 - (CGFloat)tabBarHeight:(bool)landscape safeAreaInset:(UIEdgeInsets)safeAreaInset
@@ -1446,8 +1461,23 @@ static void TGSetLegacyInterfaceOrientation(UIInterfaceOrientation interfaceOrie
     return [TGViewController safeAreaInsetForOrientation:orientation];
 }
 
++ (UIEdgeInsets)padSafeAreaInset
+{
+    static CGFloat bottom = 0.0f;
+    if ([NSThread isMainThread])
+    {
+        UIEdgeInsets windowInsets = UIEdgeInsetsZero;
+        if (OGPlatformGetSafeAreaInsets([[LegacyComponentsGlobals provider] applicationWindows].firstObject, &windowInsets))
+            bottom = windowInsets.bottom;
+    }
+    return UIEdgeInsetsMake(0.0f, 0.0f, bottom, 0.0f);
+}
+
 + (UIEdgeInsets)safeAreaInsetForOrientation:(UIInterfaceOrientation)orientation
 {
+    if (TGIsPad())
+        return [self padSafeAreaInset];
+    
     if (![TGViewController hasNotchedScreen])
         return UIEdgeInsetsZero;
     

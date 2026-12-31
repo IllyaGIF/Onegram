@@ -16,6 +16,15 @@ Item {
     visible: opacity > 0
     enabled: active
 
+    Connections {
+        target: page.host
+
+        function onTabReselected(tab) {
+            if (tab === 1)
+                list.scrollToStart();
+        }
+    }
+
     MaterialFilterModel {
         id: matches
         sourceModel: page.host.shell.contacts
@@ -96,10 +105,27 @@ Item {
                 height: 80
             }
 
+            MD.CircularIndicator {
+                anchors.centerIn: parent
+                visible: page.host.shellState.contactsLoading && page.host.shell.contacts.count === 0
+                indeterminate: true
+                running: visible
+            }
+
+            EmptyState {
+                objectName: "contactSearchEmptyState"
+                anchors.centerIn: parent
+                width: parent.width - 64
+                visible: page.query.length > 0 && page.host.shell.contacts.count > 0 && list.count === 0
+                icon: MD.Token.icon.person_search
+                title: page.host.tr("Conversation.SearchNoResults", "No Results")
+                subtitle: ""
+            }
+
             EmptyState {
                 anchors.centerIn: parent
                 width: parent.width - 64
-                visible: page.host.shell.contacts.count === 0
+                visible: !page.host.shellState.contactsLoading && page.host.shell.contacts.count === 0
                 icon: MD.Token.icon.contacts
                 title: page.host.tr("Material.EmptyContacts", "No contacts yet")
                 subtitle: ""

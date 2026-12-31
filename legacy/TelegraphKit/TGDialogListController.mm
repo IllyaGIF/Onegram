@@ -1,5 +1,6 @@
 #import "../../OnegramRuntime/OGStartupDiagnostics.h"
 #import "TGDialogListController.h"
+#import "TGNextUnreadChat.h"
 #import "../../submodules/LegacyComponents/LegacyComponents/TGActionMediaAttachment.h"
 #import "TGCommon.h"
 #import "OGPlatformUIKit.h"
@@ -18,6 +19,11 @@
 #import "../../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
 #import "TGDialogListCompanion.h"
+#import "../../OnegramUI/Material/OGMaterialFloatingButton.h"
+#import "../../OnegramUI/Material/OGMaterialGlyphs.h"
+#import "../../OnegramUI/Material/OGMaterialNavigationButton.h"
+#import "../../OnegramPlatform/OGPlatformMaterial.h"
+#import "TGMaterialDesign.h"
 
 #import "../../submodules/LegacyComponents/LegacyComponents/TGSearchDisplayMixin.h"
 
@@ -143,6 +149,7 @@
 #import "TGCurrentStyle.h"
 #import "TGMainTabsController.h"
 #import "TGMessagesNavigationButton.h"
+#import "TGDialogFilterIcons.h"
 #import "TGMessagesSelectionToolbar.h"
 #import "../../OnegramUI/Current/OGCurrentFolderTabs.h"
 #import "../../OnegramUI/Core/OGDialogListAppearance.h"
@@ -158,9 +165,11 @@
 #import "../TL/TLmessages_PeerDialogs.h"
 #import "../../Telegraph/TGTelegraphDialogListCompanion.h"
 #import "../../Telegraph/TGDialogFilter.h"
+#import "../../Telegraph/TGUnreadOnlyPanelView.h"
 #import "../../Telegraph/TGDialogFilterSignals.h"
 #import "../../Telegraph/TGDialogFiltersController.h"
 #import "../../Telegraph/TGDialogFilterEditController.h"
+#import "../../Telegraph/TGPostSearchController.h"
 
 
 #include <mach/mach_time.h>
@@ -443,7 +452,7 @@ static const CGFloat OGGlossyFolderTabsHeight = 38.0f;
 static const CGFloat OGGlossyFolderTabsInset = 10.0f;
 static const CGFloat OGGlossyFolderTabPadding = 11.0f;
 static const CGFloat OGGlossyFolderTabCountSpacing = 5.0f;
-static const CGFloat OGGlossyTitleSpacing = 6.0f;
+static const CGFloat TGMessagesTitleSpacing = 6.0f;
 
 static NSString *OGFolderTabBadgeText(int unread)
 {
@@ -455,8 +464,12 @@ static CGFloat OGFolderTabBadgeWidth(NSString *badgeText)
     return badgeText.length == 0 ? 0.0f : MAX(18.0f, CGCeil([badgeText sizeWithFont:TGBoldSystemFontOfSize(11.0f)].width) + 10.0f);
 }
 
-static CGFloat OGGlossyBarItemsWidth(NSArray *items)
+static CGFloat TGMessagesBarItemsWidth(NSArray *items)
 {
+    bool glossy = [TGPresentation glossyMessagesStyle];
+    UIFont *titleFont = glossy ? [TGGlossyMessagesStyle navigationButtonFont] : TGSystemFontOfSize(17.0f);
+    CGFloat titlePadding = glossy ? 20.0f : 0.0f;
+    CGFloat edgeInset = iosMajorVersion() < 7 ? 5.0f : (glossy ? 8.0f : 16.0f);
     CGFloat width = 0.0f;
     for (UIBarButtonItem *item in items)
     {
@@ -464,9 +477,9 @@ static CGFloat OGGlossyBarItemsWidth(NSArray *items)
         if (item.customView != nil)
             itemWidth = item.customView.frame.size.width;
         else if (item.title.length != 0)
-            itemWidth = CGCeil([item.title sizeWithFont:[TGGlossyMessagesStyle navigationButtonFont]].width) + 20.0f;
+            itemWidth = CGCeil([item.title sizeWithFont:titleFont].width) + titlePadding;
         if (itemWidth > 0.0f)
-            width += itemWidth + (width > 0.0f ? 8.0f : (iosMajorVersion() < 7 ? 5.0f : 8.0f));
+            width += itemWidth + (width > 0.0f ? 8.0f : edgeInset);
     }
     return width;
 }
@@ -517,6 +530,7 @@ static void TGDialogListApplyNavigationShadow(UILabel *label, UIColor *color)
 }
 
 static const CGFloat TGDialogListTitleEmojiStatusSize = 18.0f;
+static const CGFloat TGDialogListTitleEmojiStatusSpacing = 4.0f;
 
 static NSTimeInterval TGDialogListOwnUserRefreshInterval(TGUser *user)
 {
@@ -541,12 +555,28 @@ static UIColor *OGDialogListHeaderTitleColor(TGPresentation *presentation)
     return presentation.pallete.navigationTitleColor;
 }
 
+static const CGFloat TGMaterialAccountAvatarSide = 40.0f;
+static const CGFloat TGMaterialComposeButtonRadius = 16.0f;
+static const CGFloat TGMaterialCompactScreenHeight = 568.0f;
+static const CGFloat TGMaterialFolderTabsHeight = 40.0f;
+static const CGFloat TGMaterialFolderTabsCompactHeight = 34.0f;
+static const CGFloat TGMaterialFolderTabsTopSpacing = 6.0f;
+static const CGFloat TGMaterialFolderTabsBottomSpacing = 8.0f;
+
+static bool TGMaterialCompactScreen(void)
+{
+    CGSize screenSize = TGScreenSize();
+    return MAX(screenSize.width, screenSize.height) <= TGMaterialCompactScreenHeight;
+}
+
 static UIFont *TGDialogListNavigationTitleFont(void)
 {
     if ([TGPresentation glossyMessagesStyle])
         return [TGGlossyMessagesStyle navigationTitleFont];
     if ([TGPresentation classicTelegramStyle])
         return [TGPresentation classicTelegramNavigationTitleFont];
+    if ([TGPresentation materialStyle])
+        return TGBoldSystemFontOfSize(TGMaterialCompactScreen() ? 24.0f : 28.0f);
     return [TGPresentation brandedIOS6Style] ? [TGPresentation brandedIOS6NavigationTitleFont] : TGBoldSystemFontOfSize(17.0f);
 }
 
@@ -575,7 +605,6 @@ static UIColor *TGDialogListNavigationShadowColor(TGPresentation *presentation, 
 static bool _debugDoNotJump = false;
 
 static int64_t lastAppearedConversationId = 0;
-static NSString *const OGCompatArchiveHeaderItem = @"OGCompatArchiveHeaderItem";
 static NSString *const OGCompatNewChatListGesturesKey = @"TGIOS6NewChatListGestures";
 static NSString *const OGCompatNewChatListGesturesChangedNotification = @"TGIOS6NewChatListGesturesChanged";
 
@@ -618,6 +647,8 @@ static UIImage *OGCompatCenteredScaledBarIcon(UIImage *image, CGFloat scale)
 
 @implementation TGDialogListPreheatEntry
 @end
+
+static const CGFloat TGFloatingComposeButtonScrollThreshold = 24.0f;
 
 @interface TGDialogListControllerReference : NSObject
 {
@@ -761,13 +792,15 @@ typedef enum {
     bool _needsUpdate;
     TGDialogListControllerReference *_ogLifetimeReference;
     bool _ogArchiveExpanded;
+    bool _ogArchiveRowRevealed;
+    bool _ogFolderSwipeSourceArchiveRowRevealed;
     NSMutableDictionary *_ogFilteredUnreadCounts;
     NSMutableSet *_ogFilteredUnreadPending;
     bool _ogArchiveItemsLoadRequested;
     UIView *_ogRefreshContainerView;
     UIView *_ogRefreshBadgeView;
     CAShapeLayer *_ogRefreshProgressLayer;
-    UIActivityIndicatorView *_ogRefreshActivityIndicator;
+    TGActivityIndicatorView *_ogRefreshActivityIndicator;
     bool _ogRefreshing;
     bool _ogRefreshSawActivity;
     NSUInteger _ogRefreshGeneration;
@@ -795,8 +828,11 @@ typedef enum {
     bool _ogDialogFiltersRequestInFlight;
     UIScrollView *_ogFolderTabsScrollView;
     UIView *_ogFolderTabsView;
-    CGFloat _glossyTitleLeadingInset;
-    CGFloat _glossyTitleTrailingInset;
+    TGUnreadOnlyPanelView *_unreadOnlyPanelView;
+    bool _showsOnlyUnreadChats;
+    bool _unreadOnlyExitScheduled;
+    CGFloat _messagesTitleLeadingInset;
+    CGFloat _messagesTitleTrailingInset;
     OGCurrentFolderTabs *_ogCurrentFolderTabs;
     UIView *_ogListHeaderView;
     UIView *_ogPlayerHostView;
@@ -857,6 +893,15 @@ typedef enum {
     bool _dialogListFastScrolling;
     int _dialogListFastScrollDirection;
     CGFloat _dialogListLastScrollOffset;
+    CGFloat _floatingButtonScrollAnchor;
+    OGMaterialFloatingButton *_floatingComposeButton;
+    OGMaterialNavigationButton *_materialAccountButton;
+    TGLetteredAvatarView *_materialAccountAvatarView;
+    TGLetteredAvatarView *_materialAccountLettersView;
+    UIView *_materialAccountAvatarContainer;
+    NSString *_materialAccountAvatarKey;
+    CGFloat _materialTitleLeading;
+    CGFloat _materialTitleTrailing;
     int _dialogListPreparationDirection;
     NSMutableArray *_dialogListStoredCells;
     NSMutableDictionary *_dialogListStoredCellsByPeerId;
@@ -996,6 +1041,9 @@ typedef enum {
 - (void)og_presentFolderActionsAtIndex:(NSInteger)index sourceRect:(CGRect)sourceRect;
 - (bool)og_usesCurrentFolderTabs;
 - (void)og_updateCurrentFolderTabsWithUnreadCounts:(NSArray *)unreadCounts;
+- (void)og_configureCurrentFolderTabs:(OGCurrentFolderTabs *)folderTabs unreadCounts:(NSArray *)unreadCounts animated:(bool)animated;
+- (UIButton *)og_fillFolderTabsScrollView:(UIScrollView *)scrollView width:(CGFloat)viewWidth unreadCounts:(NSArray *)unreadCounts;
+- (UIButton *)og_fillGlossyFolderTabsScrollView:(UIScrollView *)scrollView unreadCounts:(NSArray *)unreadCounts;
 - (void)og_toggleLockForPeerId:(int64_t)peerId locked:(bool)locked;
 - (void)og_presentAddToFolderForConversation:(TGConversation *)conversation fromRect:(CGRect)sourceRect;
 - (UIViewController *)og_actionsHostController;
@@ -1011,27 +1059,32 @@ typedef enum {
 
 NSString *authorNameYou = @"  __TGLocalized__YOU";
 
-static const CGFloat TGDialogListArchiveHeaderHeight = 54.0f;
+static const CGFloat TGDialogListArchiveRowHeight = 54.0f;
+static const CGFloat TGDialogListArchiveCardInset = 8.0f;
+static const CGFloat TGDialogListArchiveCardGap = 6.0f;
+static const CGFloat TGDialogListArchiveRowIconSide = 30.0f;
+static const CGFloat TGDialogListArchiveRowMinimumInset = 12.0f;
+static const CGFloat TGDialogListArchivePullDistance = 60.0f;
+static const NSUInteger TGDialogListArchiveRowTitleLimit = 6;
 
-@interface TGDialogListArchiveHeaderCell : UITableViewCell
+@interface TGDialogListArchiveRowCell : UITableViewCell
 {
     UIImageView *_brandedBackgroundView;
-    UIView *_container;
-    UIImageView *_badgeBackgroundView;
-    UILabel *_badgeLabel;
+    UIImageView *_archiveIconView;
     UILabel *_titleLabel;
-    UILabel *_subtitleLabel;
-    UILabel *_arrowLabel;
+    UILabel *_chatsLabel;
+    UILabel *_unreadLabel;
     TGPresentation *_presentation;
+    UIImageView *_cardView;
     bool _branded;
 }
 
 - (void)setPresentation:(TGPresentation *)presentation branded:(bool)branded;
-- (void)setArchivedCount:(NSUInteger)archivedCount unreadCount:(int)unreadCount expanded:(bool)expanded;
+- (void)setChatTitles:(NSArray *)chatTitles unreadCount:(int)unreadCount;
 
 @end
 
-@implementation TGDialogListArchiveHeaderCell
+@implementation TGDialogListArchiveRowCell
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier
 {
@@ -1039,46 +1092,26 @@ static const CGFloat TGDialogListArchiveHeaderHeight = 54.0f;
     if (self != nil)
     {
         self.selectionStyle = UITableViewCellSelectionStyleGray;
-        self.accessoryType = UITableViewCellAccessoryNone;
+        self.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 
-        _container = [[UIView alloc] init];
-        _container.backgroundColor = UIColorRGB(0xf3f8fc);
-        _container.layer.cornerRadius = 7.0f;
-        _container.layer.borderWidth = TGIsRetina() ? 0.5f : 1.0f;
-        _container.layer.borderColor = UIColorRGB(0xd8e8f4).CGColor;
-        [self.contentView addSubview:_container];
-
-        _badgeBackgroundView = [[UIImageView alloc] initWithImage:TGCircleImage(26.0f, UIColorRGB(0x4a90d9))];
-        _badgeBackgroundView.frame = CGRectMake(12.0f, 8.0f, 26.0f, 26.0f);
-        [_container addSubview:_badgeBackgroundView];
-
-        _badgeLabel = [[UILabel alloc] initWithFrame:_badgeBackgroundView.frame];
-        _badgeLabel.backgroundColor = [UIColor clearColor];
-        _badgeLabel.textColor = [UIColor whiteColor];
-        _badgeLabel.font = TGBoldSystemFontOfSize(17.0f);
-        _badgeLabel.textAlignment = NSTextAlignmentCenter;
-        _badgeLabel.text = @"A";
-        [_container addSubview:_badgeLabel];
+        _archiveIconView = [[UIImageView alloc] initWithImage:TGDialogFilterCategoryIcon(TGDialogFilterExcludeArchived)];
+        [self.contentView addSubview:_archiveIconView];
 
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.backgroundColor = [UIColor clearColor];
-        _titleLabel.text = @"Archived Chats";
-        _titleLabel.font = TGBoldSystemFontOfSize(16.0f);
-        _titleLabel.textColor = UIColorRGB(0x2f6ea5);
-        [_container addSubview:_titleLabel];
+        _titleLabel.text = TGLocalized(@"OnegramChats.Archive");
+        _titleLabel.font = TGSemiboldSystemFontOfSize(17.0f);
+        [self.contentView addSubview:_titleLabel];
 
-        _subtitleLabel = [[UILabel alloc] init];
-        _subtitleLabel.backgroundColor = [UIColor clearColor];
-        _subtitleLabel.font = TGSystemFontOfSize(12.0f);
-        _subtitleLabel.textColor = UIColorRGB(0x7d8b96);
-        [_container addSubview:_subtitleLabel];
+        _chatsLabel = [[UILabel alloc] init];
+        _chatsLabel.backgroundColor = [UIColor clearColor];
+        _chatsLabel.font = TGSystemFontOfSize(14.0f);
+        [self.contentView addSubview:_chatsLabel];
 
-        _arrowLabel = [[UILabel alloc] init];
-        _arrowLabel.backgroundColor = [UIColor clearColor];
-        _arrowLabel.textAlignment = NSTextAlignmentCenter;
-        _arrowLabel.textColor = UIColorRGB(0x7d8b96);
-        _arrowLabel.font = TGBoldSystemFontOfSize(18.0f);
-        [_container addSubview:_arrowLabel];
+        _unreadLabel = [[UILabel alloc] init];
+        _unreadLabel.backgroundColor = [UIColor clearColor];
+        _unreadLabel.font = TGSystemFontOfSize(15.0f);
+        [self.contentView addSubview:_unreadLabel];
     }
     return self;
 }
@@ -1090,7 +1123,23 @@ static const CGFloat TGDialogListArchiveHeaderHeight = 54.0f;
     _presentation = presentation;
     _branded = branded;
 
-    UIImage *backgroundImage = branded ? [TGPresentation brandedIOS6DialogCellBackgroundImageForHeight:TGDialogListArchiveHeaderHeight] : nil;
+    if ([TGPresentation materialStyle])
+    {
+        if (_cardView == nil)
+        {
+            _cardView = [[UIImageView alloc] init];
+            _cardView.userInteractionEnabled = false;
+            _cardView.opaque = true;
+        }
+        _cardView.image = [presentation.images dialogCardImageWithColor:presentation.pallete.collectionMenuCellBackgroundColor sideInset:TGDialogListArchiveCardInset gap:TGDialogListArchiveCardGap first:false last:false];
+        self.backgroundView = _cardView;
+    }
+
+    _titleLabel.textColor = presentation.pallete.dialogTitleColor;
+    _chatsLabel.textColor = presentation.pallete.dialogTextColor;
+    _unreadLabel.textColor = presentation.pallete.dialogDateColor;
+
+    UIImage *backgroundImage = branded ? [TGPresentation brandedIOS6DialogCellBackgroundImageForHeight:TGDialogListArchiveRowHeight] : nil;
     if (backgroundImage != nil)
     {
         if (_brandedBackgroundView == nil)
@@ -1102,38 +1151,44 @@ static const CGFloat TGDialogListArchiveHeaderHeight = 54.0f;
         _brandedBackgroundView.image = backgroundImage;
         self.backgroundView = _brandedBackgroundView;
         self.backgroundColor = [TGPresentation brandedIOS6DialogCellBackgroundColor];
-        self.contentView.backgroundColor = [UIColor clearColor];
     }
     else
     {
         if (_brandedBackgroundView != nil && self.backgroundView == _brandedBackgroundView)
             self.backgroundView = nil;
-        self.backgroundColor = presentation.pallete.backgroundColor;
-        self.contentView.backgroundColor = presentation.pallete.backgroundColor;
+        self.backgroundColor = [TGPresentation materialStyle] ? presentation.pallete.collectionMenuBackgroundColor : presentation.pallete.backgroundColor;
     }
+    [self setNeedsLayout];
 }
 
-- (void)setArchivedCount:(NSUInteger)archivedCount unreadCount:(int)unreadCount expanded:(bool)expanded
+- (void)setChatTitles:(NSArray *)chatTitles unreadCount:(int)unreadCount
 {
-    NSString *subtitle = [NSString stringWithFormat:@"%d chats", (int)archivedCount];
-    if (unreadCount > 0)
-        subtitle = [NSString stringWithFormat:@"%d unread", unreadCount];
-    if (![_subtitleLabel.text isEqualToString:subtitle])
-        _subtitleLabel.text = subtitle;
-    NSString *arrow = expanded ? @"v" : @">";
-    if (![_arrowLabel.text isEqualToString:arrow])
-        _arrowLabel.text = arrow;
+    _chatsLabel.text = [chatTitles componentsJoinedByString:@", "];
+    _unreadLabel.text = unreadCount > 0 ? [NSString stringWithFormat:@"%d", unreadCount] : nil;
+    [self setNeedsLayout];
 }
 
 - (void)layoutSubviews
 {
     [super layoutSubviews];
 
-    CGFloat width = MAX(1.0f, self.contentView.bounds.size.width - 16.0f);
-    _container.frame = CGRectMake(8.0f, 6.0f, width, 42.0f);
-    _titleLabel.frame = CGRectMake(48.0f, 5.0f, width - 96.0f, 19.0f);
-    _subtitleLabel.frame = CGRectMake(48.0f, 24.0f, width - 96.0f, 15.0f);
-    _arrowLabel.frame = CGRectMake(width - 38.0f, 0.0f, 30.0f, 42.0f);
+    CGSize size = self.contentView.bounds.size;
+    CGFloat leading = [TGDialogListCell separatorLeadingInset];
+    if ([TGPresentation glossyMessagesStyle])
+        leading = [TGGlossyMessagesStyle conversationContentInset];
+    leading = MAX(TGDialogListArchiveRowMinimumInset, leading);
+
+    _archiveIconView.hidden = leading < TGDialogListArchiveRowIconSide + TGDialogListArchiveRowMinimumInset * 2.0f;
+    _archiveIconView.frame = CGRectMake(CGFloor((leading - TGDialogListArchiveRowIconSide) / 2.0f), CGFloor((size.height - TGDialogListArchiveRowIconSide) / 2.0f), TGDialogListArchiveRowIconSide, TGDialogListArchiveRowIconSide);
+
+    CGFloat unreadWidth = _unreadLabel.text.length == 0 ? 0.0f : CGCeil([_unreadLabel sizeThatFits:size].width);
+    _unreadLabel.frame = CGRectMake(size.width - unreadWidth - 4.0f, 0.0f, unreadWidth, size.height);
+
+    CGFloat textWidth = MAX(0.0f, CGRectGetMinX(_unreadLabel.frame) - 8.0f - leading);
+    bool displaysChats = _chatsLabel.text.length != 0;
+    _chatsLabel.hidden = !displaysChats;
+    _titleLabel.frame = displaysChats ? CGRectMake(leading, 6.0f, textWidth, 22.0f) : CGRectMake(leading, 0.0f, textWidth, size.height);
+    _chatsLabel.frame = CGRectMake(leading, 28.0f, textWidth, 19.0f);
 }
 
 @end
@@ -1195,7 +1250,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         _ogFolderPeerRemoteLookupResolved = [[NSMutableSet alloc] init];
         _ogVisibleListCacheFilterId = INT32_MIN;
         _dialogListDisplayedItems = @[];
-        _ogSelectedDialogFilterId = companion.forwardMode ? 0 : (int32_t)[[NSUserDefaults standardUserDefaults] integerForKey:@"TGIOS6SelectedDialogFilterId"];
+        _ogSelectedDialogFilterId = companion.forwardMode || ![TGOnegramSettings boolForKey:TGOnegramSettingChatListRememberFolder] ? 0 : (int32_t)[[NSUserDefaults standardUserDefaults] integerForKey:@"TGIOS6SelectedDialogFilterId"];
         _ogDialogFiltersDisposable = [[SMetaDisposable alloc] init];
         _ogDialogFilterActionDisposable = [[SMetaDisposable alloc] init];
         _ogFolderPeerHydrationDisposable = [[SMetaDisposable alloc] init];
@@ -1440,6 +1495,49 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return conversations;
 }
 
+- (NSString *)hiddenPreviewForConversation:(TGConversation *)conversation
+{
+    if (TGOnegramStreamerMode())
+        return TGLocalized(@"OnegramStreamer.HiddenPreview");
+    if ([TGOnegramLockedChats requiresUnlockForPeerId:conversation.conversationId])
+        return TGLocalized(@"OnegramLock.LockedPreview");
+    if ([self og_previewIsFilteredForConversation:conversation])
+        return TGLocalized(@"OnegramFilters.HiddenPreview");
+    return nil;
+}
+
+- (int)displayedUnreadCountForConversation:(TGConversation *)conversation
+{
+    if ([_dialogListCompanion isConversationOpened:conversation.conversationId])
+        return 0;
+    if (conversation.unreadMentionCount == 1 && conversation.unreadCount + conversation.serviceUnreadCount == 1 && [TGMessage containsUnseenMention:conversation.messageFlags])
+        return 0;
+    return MAX(0, conversation.unreadCount - [self og_filteredUnreadCountForConversation:conversation]) + MAX(0, conversation.serviceUnreadCount);
+}
+
+- (bool)displaysArchive
+{
+    return [self og_foldersAllowed] && _ogSelectedDialogFilterId == 0 && ![TGOnegramSettings boolForKey:TGOnegramSettingGeneralHideArchive];
+}
+
+- (NSArray *)archivedConversations
+{
+    NSMutableArray *conversations = [[NSMutableArray alloc] init];
+    for (id item in _listModel)
+    {
+        if (![self og_isArchivedConversation:item])
+            continue;
+        [self og_ensureDialogListDataForConversation:(TGConversation *)item];
+        [conversations addObject:item];
+    }
+    return conversations;
+}
+
+- (void)requestArchivedConversations
+{
+    [self og_requestArchivedItemsIfNeeded];
+}
+
 - (SSignal *)displayedConversationsSignal
 {
     __weak TGDialogListController *weakSelf = self;
@@ -1474,14 +1572,131 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 {
     if (![self og_foldersAllowed] || _ogDialogFilters.count == 0)
         return @[];
-    NSArray *unmutedUnreadItems = [self og_unmutedUnreadFolderItems];
+    NSArray *unreadCounts = [self og_folderTabsUnreadCounts];
     NSMutableArray *folders = [[NSMutableArray alloc] initWithCapacity:_ogDialogFilters.count];
-    for (NSDictionary *filter in _ogDialogFilters)
+    [_ogDialogFilters enumerateObjectsUsingBlock:^(NSDictionary *filter, NSUInteger index, __unused BOOL *stop)
     {
-        NSString *title = [filter[@"title"] isKindOfClass:[NSString class]] ? filter[@"title"] : @"";
-        [folders addObject:@{@"title": title, @"unread": @([self og_unreadCountForDialogFilter:filter unmutedUnreadItems:unmutedUnreadItems])}];
-    }
+        [folders addObject:@{@"title": [self og_tabTitleForFilter:filter], @"unread": unreadCounts[index]}];
+    }];
     return folders;
+}
+
+- (UILabel *)settingsPreviewTitleLabel
+{
+    UILabel *label = [[UILabel alloc] init];
+    label.backgroundColor = [UIColor clearColor];
+    label.textColor = OGDialogListHeaderTitleColor(self.presentation);
+    TGDialogListApplyNavigationShadow(label, TGDialogListNavigationShadowColor(self.presentation, 0.9f));
+    label.font = TGDialogListNavigationTitleFont();
+    label.text = [self titleByAppendingUnreadCount:[self og_baseDialogListTitle]];
+    [label sizeToFit];
+    return label;
+}
+
+- (TGConversation *)settingsPreviewConversationExcludingPeerId:(int64_t)peerId
+{
+    for (id item in [(_listModel ?: @[]) arrayByAddingObjectsFromArray:_ogAllDialogItems ?: @[]])
+    {
+        if (![item isKindOfClass:[TGConversation class]])
+            continue;
+        TGConversation *conversation = (TGConversation *)item;
+        if (conversation.dialogListData.count != 0 && !conversation.isAd && conversation.conversationId != peerId)
+            return conversation;
+    }
+    return nil;
+}
+
+- (CGFloat)settingsPreviewSearchBarHeight
+{
+    return [TGOnegramSettings boolForKey:TGOnegramSettingChatListHideSearch] ? 0.0f : TGDialogListSearchBarHeight();
+}
+
+- (UIView *)settingsPreviewSearchBarWithWidth:(CGFloat)width
+{
+    CGFloat height = [self settingsPreviewSearchBarHeight];
+    if (height < FLT_EPSILON)
+        return nil;
+    TGSearchBar *searchBar = [self og_searchBarWithFrame:CGRectMake(0.0f, 0.0f, width, height) initialPlaceholder:nil];
+    searchBar.placeholder = TGLocalized(self.customSearchPlaceholder ?: @"DialogList.SearchLabel");
+    searchBar.backgroundColor = [self og_searchBarBackgroundColorForSize:searchBar.bounds.size firstRowPinned:false];
+    return searchBar;
+}
+
+- (UIView *)settingsPreviewSnowflakesViewWithFrame:(CGRect)frame
+{
+    if (!TGSnowflakesVisibleForPallete(_presentation.pallete))
+        return nil;
+    TGSnowflakesView *snowflakesView = [[TGSnowflakesView alloc] initWithFrame:frame];
+    snowflakesView.color = _presentation.pallete.navigationTitleColor;
+    [snowflakesView setActive:true animated:false];
+    return snowflakesView;
+}
+
+- (void)configureSettingsPreviewTableView:(UITableView *)tableView
+{
+    [self communitySheetView:nil configureTableView:tableView];
+}
+
+- (UITableViewCell *)settingsPreviewTableView:(UITableView *)tableView cellForConversation:(TGConversation *)conversation demonstratesIndicators:(bool)demonstratesIndicators
+{
+    TGDialogListCell *cell = (TGDialogListCell *)[self communitySheetView:nil tableView:tableView cellForConversation:conversation];
+    if (demonstratesIndicators)
+    {
+        cell.storyRingState = [self storiesEnabledInList] ? TGStoryRingStateUnread : TGStoryRingStateNone;
+        cell.isOnline = [TGOnegramSettings boolForKey:TGOnegramSettingChatListOnlineDot];
+    }
+    else
+    {
+        cell.storyRingState = [self storyRingStateForPeerId:conversation.conversationId];
+        cell.isOnline = [self og_isOnlinePeerId:conversation.conversationId];
+    }
+    [self applyConversationCellBackground:cell];
+    return cell;
+}
+
+- (CGFloat)settingsPreviewFolderTabsHeight
+{
+    if (![self og_foldersAllowed] || _ogDialogFilters.count <= 1)
+        return 0.0f;
+    if ([self og_usesCurrentFolderTabs])
+        return CGRectGetMaxY([self floatingFolderTabsFrameForWidth:0.0f]) + ([TGPresentation materialStyle] ? TGMaterialFolderTabsBottomSpacing : OGCurrentFolderTabsBottomSpacing);
+    if ([TGPresentation glossyMessagesStyle])
+        return OGGlossyFolderTabsHeight;
+    if ([TGPresentation brandedIOS6Style])
+        return [TGPresentation brandedIOS6DialogListAppearance].folderTabsHeight;
+    return 38.0f;
+}
+
+- (UIView *)settingsPreviewFolderTabsWithWidth:(CGFloat)width
+{
+    CGFloat height = [self settingsPreviewFolderTabsHeight];
+    if (height < FLT_EPSILON)
+        return nil;
+
+    NSArray *unreadCounts = [self og_folderTabsUnreadCounts];
+    if ([self og_usesCurrentFolderTabs])
+    {
+        UIView *view = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, width, height)];
+        OGCurrentFolderTabs *folderTabs = [[OGCurrentFolderTabs alloc] initWithFrame:[self floatingFolderTabsFrameForWidth:width]];
+        [self og_configureCurrentFolderTabs:folderTabs unreadCounts:unreadCounts animated:false];
+        [view addSubview:folderTabs];
+        return view;
+    }
+
+    bool glossyStyle = [TGPresentation glossyMessagesStyle];
+    UIView *view = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, width, height)];
+    view.backgroundColor = [self og_folderTabsBackgroundColorForSize:view.bounds.size];
+    UIScrollView *scrollView = [[UIScrollView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, width, MAX(0.0f, height - 1.0f))];
+    scrollView.backgroundColor = [UIColor clearColor];
+    if (glossyStyle)
+        [self og_fillGlossyFolderTabsScrollView:scrollView unreadCounts:unreadCounts];
+    else
+        [self og_fillFolderTabsScrollView:scrollView width:width unreadCounts:unreadCounts];
+    [view addSubview:scrollView];
+    UIView *separatorView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, height - 1.0f, width, 1.0f)];
+    separatorView.backgroundColor = [self og_folderTabsSeparatorColor];
+    [view addSubview:separatorView];
+    return view;
 }
 
 - (NSInteger)selectedDialogFolderIndex
@@ -1592,6 +1807,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 - (void)applyConversationTableSeparators:(UITableView *)tableView
 {
     tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    if ([TGPresentation materialStyle])
+        return;
     if (iosMajorVersion() >= 7 && ![TGPresentation classicTelegramArtworkStyle] && ([TGPresentation classicTelegramStyle] || !OGCompatDialogListClassicDarkStyle(_presentation)))
     {
         tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
@@ -1616,7 +1833,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)communitySheetView:(TGCommunitySheetView *)__unused sheetView configureTableView:(UITableView *)tableView
 {
-    tableView.backgroundColor = _presentation.pallete.backgroundColor;
+    tableView.backgroundColor = [self listBackgroundColor];
     tableView.rowHeight = [self dialogListConversationRowHeight];
     [self applyConversationTableSeparators:tableView];
 }
@@ -1790,8 +2007,166 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return [[UIBarButtonItem alloc] initWithCustomView:toggle];
 }
 
+- (UIColor *)listBackgroundColor
+{
+    TGPresentationPallete *pallete = (_presentation ?: TGPresentation.current).pallete;
+    return [TGPresentation materialStyle] ? [TGMaterialDesign pageColorForPallete:pallete] : pallete.backgroundColor;
+}
+
+- (bool)usesMaterialTitleBar
+{
+    return [TGPresentation materialStyle] && !_dialogListCompanion.forwardMode && !_dialogListCompanion.privacyMode && !_dialogListCompanion.botStartMode && !_dialogListCompanion.showPrivateOnly && !_dialogListCompanion.showGroupsAndChannelsOnly && !_dialogListCompanion.feedChannels;
+}
+
+- (UIBarButtonItem *)materialAccountBarButtonItem
+{
+    if (_materialAccountButton == nil)
+    {
+        _materialAccountButton = [[OGMaterialNavigationButton alloc] initWithFrame:CGRectZero];
+        _materialAccountButton.containerColor = [UIColor clearColor];
+        _materialAccountButton.accessibilityLabel = TGLocalized(@"OnegramChats.Actions");
+        [_materialAccountButton addTarget:self action:@selector(og_showChatActions:) forControlEvents:UIControlEventTouchUpInside];
+        if (NSClassFromString(@"UILongPressGestureRecognizer") != nil)
+        {
+            UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(og_trackChatActions:)];
+            press.minimumPressDuration = 0.22;
+            press.cancelsTouchesInView = true;
+            [_materialAccountButton addGestureRecognizer:press];
+        }
+        CGFloat side = TGMaterialAccountAvatarSide;
+        CGFloat inset = (OGMaterialNavigationButtonSide - side) / 2.0f;
+        UIView *avatarContainer = [[UIView alloc] initWithFrame:CGRectMake(inset, inset, side, side)];
+        _materialAccountAvatarContainer = avatarContainer;
+        avatarContainer.userInteractionEnabled = false;
+        OGPlatformApplyScallopedMask(avatarContainer.layer);
+        OGPlatformSetScallopedMaskRotating(avatarContainer.layer, [TGMaterialDesign rotatesAvatars]);
+        [_materialAccountButton addSubview:avatarContainer];
+        _materialAccountLettersView = [[TGLetteredAvatarView alloc] initWithFrame:avatarContainer.bounds];
+        [_materialAccountLettersView setSingleFontSize:17.0f doubleFontSize:17.0f useBoldFont:true];
+        [avatarContainer addSubview:_materialAccountLettersView];
+        _materialAccountAvatarView = [[TGLetteredAvatarView alloc] initWithFrame:avatarContainer.bounds];
+        [avatarContainer addSubview:_materialAccountAvatarView];
+    }
+    [self loadMaterialAccountAvatar];
+    return [[UIBarButtonItem alloc] initWithCustomView:_materialAccountButton];
+}
+
+- (void)loadMaterialAccountAvatar
+{
+    int64_t clientUserId = TGTelegraphInstance.clientUserId;
+    TGUser *user = clientUserId == 0 || _materialAccountAvatarView == nil ? nil : [TGDatabaseInstance() loadUser:clientUserId];
+    if (user == nil)
+        return;
+    NSString *avatarUrl = user.photoFullUrlSmall.length != 0 ? user.photoFullUrlSmall : user.photoUrlSmall;
+    NSString *key = [[NSString alloc] initWithFormat:@"%lld:%@:%@:%@", (long long)clientUserId, avatarUrl, user.firstName, user.lastName];
+    if ([key isEqualToString:_materialAccountAvatarKey] && (avatarUrl.length == 0 || _materialAccountAvatarView.currentUrl != nil))
+        return;
+    _materialAccountAvatarKey = key;
+    CGFloat side = TGMaterialAccountAvatarSide;
+    UIImage *placeholder = [self.presentation.images avatarPlaceholderWithDiameter:side];
+    [_materialAccountLettersView loadUserPlaceholderWithSize:CGSizeMake(side, side) uid:clientUserId firstName:user.firstName lastName:user.lastName placeholder:placeholder];
+    _materialAccountAvatarView.hidden = avatarUrl.length == 0;
+    if (avatarUrl.length != 0)
+        [_materialAccountAvatarView loadImage:avatarUrl filter:[[NSString alloc] initWithFormat:@"circle:%.0fx%.0f", side, side] placeholder:nil];
+}
+
+- (UIBarButtonItem *)materialArchiveBackBarButtonItem
+{
+    OGMaterialNavigationButton *button = [[OGMaterialNavigationButton alloc] initWithFrame:CGRectZero];
+    [button setImage:OGMaterialBackArrowImage([TGMaterialDesign controlColorForPallete:self.presentation.pallete]) forState:UIControlStateNormal];
+    button.accessibilityLabel = TGLocalized(@"Common.Back");
+    [button addTarget:self action:@selector(archiveButtonPressed:) forControlEvents:UIControlEventTouchUpInside];
+    return [[UIBarButtonItem alloc] initWithCustomView:button];
+}
+
+- (NSArray *)materialRightBarButtonItems
+{
+    TGPresentationPallete *pallete = self.presentation.pallete;
+    OGMaterialNavigationButton *composeButton = [[OGMaterialNavigationButton alloc] initWithFrame:CGRectZero];
+    composeButton.containerColor = pallete.accentColor;
+    composeButton.containerRadius = TGMaterialComposeButtonRadius;
+    [composeButton setImage:OGMaterialEditImage(pallete.accentContrastColor ?: [UIColor whiteColor]) forState:UIControlStateNormal];
+    composeButton.accessibilityLabel = TGLocalized(@"Compose.NewMessage");
+    [composeButton addTarget:self action:@selector(composeMessageButtonPressed:) forControlEvents:UIControlEventTouchUpInside];
+
+    OGMaterialNavigationButton *searchButton = [[OGMaterialNavigationButton alloc] initWithFrame:CGRectZero];
+    [searchButton setImage:OGMaterialSearchImage([TGMaterialDesign controlColorForPallete:pallete]) forState:UIControlStateNormal];
+    searchButton.accessibilityLabel = TGLocalized(@"Common.Search");
+    [searchButton addTarget:self action:@selector(materialSearchPressed) forControlEvents:UIControlEventTouchUpInside];
+
+    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:[[UIBarButtonItem alloc] initWithCustomView:composeButton], [[UIBarButtonItem alloc] initWithCustomView:searchButton], nil];
+    UIBarButtonItem *ghostItem = [self og_ghostBarButtonItem];
+    if (ghostItem != nil)
+        [items addObject:ghostItem];
+    return items;
+}
+
+- (void)materialSearchPressed
+{
+    if (_searchBar == nil || _searchMixin.isActive)
+        return;
+    if (_tableView.tableHeaderView != _searchBar)
+        _tableView.tableHeaderView = _searchBar;
+    [_tableView setContentOffset:CGPointMake(0.0f, -_tableView.contentInset.top) animated:false];
+    [_searchMixin setIsActive:true animated:true];
+    [_searchBar becomeFirstResponder];
+}
+
+- (void)layoutMaterialTitle
+{
+    CGFloat available = _materialTitleTrailing - _materialTitleLeading;
+    if (available < 1.0f)
+        return;
+    CGFloat centerY = CGRectGetMidY(_titleContainer.bounds);
+    _titleContainer.materialArea = CGRectMake(_materialTitleLeading, centerY - 22.0f, available, 44.0f);
+
+    bool showGhost = [TGOnegramSettings boolForKey:TGOnegramSettingGhostIndicator] && [TGOnegramGhostPolicy isActive] && ![TGOnegramSettings boolForKey:TGOnegramSettingGhostChatListToggle];
+    bool showLock = _titleLockIconView.alpha > FLT_EPSILON;
+    bool showEmojiStatus = _titleEmojiStatusView.displaysStatus;
+    CGFloat ghostSide = 19.0f;
+    CGFloat accessoryWidth = (showGhost ? ghostSide + 5.0f : 0.0f) + (showLock ? _titleLockIconView.frame.size.width + 6.0f : 0.0f) + (showEmojiStatus ? TGDialogListTitleEmojiStatusSpacing + TGDialogListTitleEmojiStatusSize : 0.0f);
+
+    CGSize titleSize = [_titleLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+    titleSize.width = MIN(CGCeil(titleSize.width), MAX(1.0f, available - accessoryWidth));
+    _titleLabel.frame = CGRectMake(_materialTitleLeading, CGFloor(centerY - titleSize.height / 2.0f), titleSize.width, titleSize.height);
+    CGFloat x = CGRectGetMaxX(_titleLabel.frame);
+    _ghostTitleIcon.hidden = !showGhost;
+    if (showGhost)
+    {
+        if (_ghostTitleIcon.image == nil || _ghostTitleIcon.image.size.width != ghostSide)
+            _ghostTitleIcon.image = [TGPresentation ghostIconWithColor:_titleLabel.textColor side:ghostSide];
+        _ghostTitleIcon.frame = CGRectMake(titleSize.width + 5.0f, CGFloor((titleSize.height - ghostSide) / 2.0f), ghostSide, ghostSide);
+        x += ghostSide + 5.0f;
+    }
+    if (showLock)
+    {
+        CGSize lockSize = _titleLockIconView.frame.size;
+        _titleLockIconView.frame = CGRectMake(x + 6.0f, CGFloor(centerY - lockSize.height / 2.0f), lockSize.width, lockSize.height);
+        x = CGRectGetMaxX(_titleLockIconView.frame);
+    }
+
+    if (_titleStatusLabel != nil && !_titleStatusLabel.hidden)
+    {
+        CGSize indicatorSize = _titleStatusIndicator.frame.size;
+        CGFloat statusX = _materialTitleLeading + indicatorSize.width + 6.0f;
+        CGSize statusSize = [_titleStatusLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+        statusSize.width = MIN(CGCeil(statusSize.width), MAX(1.0f, _materialTitleTrailing - statusX));
+        bool hasSubtitle = _titleStatusSubtitleLabel != nil && !_titleStatusSubtitleLabel.hidden;
+        CGFloat statusY = CGFloor(centerY - statusSize.height / 2.0f) - (hasSubtitle ? 7.0f : 0.0f);
+        _titleStatusLabel.frame = CGRectMake(statusX, statusY, statusSize.width, statusSize.height);
+        _titleStatusIndicator.frame = CGRectMake(_materialTitleLeading, CGFloor(CGRectGetMidY(_titleStatusLabel.frame) - indicatorSize.height / 2.0f), indicatorSize.width, indicatorSize.height);
+        CGSize subtitleSize = _titleStatusSubtitleLabel.frame.size;
+        _titleStatusSubtitleLabel.frame = CGRectMake(statusX, CGRectGetMaxY(_titleStatusLabel.frame) - 1.0f, MIN(subtitleSize.width, MAX(1.0f, _materialTitleTrailing - statusX)), subtitleSize.height);
+        x = CGRectGetMaxX(_titleStatusLabel.frame);
+    }
+    if (showEmojiStatus)
+        _titleEmojiStatusView.frame = CGRectMake(x + TGDialogListTitleEmojiStatusSpacing, CGFloor(centerY - TGDialogListTitleEmojiStatusSize / 2.0f), TGDialogListTitleEmojiStatusSize, TGDialogListTitleEmojiStatusSize);
+}
+
 - (UIBarButtonItem *)controllerLeftBarButtonItem
 {
+    if ([self usesMaterialTitleBar] && !_editingMode)
+        return _ogArchiveExpanded ? [self materialArchiveBackBarButtonItem] : [self materialAccountBarButtonItem];
     if ([TGPresentation messagesStyle] && ![_dialogListCompanion forwardMode] && !_dialogListCompanion.privacyMode && (_editingMode || !_ogArchiveExpanded))
         return [self editingControl];
     return [self og_archiveBarButtonItem];
@@ -1832,6 +2207,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         _titleLockIconView.hidden = false;
         
         [_titleStatusIndicator stopAnimating];
+        [self _layoutTitleViews:self.interfaceOrientation];
     }
     else
     {
@@ -1932,7 +2308,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)og_showChatActions:(UIButton *)sender
 {
-    if (_chatActionsMenu != nil || sender.window == nil || !TGOnegramModernInterfaceEnabled())
+    if (_chatActionsMenu != nil || sender.window == nil || (!TGOnegramModernInterfaceEnabled() && ![self usesMaterialTitleBar]))
         return;
     bool dark = self.presentation.pallete.isDark;
     NSArray *actions = @[
@@ -1996,6 +2372,67 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         [_chatActionsMenu trackButtonPress:press];
 }
 
+- (bool)usesFloatingComposeButton
+{
+    return [TGMaterialDesign floatingButtonEnabled] && !_dialogListCompanion.forwardMode && !_dialogListCompanion.privacyMode && !_dialogListCompanion.botStartMode && !_dialogListCompanion.showPrivateOnly && !_dialogListCompanion.showGroupsAndChannelsOnly && !_dialogListCompanion.feedChannels;
+}
+
+- (void)updateFloatingComposeButton
+{
+    if (![self isViewLoaded])
+        return;
+    if (![self usesFloatingComposeButton])
+    {
+        [_floatingComposeButton removeFromSuperview];
+        _floatingComposeButton = nil;
+        return;
+    }
+    if (_floatingComposeButton == nil)
+    {
+        _floatingComposeButton = [[OGMaterialFloatingButton alloc] initWithFrame:CGRectZero];
+        _floatingComposeButton.accessibilityLabel = TGLocalized(@"Compose.NewMessage");
+        _floatingComposeButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+        [_floatingComposeButton addTarget:self action:@selector(composeMessageButtonPressed:) forControlEvents:UIControlEventTouchUpInside];
+    }
+    TGPresentationPallete *pallete = (self.presentation ?: TGPresentation.current).pallete;
+    [_floatingComposeButton setContainerColor:pallete.accentColor contentColor:pallete.accentContrastColor ?: [UIColor whiteColor]];
+    if (_floatingComposeButton.superview != self.view)
+        [self.view addSubview:_floatingComposeButton];
+    [self layoutFloatingComposeButton];
+}
+
+- (void)layoutFloatingComposeButton
+{
+    if (_floatingComposeButton == nil)
+        return;
+    if (self.view.subviews.lastObject != _floatingComposeButton)
+        [self.view bringSubviewToFront:_floatingComposeButton];
+    CGSize size = self.view.bounds.size;
+    UIEdgeInsets safeAreaInset = [self controllerSafeAreaInset];
+    CGFloat centerX = size.width - safeAreaInset.right - OGMaterialFloatingButtonMargin - OGMaterialFloatingButtonSide / 2.0f;
+    CGFloat centerY = size.height - self.controllerInset.bottom - OGMaterialFloatingButtonMargin - OGMaterialFloatingButtonSide / 2.0f;
+    _floatingComposeButton.center = CGPointMake(centerX, centerY);
+    _floatingComposeButton.hidden = _editingMode || _isDisplayingSearch || _ogArchiveExpanded;
+}
+
+- (void)updateFloatingComposeButtonForOffset:(CGFloat)offset
+{
+    if (_floatingComposeButton == nil)
+        return;
+    CGFloat distance = offset - _floatingButtonScrollAnchor;
+    bool atTop = offset <= -_tableView.contentInset.top;
+    bool reversed = _floatingComposeButton.collapsed ? distance > 0.0f : distance < 0.0f;
+    if (reversed)
+        _floatingButtonScrollAnchor = offset;
+    if (atTop)
+        [_floatingComposeButton setCollapsed:NO animated:YES];
+    else if (_tableView.isTracking && ABS(distance) > TGFloatingComposeButtonScrollThreshold)
+    {
+        _floatingButtonScrollAnchor = offset;
+        [_floatingComposeButton setCollapsed:distance > 0.0f animated:YES];
+    }
+}
+
 - (UIButton *)flatComposeButton
 {
     UIImage *image = TGTintedImage([UIImage imageNamed:@"ModernNavigationComposeButtonIcon.png"], self.presentation.pallete.navigationButtonColor);
@@ -2030,18 +2467,19 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (NSArray *)messagesRightBarButtonItems
 {
-    NSMutableArray *items = [[NSMutableArray alloc] initWithObjects:[self messagesComposeBarButtonItem], nil];
+    NSMutableArray *items = [[NSMutableArray alloc] init];
+    if (![self usesFloatingComposeButton])
+        [items addObject:[self messagesComposeBarButtonItem]];
     UIBarButtonItem *ghostItem = [self og_ghostBarButtonItem];
     if (ghostItem != nil)
         [items addObject:ghostItem];
-    UIBarButtonItem *archiveItem = TGOnegramModernInterfaceEnabled() || _ogArchiveExpanded ? nil : [self og_archiveBarButtonItem];
-    if (archiveItem != nil)
-        [items addObject:archiveItem];
     return items;
 }
 
 - (NSArray *)controllerRightBarButtonItems
 {
+    if ([self usesMaterialTitleBar] && !_editingMode)
+        return [self materialRightBarButtonItems];
     if ([TGPresentation messagesStyle] && ![_dialogListCompanion forwardMode] && !_dialogListCompanion.privacyMode)
         return [self messagesRightBarButtonItems];
     if (TGOnegramModernInterfaceEnabled() && !_editingMode && ![_dialogListCompanion forwardMode] && !_dialogListCompanion.privacyMode)
@@ -2098,7 +2536,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         compose = [[UIBarButtonItem alloc] initWithCustomView:composeControl];
     }
     
-    [items addObject:compose];
+    if (![self usesFloatingComposeButton])
+        [items addObject:compose];
     
     UIBarButtonItem *ghostItem = [self og_ghostBarButtonItem];
     if (ghostItem != nil)
@@ -2129,16 +2568,16 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return UIBarStyleDefault;
 }
 
-- (CGFloat)glossyTitleAvailableWidthForBarWidth:(CGFloat)barWidth
+- (CGFloat)messagesTitleAvailableWidthForBarWidth:(CGFloat)barWidth
 {
-    return MAX(0.0f, barWidth - _glossyTitleLeadingInset - _glossyTitleTrailingInset - OGGlossyTitleSpacing * 2.0f);
+    return MAX(0.0f, barWidth - _messagesTitleLeadingInset - _messagesTitleTrailingInset - TGMessagesTitleSpacing * 2.0f);
 }
 
-- (CGFloat)glossyTitleOffsetForFrame:(CGRect)titleFrame barWidth:(CGFloat)barWidth
+- (CGFloat)messagesTitleOffsetForFrame:(CGRect)titleFrame barWidth:(CGFloat)barWidth
 {
     CGFloat left = (barWidth - _titleContainer.frame.size.width) / 2.0f + titleFrame.origin.x;
-    CGFloat minX = _glossyTitleLeadingInset + OGGlossyTitleSpacing;
-    CGFloat maxX = barWidth - _glossyTitleTrailingInset - OGGlossyTitleSpacing;
+    CGFloat minX = _messagesTitleLeadingInset + TGMessagesTitleSpacing;
+    CGFloat maxX = barWidth - _messagesTitleTrailingInset - TGMessagesTitleSpacing;
     if (left >= minX && left + titleFrame.size.width <= maxX)
         return 0.0f;
     return CGFloor((minX + maxX - titleFrame.size.width) / 2.0f - left);
@@ -2151,7 +2590,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     CGFloat indicatorOffset = 0.0f;
     if (iosMajorVersion() >= 7)
     {
-        portraitOffset = 1.0f;
+        portraitOffset = [TGPresentation messagesStyle] && ![TGPresentation glossyMessagesStyle] ? TGScreenPixelFloor(-0.5f) : 1.0f;
         landscapeOffset = 0.0f;
         indicatorOffset = -1.0f;
     }
@@ -2177,14 +2616,14 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     if (showGhost && (_ghostTitleIcon.image == nil || _ghostTitleIcon.image.size.width != ghostSide))
         _ghostTitleIcon.image = [TGPresentation ghostIconWithColor:_titleLabel.textColor side:ghostSide];
     CGRect titleLabelFrame = _titleLabel.frame;
-    bool glossyTitle = [TGPresentation glossyMessagesStyle];
-    CGFloat glossyBarWidth = 0.0f;
-    if (glossyTitle)
+    bool messagesTitle = [TGPresentation messagesStyle];
+    CGFloat messagesBarWidth = 0.0f;
+    if (messagesTitle)
     {
-        glossyBarWidth = TGIsPad() ? self.navigationController.navigationBar.bounds.size.width : [TGViewController screenSizeForInterfaceOrientation:orientation].width;
+        messagesBarWidth = TGIsPad() ? self.navigationController.navigationBar.bounds.size.width : [TGViewController screenSizeForInterfaceOrientation:orientation].width;
         titleLabelFrame.size.width = [_titleLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width;
-        if (glossyBarWidth > 0.0f)
-            titleLabelFrame.size.width = MIN(titleLabelFrame.size.width, [self glossyTitleAvailableWidthForBarWidth:glossyBarWidth]);
+        if (messagesBarWidth > 0.0f)
+            titleLabelFrame.size.width = MIN(titleLabelFrame.size.width, [self messagesTitleAvailableWidthForBarWidth:messagesBarWidth]);
     }
     titleLabelFrame.origin = CGPointMake(CGFloor((_titleContainer.frame.size.width - titleLabelFrame.size.width) / 2.0f), CGFloor((_titleContainer.frame.size.height - titleLabelFrame.size.height) / 2.0f) + (UIInterfaceOrientationIsPortrait(orientation) ? portraitOffset : landscapeOffset));
     if ([TGMessagesNavigationButton isRequired])
@@ -2192,43 +2631,50 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     if (_titleLockIconView.alpha > FLT_EPSILON)
         titleLabelFrame.origin.x -= 4.0f;
     titleLabelFrame.origin.x -= CGFloor(ghostWidth * 0.5f);
-    if (glossyTitle && glossyBarWidth > 0.0f)
-        titleLabelFrame.origin.x += [self glossyTitleOffsetForFrame:titleLabelFrame barWidth:glossyBarWidth];
+    if (messagesTitle && messagesBarWidth > 0.0f)
+        titleLabelFrame.origin.x += [self messagesTitleOffsetForFrame:titleLabelFrame barWidth:messagesBarWidth];
     _ghostTitleIcon.frame = CGRectMake(titleLabelFrame.size.width + 5.0f, CGFloor((titleLabelFrame.size.height - ghostSide) * 0.5f), ghostSide, ghostSide);
     _titleLockIconView.frame = CGRectMake(CGRectGetMaxX(titleLabelFrame) + ghostWidth + 6.0f, titleLabelFrame.origin.y + 4.0f, _titleLockIconView.frame.size.width, _titleLockIconView.frame.size.height);
     _titleLabel.frame = titleLabelFrame;
-    if (_titleEmojiStatusView.displaysStatus)
-        _titleEmojiStatusView.frame = CGRectMake(CGRectGetMaxX(titleLabelFrame) + ghostWidth + 4.0f, CGFloor((_titleContainer.frame.size.height - TGDialogListTitleEmojiStatusSize) / 2.0f), TGDialogListTitleEmojiStatusSize, TGDialogListTitleEmojiStatusSize);
+    bool displaysEmojiStatus = _titleEmojiStatusView.displaysStatus;
+    CGFloat emojiStatusLeft = CGRectGetMaxX(titleLabelFrame) + ghostWidth + TGDialogListTitleEmojiStatusSpacing;
     
     if (_titleStatusLabel != nil)
     {
+        CGFloat emojiStatusSpace = displaysEmojiStatus ? TGDialogListTitleEmojiStatusSpacing + TGDialogListTitleEmojiStatusSize : 0.0f;
         CGRect titleStatusLabelFrame = _titleStatusLabel.frame;
-        titleStatusLabelFrame.origin = CGPointMake(CGFloor((_titleContainer.frame.size.width - titleStatusLabelFrame.size.width) / 2.0f) + 16.0f, CGFloor((_titleContainer.frame.size.height - titleStatusLabelFrame.size.height) / 2.0f) + (UIInterfaceOrientationIsPortrait(orientation) ? portraitOffset : landscapeOffset));
+        titleStatusLabelFrame.origin = CGPointMake(CGFloor((_titleContainer.frame.size.width - titleStatusLabelFrame.size.width - emojiStatusSpace) / 2.0f) + 16.0f, CGFloor((_titleContainer.frame.size.height - titleStatusLabelFrame.size.height) / 2.0f) + (UIInterfaceOrientationIsPortrait(orientation) ? portraitOffset : landscapeOffset));
         if (!_titleStatusSubtitleLabel.hidden) {
             titleStatusLabelFrame.origin.y -= 7.0f;
             if (UIInterfaceOrientationIsLandscape(orientation)) {
                 titleStatusLabelFrame.origin.y -= 2.0f;
             }
         }
-        CGFloat glossyStatusOffset = 0.0f;
-        if (glossyTitle && glossyBarWidth > 0.0f)
+        CGFloat messagesStatusOffset = 0.0f;
+        if (messagesTitle && messagesBarWidth > 0.0f)
         {
             CGFloat indicatorSpace = _titleStatusIndicator.frame.size.width + 4.0f;
-            CGRect statusFrame = CGRectMake(titleStatusLabelFrame.origin.x - indicatorSpace, titleStatusLabelFrame.origin.y, titleStatusLabelFrame.size.width + indicatorSpace, titleStatusLabelFrame.size.height);
-            glossyStatusOffset = [self glossyTitleOffsetForFrame:statusFrame barWidth:glossyBarWidth];
-            titleStatusLabelFrame.origin.x += glossyStatusOffset;
+            CGRect statusFrame = CGRectMake(titleStatusLabelFrame.origin.x - indicatorSpace, titleStatusLabelFrame.origin.y, titleStatusLabelFrame.size.width + indicatorSpace + emojiStatusSpace, titleStatusLabelFrame.size.height);
+            messagesStatusOffset = [self messagesTitleOffsetForFrame:statusFrame barWidth:messagesBarWidth];
+            titleStatusLabelFrame.origin.x += messagesStatusOffset;
         }
         _titleStatusLabel.frame = titleStatusLabelFrame;
+        if (!_titleStatusLabel.hidden)
+            emojiStatusLeft = CGRectGetMaxX(titleStatusLabelFrame) + TGDialogListTitleEmojiStatusSpacing;
         
         CGRect titleStatusSubtitleLabelFrame = _titleStatusSubtitleLabel.frame;
         titleStatusSubtitleLabelFrame.origin = CGPointMake(CGFloor((_titleContainer.frame.size.width - titleStatusSubtitleLabelFrame.size.width) / 2.0f), CGRectGetMaxY(titleStatusLabelFrame) - 1.0f);
-        titleStatusSubtitleLabelFrame.origin.x += glossyStatusOffset;
+        titleStatusSubtitleLabelFrame.origin.x += messagesStatusOffset;
         _titleStatusSubtitleLabel.frame = titleStatusSubtitleLabelFrame;
 
         CGRect titleIndicatorFrame = _titleStatusIndicator.frame;
         titleIndicatorFrame.origin = CGPointMake(titleStatusLabelFrame.origin.x - titleIndicatorFrame.size.width - 4.0f, titleStatusLabelFrame.origin.y  + indicatorOffset);
         _titleStatusIndicator.frame = titleIndicatorFrame;
     }
+    if ([self usesMaterialTitleBar])
+        [self layoutMaterialTitle];
+    else if (displaysEmojiStatus)
+        _titleEmojiStatusView.frame = CGRectMake(emojiStatusLeft, CGFloor((_titleContainer.frame.size.height - TGDialogListTitleEmojiStatusSize) / 2.0f), TGDialogListTitleEmojiStatusSize, TGDialogListTitleEmojiStatusSize);
     
     if (_titlePanelWrappingView != nil)
     {
@@ -2257,7 +2703,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     TGDialogListApplyNavigationShadow(_titleLabel, TGDialogListNavigationShadowColor(self.presentation, 0.9f));
     _titleLabel.font = TGDialogListNavigationTitleFont();
     _titleLabel.text = [self titleByAppendingUnreadCount:dialogListTitle];
-    _titleLabel.adjustsFontSizeToFitWidth = [TGPresentation glossyMessagesStyle];
+    _titleLabel.adjustsFontSizeToFitWidth = [TGPresentation messagesStyle] || [TGPresentation materialStyle];
     [_titleLabel sizeToFit];
     [_titleContainer addSubview:_titleLabel];
     _titleLabel.clipsToBounds = false;
@@ -2294,6 +2740,18 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         }
     };
     [_titleContainer addSubview:_titleLockIconView];
+    if ([self usesMaterialTitleBar])
+    {
+        _titleContainer.materialLayoutChanged = ^(CGFloat leading, CGFloat trailing)
+        {
+            __strong TGDialogListController *strongSelf = weakSelf;
+            if (strongSelf == nil || (ABS(strongSelf->_materialTitleLeading - leading) < FLT_EPSILON && ABS(strongSelf->_materialTitleTrailing - trailing) < FLT_EPSILON))
+                return;
+            strongSelf->_materialTitleLeading = leading;
+            strongSelf->_materialTitleTrailing = trailing;
+            [strongSelf layoutMaterialTitle];
+        };
+    }
     Class longPressClass = NSClassFromString(@"UILongPressGestureRecognizer");
     if (longPressClass != nil)
     {
@@ -2305,10 +2763,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     
     [self updateBarButtonItemsAnimated:false];
     
-    self.view.backgroundColor = _presentation.pallete.backgroundColor;
+    self.view.backgroundColor = [self listBackgroundColor];
     
     _headerBackgroundView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, self.view.frame.size.width, self.controllerInset.top)];
-    _headerBackgroundView.backgroundColor = _presentation.pallete.backgroundColor;
+    _headerBackgroundView.backgroundColor = [self listBackgroundColor];
     [self.view addSubview:_headerBackgroundView];
     
     CGRect tableFrame = self.view.bounds;
@@ -2319,7 +2777,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     _tableView.delegate = self;
     _tableView.dataSource = self;
     _tableView.opaque = true;
-    _tableView.backgroundColor = _presentation.pallete.backgroundColor;
+    _tableView.backgroundColor = [self listBackgroundColor];
     ((TGListsTableView *)_tableView).onHitTest = ^(CGPoint point) {
         __strong TGDialogListController *strongSelf = weakSelf;
         if (strongSelf != nil) {
@@ -2346,12 +2804,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     {
         NSString *searchPlaceholderKey = self.customSearchPlaceholder ?: @"DialogList.SearchLabel";
         NSString *startupSearchPlaceholder = OGPlatformUsesConstrainedBackgroundExecution() && self.customSearchPlaceholder == nil ? TGStartupLocalized(searchPlaceholderKey) : nil;
-        _searchBar = [[TGSearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, TGDialogListSearchBarHeight()) style:TGSearchBarStyleLightPlain initialPlaceholder:startupSearchPlaceholder];
-        _searchBar.pallete = self.presentation.searchBarPallete;
-        _searchBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _searchBar = [self og_searchBarWithFrame:CGRectMake(0, 0, self.view.frame.size.width, TGDialogListSearchBarHeight()) initialPlaceholder:startupSearchPlaceholder];
         _searchBar.safeAreaInset = [self controllerSafeAreaInset];
-        if ([TGPresentation brandedIOS6Style])
-            _searchBar.textFieldInsets = [TGPresentation brandedIOS6DialogListAppearance].searchFieldInsets;
         
         _searchTopBackgroundView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, -320.0f, self.view.frame.size.width, 320.0f)];
         _searchTopBackgroundView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2407,6 +2861,11 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     [_ogListHeaderView addSubview:_ogPlayerHostView];
     _ogFolderTabsView = [[UIView alloc] initWithFrame:CGRectZero];
     [_ogListHeaderView addSubview:_ogFolderTabsView];
+    _unreadOnlyPanelView = [[TGUnreadOnlyPanelView alloc] initWithFrame:CGRectZero];
+    _unreadOnlyPanelView.hidden = true;
+    [_unreadOnlyPanelView addTarget:self action:@selector(unreadOnlyPanelPressed) forControlEvents:UIControlEventTouchUpInside];
+    [_ogListHeaderView addSubview:_unreadOnlyPanelView];
+    [self updateUnreadOnlyPanelColors];
     _ogFolderTabsView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     _ogFolderTabsView.backgroundColor = [self og_folderTabsBackgroundColor];
     _ogFolderTabsView.hidden = false;
@@ -2493,6 +2952,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     _ogFolderTabsScrollView = nil;
     _ogFolderTabsView = nil;
     _ogFolderTabsSeparatorView = nil;
+    _unreadOnlyPanelView = nil;
     _ogFolderEmptyLabel = nil;
     _ogFolderTabsStateKey = nil;
     _ogFolderTabsUpdatePending = false;
@@ -2740,6 +3200,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     }
     [self og_layoutFolderTabs];
     [self refreshOwnUserIfStale];
+    [self loadMaterialAccountAvatar];
     [self loadCachedOwnEmojiStatus];
     [self og_synchronizeDialogStateForce:false];
     
@@ -3366,6 +3827,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         [self og_scheduleLazyLoadMoreItems:15];
     }
     
+    [self loadMoreUnreadChatsIfNeeded];
+    
     if (_scheduledScrollToConversationId != 0)
     {
         if (!_searchMixin.isActive)
@@ -3434,7 +3897,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)setTableHidden:(bool)__unused tableHidden
 {
-    self.view.backgroundColor = _presentation.pallete.backgroundColor;
+    self.view.backgroundColor = [self listBackgroundColor];
 }
 
 - (void)updateConversations:(NSDictionary *)dict {
@@ -3721,6 +4184,25 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     [self dialogListPresentationUpdated];
 }
 
+- (TGSearchBar *)og_searchBarWithFrame:(CGRect)frame initialPlaceholder:(NSString *)initialPlaceholder
+{
+    TGSearchBar *searchBar = [[TGSearchBar alloc] initWithFrame:frame style:TGSearchBarStyleLightPlain initialPlaceholder:initialPlaceholder];
+    searchBar.pallete = self.presentation.searchBarPallete;
+    searchBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    if ([TGPresentation brandedIOS6Style])
+        searchBar.textFieldInsets = [TGPresentation brandedIOS6DialogListAppearance].searchFieldInsets;
+    return searchBar;
+}
+
+- (UIColor *)og_searchBarBackgroundColorForSize:(CGSize)size firstRowPinned:(bool)firstRowPinned
+{
+    if ([TGPresentation brandedIOS6Style])
+        return [TGPresentation brandedIOS6SearchBarBackdropColorForSize:size];
+    if ([TGPresentation materialStyle])
+        return [self listBackgroundColor];
+    return firstRowPinned ? _presentation.pallete.barBackgroundColor : _presentation.pallete.backgroundColor;
+}
+
 - (void)updateSearchBarBackground {
     bool firstRowPinned = false;
     NSArray *displayedRows = [self dialogListDisplayedItems];
@@ -3728,7 +4210,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         TGConversation *firstDialog = displayedRows[0];
         firstRowPinned = firstDialog.pinnedToTop || firstDialog.isAd || (_dialogListCompanion.forwardMode && firstDialog.conversationId == TGTelegraphInstance.clientUserId);
     }
-    UIColor *backgroundColor = [TGPresentation brandedIOS6Style] ? [TGPresentation brandedIOS6SearchBarBackdropColorForSize:_searchBar.bounds.size] : (firstRowPinned ? _presentation.pallete.barBackgroundColor : _presentation.pallete.backgroundColor);
+    UIColor *backgroundColor = [self og_searchBarBackgroundColorForSize:_searchBar.bounds.size firstRowPinned:firstRowPinned];
     if (!TGObjectCompare(_searchBar.backgroundColor, backgroundColor)) {
         _searchBar.backgroundColor = backgroundColor;
         _searchTopBackgroundView.backgroundColor = backgroundColor;
@@ -3819,6 +4301,18 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     });
 }
 
+- (bool)canSearchPublicPosts
+{
+    return !_dialogListCompanion.forwardMode && !_dialogListCompanion.privacyMode && !_dialogListCompanion.botStartMode;
+}
+
+- (void)openPublicPostSearch:(NSString *)query
+{
+    _didSelectGlobalResult = true;
+    TGPostSearchController *controller = [TGGlobalMessageSearchSignals isHashtagQuery:query] ? [[TGPostSearchController alloc] initWithHashtag:query] : [[TGPostSearchController alloc] initWithQuery:query];
+    [self.navigationController pushViewController:controller animated:true];
+}
+
 - (void)searchResultsReloaded:(NSDictionary *)items searchString:(NSString *)searchString
 {
     NSMutableArray *searchResultsSections = [[NSMutableArray alloc] init];
@@ -3885,6 +4379,18 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         [searchResultsSections addObject:@{@"title": TGLocalized(@"DialogList.SearchSectionMessages"), @"items": items[@"messages"], @"type": @"messages"}];
     }
     
+    if (!inhibitSavedMessages && [self canSearchPublicPosts])
+    {
+        NSArray *posts = items[@"posts"];
+        if (![TGGlobalMessageSearchSignals isHashtagQuery:searchString])
+            [searchResultsSections addObject:@{@"title": TGLocalized(@"HashtagSearch.PublicPosts"), @"items": @[searchString], @"type": @"posts"}];
+        else if (posts.count != 0)
+        {
+            NSArray *visiblePosts = [posts subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)3, posts.count))];
+            [searchResultsSections addObject:@{@"title": TGLocalized(@"HashtagSearch.PublicPosts"), @"items": [visiblePosts arrayByAddingObject:searchString], @"type": @"posts"}];
+        }
+    }
+    
     if (!inhibitSavedMessages && [TGPhoneUtils maybePhone:searchString])
     {
         [searchResultsSections addObject:@{@"title": TGLocalized(@"Contacts.PhoneNumber"), @"items": @[ searchString ], @"type": @"phonenumber"}];
@@ -3905,7 +4411,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)updateBarButtonItemsAnimated:(bool)animated
 {
-    NSUInteger state = ([TGPresentation brandedIOS6Style] ? 1u : 0u) | ([TGPresentation classicThemeStyle] ? 2u : 0u) | (_editingMode ? 4u : 0u) | (_ogArchiveExpanded ? 8u : 0u) | (_ogSelectedDialogFilterId != 0 ? 16u : 0u) | ([TGOnegramSettings boolForKey:TGOnegramSettingGhostChatListToggle] ? 32u : 0u) | ([TGOnegramGhostPolicy isActive] ? 64u : 0u) | (TGOnegramModernInterfaceEnabled() ? 128u : 0u) | ([TGPresentation glossyMessagesStyle] ? 256u : 0u) | ([TGPresentation messagesStyle] ? 512u : 0u);
+    [self updateFloatingComposeButton];
+    NSUInteger state = ([TGPresentation brandedIOS6Style] ? 1u : 0u) | ([TGPresentation classicThemeStyle] ? 2u : 0u) | (_editingMode ? 4u : 0u) | (_ogArchiveExpanded ? 8u : 0u) | (_ogSelectedDialogFilterId != 0 ? 16u : 0u) | ([TGOnegramSettings boolForKey:TGOnegramSettingGhostChatListToggle] ? 32u : 0u) | ([TGOnegramGhostPolicy isActive] ? 64u : 0u) | (TGOnegramModernInterfaceEnabled() ? 128u : 0u) | ([TGPresentation glossyMessagesStyle] ? 256u : 0u) | ([TGPresentation messagesStyle] ? 512u : 0u) | ([self usesFloatingComposeButton] ? 1024u : 0u);
     TGPresentationPallete *pallete = self.presentation.pallete;
     if (_barButtonItemsApplied && _barButtonItemsState == state && _barButtonItemsPallete == pallete)
     {
@@ -3925,10 +4432,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     rightItems = OGPluginUIChatListSurfacesRightBarItems(self, rightItems);
 #endif
     [self setRightBarButtonItems:rightItems animated:animated];
-    if ([TGPresentation glossyMessagesStyle])
+    if ([TGPresentation messagesStyle])
     {
-        _glossyTitleLeadingInset = leftItem != nil ? OGGlossyBarItemsWidth(@[leftItem]) : 0.0f;
-        _glossyTitleTrailingInset = OGGlossyBarItemsWidth(rightItems);
+        _messagesTitleLeadingInset = leftItem != nil ? TGMessagesBarItemsWidth(@[leftItem]) : 0.0f;
+        _messagesTitleTrailingInset = TGMessagesBarItemsWidth(rightItems);
         if (archiveStateChanged)
             [self onegramApplyTitle];
         else if (_titleLabel != nil)
@@ -4188,6 +4695,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     for (NSString *propertyKey in cachedPropertyKeys)
         [TGDatabaseInstance() setCustomProperty:propertyKey value:nil];
     
+    [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
     _ogArchiveExpanded = false;
     _ogArchiveItemsLoadRequested = false;
     
@@ -4202,12 +4710,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)archiveButtonPressed:(id)__unused sender
 {
+    [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
     _ogArchiveExpanded = !_ogArchiveExpanded;
-    if (_ogArchiveExpanded && (!_ogArchiveItemsLoadRequested || [self og_archivedConversationCount] == 0))
-    {
-        _ogArchiveItemsLoadRequested = true;
-        [_dialogListCompanion requestArchivedDialogItems];
-    }
+    if (_ogArchiveExpanded)
+        [self og_requestArchivedItemsIfNeeded];
     [self updateBarButtonItemsAnimated:false];
     [self og_layoutFolderTabs];
     [self og_updateFolderTabs];
@@ -4232,6 +4738,14 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     
     if (TGIsPad())
         [self.view endEditing:true];
+    
+    if (tableView == _tableView && [self og_isArchiveRowAtIndexPath:indexPath])
+    {
+        [tableView deselectRowAtIndexPath:indexPath animated:false];
+        if (!_editingMode)
+            [self archiveButtonPressed:nil];
+        return;
+    }
     
     if (tableView == _tableView && _selectionEditing)
     {
@@ -4261,8 +4775,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     }
     else
     {
-        id result = [_searchResultsSections[indexPath.section][@"items"] objectAtIndex:indexPath.row];
-        NSString *type = _searchResultsSections[indexPath.section][@"type"];
+        id result = [self og_searchItemAtIndexPath:indexPath];
+        NSString *type = [self og_searchSectionAtIndex:indexPath.section][@"type"];
         
         if ([result isKindOfClass:[TGConversation class]])
         {
@@ -4299,7 +4813,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
             _didSelectMessage = true;
             [_dialogListCompanion searchResultSelectedMessage:(TGMessage *)result];
         }
-        else if ([_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"phonenumber"])
+        else if ([[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"phonenumber"])
         {
             TGCreateContactController *createContactController = [[TGCreateContactController alloc] initWithFirstName:@" " lastName:nil phoneNumber:[TGPhoneUtils formatPhone:[TGPhoneUtils cleanPhone:result] forceInternational:true] attachment:nil];
             createContactController.delegate = self;
@@ -4316,6 +4830,11 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
                 _searchBar.text = @"";
                 [_searchMixin setIsActive:false animated:false];
             }];
+        }
+        else if ([type isEqualToString:@"posts"])
+        {
+            [tableView deselectRowAtIndexPath:indexPath animated:true];
+            [self openPublicPostSearch:result];
         }
         else if ([result respondsToSelector:@selector(characterAtIndex:)])
         {
@@ -4343,9 +4862,90 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         return _searchResultsSections.count;
 }
 
-- (bool)og_isArchiveHeaderItem:(id)item
+- (NSDictionary *)og_searchSectionAtIndex:(NSInteger)section
 {
-    return [item isKindOfClass:[NSString class]] && [(NSString *)item isEqualToString:OGCompatArchiveHeaderItem];
+    if (section >= 0 && section < (NSInteger)_searchResultsSections.count)
+        return _searchResultsSections[section];
+    
+    return nil;
+}
+
+- (id)og_searchItemAtIndexPath:(NSIndexPath *)indexPath
+{
+    NSArray *items = [self og_searchSectionAtIndex:indexPath.section][@"items"];
+    if (indexPath.row >= 0 && indexPath.row < (NSInteger)items.count)
+        return items[indexPath.row];
+    
+    return nil;
+}
+
+- (UITableViewCell *)og_placeholderCellReloadingTableView:(UITableView *)tableView
+{
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        [tableView reloadData];
+    });
+    
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor clearColor];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+
+- (bool)og_isArchiveRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    return _ogArchiveRowRevealed && indexPath.section == 0 && indexPath.row == 0;
+}
+
+- (void)og_setArchiveRowRevealed:(bool)revealed withRowAnimation:(UITableViewRowAnimation)animation
+{
+    if (_ogArchiveRowRevealed == revealed)
+        return;
+    bool updatesRow = _tableView.window != nil && [_tableView numberOfSections] == 2 && [_tableView numberOfRowsInSection:0] == [self tableView:_tableView numberOfRowsInSection:0] && [_tableView numberOfRowsInSection:1] == (NSInteger)[self dialogListDisplayedItems].count;
+    _ogArchiveRowRevealed = revealed;
+    if (!updatesRow)
+    {
+        [_tableView reloadData];
+        return;
+    }
+    NSArray *indexPaths = @[[NSIndexPath indexPathForRow:0 inSection:0]];
+    [_tableView beginUpdates];
+    if (revealed)
+        [_tableView insertRowsAtIndexPaths:indexPaths withRowAnimation:animation];
+    else
+        [_tableView deleteRowsAtIndexPaths:indexPaths withRowAnimation:animation];
+    [_tableView endUpdates];
+}
+
+- (void)og_requestArchivedItemsIfNeeded
+{
+    if (_ogArchiveItemsLoadRequested && [self og_archivedConversationCount] != 0)
+        return;
+    _ogArchiveItemsLoadRequested = true;
+    [_dialogListCompanion requestArchivedDialogItems];
+}
+
+- (void)og_revealArchiveRow
+{
+    if (![self og_archivePullAvailable])
+        return;
+    [self og_requestArchivedItemsIfNeeded];
+    [self og_setArchiveRowRevealed:true withRowAnimation:UITableViewRowAnimationFade];
+}
+
+- (void)og_hideArchiveRowIfScrolledAway
+{
+    if (!_ogArchiveRowRevealed || _tableView.isDragging)
+        return;
+    CGPoint contentOffset = _tableView.contentOffset;
+    CGFloat listOffset = -_tableView.contentInset.top + [self onegramSearchHeaderHeight] + self.explicitTableInset.top;
+    if (contentOffset.y < listOffset + TGDialogListArchiveRowHeight)
+        return;
+    bool animationsEnabled = [UIView areAnimationsEnabled];
+    [UIView setAnimationsEnabled:false];
+    [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
+    [_tableView setContentOffset:CGPointMake(contentOffset.x, contentOffset.y - TGDialogListArchiveRowHeight) animated:false];
+    [UIView setAnimationsEnabled:animationsEnabled];
 }
 
 - (bool)og_isArchivedConversation:(id)item
@@ -4359,7 +4959,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (bool)og_newChatListGesturesEnabled
 {
-    if (!OGPlatformCachedBoolDefault(OGCompatNewChatListGesturesKey))
+    if (![TGPresentation materialStyle] && !OGPlatformCachedBoolDefault(OGCompatNewChatListGesturesKey))
         return false;
 
     return [self og_foldersAllowed] && !_dialogListCompanion.forwardMode && !_dialogListCompanion.feedChannels;
@@ -4421,6 +5021,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         return;
     _titleUnreadCount = titleUnreadCount;
     [self onegramApplyTitle];
+    if (_externallyPresented)
+        _visibleConversationsPipe.sink(@true);
 }
 
 - (void)onegramApplyTitle
@@ -4465,6 +5067,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     NSString *key = notification.userInfo[TGOnegramSettingsChangedKey];
     if ([key isEqualToString:TGOnegramSettingAppearanceSnowfall])
         [self updateSnowflakesAnimated:false];
+    if ([key isEqualToString:TGOnegramSettingMaterialFloatingButton])
+        [self updateBarButtonItemsAnimated:false];
+    if (_materialAccountAvatarContainer != nil)
+        OGPlatformSetScallopedMaskRotating(_materialAccountAvatarContainer.layer, [TGMaterialDesign rotatesAvatars]);
     if ([key hasPrefix:@"Onegram.Ghost."])
     {
         [self updateBarButtonItemsAnimated:false];
@@ -4478,7 +5084,12 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     }
     if ([key isEqualToString:TGOnegramSettingGeneralHideArchive])
     {
+        [self og_hideArchiveRowIfPullDisabled];
         [self updateBarButtonItemsAnimated:false];
+    }
+    else if ([key isEqualToString:TGOnegramSettingChatListArchivePull])
+    {
+        [self og_hideArchiveRowIfPullDisabled];
     }
     else if ([key isEqualToString:TGOnegramSettingChatListTitleMode] || [key isEqualToString:TGOnegramSettingChatListCustomTitle] || [key isEqualToString:TGOnegramSettingGeneralStreamerAuto])
     {
@@ -4593,6 +5204,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     if (filterId == _ogSelectedDialogFilterId)
         return;
 
+    [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
     _ogArchiveExpanded = false;
     _ogSelectedDialogFilterId = filterId;
     _ogVisibleListCache = nil;
@@ -4725,6 +5337,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
     _tableView.scrollEnabled = false;
     _ogChatActionsLongPressRecognizer.enabled = false;
+    _ogFolderSwipeSourceArchiveRowRevealed = _ogArchiveRowRevealed;
+    [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
     _ogArchiveExpanded = false;
 
     _ogSelectedDialogFilterId = targetFilterId;
@@ -4812,6 +5426,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)og_restoreFolderSwipeSource
 {
+    [self og_setArchiveRowRevealed:_ogFolderSwipeSourceArchiveRowRevealed withRowAnimation:UITableViewRowAnimationNone];
     _ogSelectedDialogFilterId = _ogFolderSwipeSourceFilterId;
     _ogVisibleListCache = nil;
     _ogVisibleListCacheFilterId = INT32_MIN;
@@ -4947,15 +5562,15 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         [self og_finishFolderSwipeCommit:false velocity:CGPointZero];
 }
 
-- (void)og_presentActionsForConversation:(TGConversation *)conversation fromRect:(CGRect)sourceRect
+- (NSArray *)og_chatActionsForConversation:(TGConversation *)conversation
 {
     if (![conversation isKindOfClass:[TGConversation class]] || conversation.conversationId == 0)
-        return;
+        return @[];
 
     NSDictionary *dialogListData = conversation.dialogListData;
     int savedMessagesMode = [dialogListData[@"isSavedMessages"] intValue];
     if (savedMessagesMode == 2 || conversation.isAd)
-        return;
+        return @[];
 
     bool isSavedMessages = savedMessagesMode != 0;
     bool isEncrypted = [dialogListData[@"isEncrypted"] boolValue];
@@ -4966,6 +5581,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     int64_t peerId = conversation.conversationId;
 
     NSMutableArray *actions = [[NSMutableArray alloc] init];
+    if ([TGPresentation materialStyle] && conversation.linkedCommunityId != 0)
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"DialogList.Community") action:@"community" type:TGActionSheetActionTypeGeneric]];
     if (!isSavedMessages)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(read ? @"DialogList.Unread" : @"DialogList.Read") action:@"read" type:TGActionSheetActionTypeGeneric]];
 
@@ -4975,14 +5592,12 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     if (!isEncrypted && !isSavedMessages)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(muted ? @"Conversation.Unmute" : @"Conversation.Mute") action:@"mute" type:TGActionSheetActionTypeGeneric]];
 
-    int32_t removeFilterId = 0;
     if ([self canAddPeerIdToDialogFilter:peerId] && !isEncrypted && ![conversation isEncrypted])
     {
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"DialogFilters.AddToFolder") action:@"addToFolder" type:TGActionSheetActionTypeGeneric]];
         NSDictionary *selectedFilter = _ogSelectedDialogFilterId == 0 ? nil : [self og_selectedDialogFilter];
         if (selectedFilter != nil && ![selectedFilter[@"default"] boolValue] && [self og_conversation:conversation matchesDialogFilter:selectedFilter])
         {
-            removeFilterId = [selectedFilter[@"id"] intValue];
             [actions addObject:[[TGActionSheetAction alloc] initWithTitle:[NSString stringWithFormat:TGLocalized(@"DialogFilters.RemoveFromFolder"), selectedFilter[@"title"]] action:@"removeFromFolder" type:TGActionSheetActionTypeGeneric]];
         }
     }
@@ -4992,32 +5607,45 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(lockedChat ? @"OnegramLock.Unlock" : @"OnegramLock.Lock") action:@"lock" type:TGActionSheetActionTypeGeneric]];
     if (!isSavedMessages && peerId != TGTelegraphInstance.clientUserId)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Delete") action:@"delete" type:TGActionSheetActionTypeDestructive]];
-    [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
 
+    return actions;
+}
+
+- (void)og_performChatAction:(NSString *)action conversation:(TGConversation *)conversation fromRect:(CGRect)sourceRect
+{
+    int64_t peerId = conversation.conversationId;
+    if ([action isEqualToString:@"read"] && self.toggleReadConversation != nil)
+        self.toggleReadConversation(peerId, !TGDialogListConversationIsRead(conversation));
+    else if ([action isEqualToString:@"pin"] && self.togglePinConversation != nil)
+        self.togglePinConversation(peerId, !conversation.pinnedToTop);
+    else if ([action isEqualToString:@"mute"] && self.toggleMuteConversation != nil)
+        self.toggleMuteConversation(peerId, ![conversation.dialogListData[@"mute"] boolValue]);
+    else if ([action isEqualToString:@"archive"] && self.archiveToggleHandler != nil)
+        self.archiveToggleHandler(peerId, !conversation.belongsToArchive);
+    else if ([action isEqualToString:@"delete"] && self.deleteConversation != nil)
+        self.deleteConversation(peerId);
+    else if ([action isEqualToString:@"community"])
+        [self openCommunityForConversationId:peerId];
+    else if ([action isEqualToString:@"lock"])
+        [self og_toggleLockForPeerId:peerId locked:[TGOnegramLockedChats isLockedPeerId:peerId]];
+    else if ([action isEqualToString:@"addToFolder"])
+        [self og_presentAddToFolderForConversation:conversation fromRect:sourceRect];
+    else if ([action isEqualToString:@"removeFromFolder"])
+        [self og_removeConversation:conversation fromDialogFilterId:[[self og_selectedDialogFilter][@"id"] intValue]];
+}
+
+- (void)og_presentActionsForConversation:(TGConversation *)conversation fromRect:(CGRect)sourceRect
+{
+    NSArray *chatActions = [self og_chatActionsForConversation:conversation];
+    if (chatActions.count == 0)
+        return;
+
+    NSArray *actions = [chatActions arrayByAddingObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
     __weak TGDialogListController *weakSelf = self;
     UIViewController *hostController = [self og_actionsHostController];
     TGCustomActionSheet *sheet = [[TGCustomActionSheet alloc] initWithTitle:nil actions:actions actionBlock:^(__unused id target, NSString *action)
     {
-        __strong TGDialogListController *strongSelf = weakSelf;
-        if (strongSelf == nil)
-            return;
-
-        if ([action isEqualToString:@"read"] && strongSelf.toggleReadConversation != nil)
-            strongSelf.toggleReadConversation(peerId, !read);
-        else if ([action isEqualToString:@"pin"] && strongSelf.togglePinConversation != nil)
-            strongSelf.togglePinConversation(peerId, !pinned);
-        else if ([action isEqualToString:@"mute"] && strongSelf.toggleMuteConversation != nil)
-            strongSelf.toggleMuteConversation(peerId, !muted);
-        else if ([action isEqualToString:@"archive"] && strongSelf.archiveToggleHandler != nil)
-            strongSelf.archiveToggleHandler(peerId, !archived);
-        else if ([action isEqualToString:@"delete"] && strongSelf.deleteConversation != nil)
-            strongSelf.deleteConversation(peerId);
-        else if ([action isEqualToString:@"lock"])
-            [strongSelf og_toggleLockForPeerId:peerId locked:lockedChat];
-        else if ([action isEqualToString:@"addToFolder"])
-            [strongSelf og_presentAddToFolderForConversation:conversation fromRect:sourceRect];
-        else if ([action isEqualToString:@"removeFromFolder"])
-            [strongSelf og_removeConversation:conversation fromDialogFilterId:removeFilterId];
+        [weakSelf og_performChatAction:action conversation:conversation fromRect:sourceRect];
     } target:self];
 
     if (!TGIsPad())
@@ -5048,7 +5676,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         return;
 
     id item = [self og_dialogListItemAtIndexPath:indexPath];
-    if (![item isKindOfClass:[TGConversation class]] || [self og_isArchiveHeaderItem:item])
+    if (![item isKindOfClass:[TGConversation class]])
         return;
 
     UITableViewCell *cell = [_tableView cellForRowAtIndexPath:indexPath];
@@ -5074,7 +5702,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         if ([cell isKindOfClass:[TGDialogListCell class]])
         {
             TGDialogListCell *dialogCell = (TGDialogListCell *)cell;
-            if ([dialogCell isEditingControlsTracking] || [dialogCell isEditingControlsExpanded] || (velocity.x > 0.0f && dialogCell.linkedCommunityId != 0 && dialogCell.enableEditing && !dialogCell.isAd && dialogCell.isSavedMessages != 2))
+            if ([dialogCell isEditingControlsTracking] || [dialogCell isEditingControlsExpanded] || (velocity.x > 0.0f && ![TGPresentation materialStyle] && dialogCell.linkedCommunityId != 0 && dialogCell.enableEditing && !dialogCell.isAd && dialogCell.isSavedMessages != 2))
                 return NO;
         }
 
@@ -5124,18 +5752,21 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (CGFloat)og_folderTabsHeight
 {
-    if (![self og_foldersAllowed] || _isDisplayingSearch || _ogArchiveExpanded || _ogDialogFilters.count <= 1)
-        return 0.0f;
-    if ([self og_usesCurrentFolderTabs])
-        return OGCurrentFolderTabsTopSpacing + OGCurrentFolderTabsHeight + OGCurrentFolderTabsBottomSpacing;
-    if ([TGPresentation glossyMessagesStyle])
-        return OGGlossyFolderTabsHeight;
-    return [TGPresentation brandedIOS6Style] ? [TGPresentation brandedIOS6DialogListAppearance].folderTabsHeight : 38.0f;
+    return _isDisplayingSearch || _ogArchiveExpanded ? 0.0f : [self settingsPreviewFolderTabsHeight];
 }
 
 - (bool)og_usesCurrentFolderTabs
 {
-    return [TGPresentation currentStyle];
+    return [TGPresentation floatingStyle];
+}
+
+- (CGRect)floatingFolderTabsFrameForWidth:(CGFloat)width
+{
+    if (![TGPresentation materialStyle])
+        return CGRectMake(OGCurrentFolderTabsSideInset, OGCurrentFolderTabsTopSpacing, MAX(0.0f, width - OGCurrentFolderTabsSideInset * 2.0f), OGCurrentFolderTabsHeight);
+    bool compact = TGMaterialCompactScreen();
+    CGFloat sideInset = compact ? 8.0f : 12.0f;
+    return CGRectMake(sideInset, TGMaterialFolderTabsTopSpacing, MAX(0.0f, width - sideInset * 2.0f), compact ? TGMaterialFolderTabsCompactHeight : TGMaterialFolderTabsHeight);
 }
 
 - (int64_t)og_peerIdForInputPeer:(id)peer
@@ -5711,6 +6342,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         selectedExists = selectedExists || [filter[@"id"] intValue] == _ogSelectedDialogFilterId;
     if (!selectedExists && _ogDialogFilters.count != 0)
     {
+        [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
         _ogSelectedDialogFilterId = [_ogDialogFilters[0][@"id"] intValue];
         [self og_storeSelectedDialogFilterId];
     }
@@ -6386,6 +7018,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
             else
                 [regularRows addObject:item];
         }
+        if ([self filtersOnlyUnreadChats])
+            return [self unreadConversationsSortedByDateInItems:regularRows];
         return _ogArchiveExpanded ? archivedRows : regularRows;
     }
 
@@ -6404,6 +7038,9 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
             itemsByPeerId[@(conversation.conversationId)] = conversation;
         }
     }
+
+    if ([self filtersOnlyUnreadChats])
+        return [self unreadConversationsSortedByDateInItems:matchingItems];
 
     [matchingItems sortUsingComparator:^NSComparisonResult(TGConversation *lhs, TGConversation *rhs)
     {
@@ -6743,6 +7380,64 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return [self og_conversation:conversation matchesDialogFilter:normalized];
 }
 
+- (NSInteger)og_indexOfDialogFilterWithId:(int32_t)filterId
+{
+    for (NSUInteger index = 0; index < _ogDialogFilters.count; index++)
+    {
+        if ([_ogDialogFilters[index][@"id"] intValue] == filterId)
+            return (NSInteger)index;
+    }
+    return NSNotFound;
+}
+
+- (TGConversation *)nextUnreadChannelAfterPeerId:(int64_t)peerId inChannels:(NSArray *)channels folderId:(int32_t *)folderId leadsToAnotherFolder:(bool *)leadsToAnotherFolder
+{
+    NSInteger selectedIndex = *folderId == TGNextUnreadChatUnknownFolderId ? NSNotFound : [self og_indexOfDialogFilterWithId:*folderId];
+    if (selectedIndex == NSNotFound)
+        selectedIndex = [self selectedDialogFolderIndex];
+    NSDictionary *selectedFilter = selectedIndex < (NSInteger)_ogDialogFilters.count ? _ogDialogFilters[selectedIndex] : nil;
+    *folderId = [selectedFilter[@"id"] intValue];
+    if (selectedFilter == nil || [selectedFilter[@"id"] intValue] == 0)
+    {
+        bool currentArchived = ((TGConversation *)[TGDatabaseInstance() loadChannels:@[@(peerId)]][@(peerId)]).belongsToArchive;
+        TGConversation *channelInAnotherFolder = nil;
+        for (TGConversation *channel in channels)
+        {
+            if (channel.conversationId == peerId)
+                continue;
+            if (channel.belongsToArchive == currentArchived)
+                return channel;
+            if (channelInAnotherFolder == nil)
+                channelInAnotherFolder = channel;
+        }
+        if (leadsToAnotherFolder != NULL)
+            *leadsToAnotherFolder = channelInAnotherFolder != nil;
+        return channelInAnotherFolder;
+    }
+
+    for (NSUInteger offset = 0; offset < _ogDialogFilters.count; offset++)
+    {
+        NSDictionary *filter = _ogDialogFilters[(selectedIndex + offset) % _ogDialogFilters.count];
+        if ([filter[@"id"] intValue] == 0)
+            continue;
+        for (TGConversation *channel in channels)
+        {
+            if (channel.conversationId == peerId)
+                continue;
+            if (channel.dialogListData.count == 0)
+                channel.dialogListData = @{@"mute": @([TGDatabaseInstance() isPeerMuted:channel.conversationId])};
+            if ([self og_conversation:channel matchesDialogFilter:filter])
+            {
+                if (leadsToAnotherFolder != NULL)
+                    *leadsToAnotherFolder = offset != 0;
+                *folderId = [filter[@"id"] intValue];
+                return channel;
+            }
+        }
+    }
+    return nil;
+}
+
 - (void)og_loadDialogFilters:(void (^)(TGDialogFiltersState *state))completion
 {
     void (^block)(TGDialogFiltersState *) = [completion copy];
@@ -6836,7 +7531,24 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         return;
     if (index < 0 || index >= (NSInteger)_ogDialogFilters.count)
         return;
-    NSDictionary *filter = _ogDialogFilters[index];
+    [self presentActionsForDialogFilter:_ogDialogFilters[index] atIndex:index sourceRect:sourceRect];
+}
+
+- (void)presentActionsForDialogFolderAtIndex:(NSInteger)index fromRect:(CGRect)sourceRect
+{
+    [self og_presentFolderActionsAtIndex:index sourceRect:sourceRect];
+}
+
+- (void)presentActionsForAllChatsFromRect:(CGRect)sourceRect
+{
+    if (_isDisplayingSearch || _ogFolderSwipeActive || _ogFolderSwipeFinishing || ![self og_foldersAllowed])
+        return;
+    NSInteger index = [self og_indexOfDialogFilterWithId:0];
+    [self presentActionsForDialogFilter:index == NSNotFound ? @{@"id": @0, @"default": @true} : _ogDialogFilters[index] atIndex:index sourceRect:sourceRect];
+}
+
+- (void)presentActionsForDialogFilter:(NSDictionary *)filter atIndex:(NSInteger)index sourceRect:(CGRect)sourceRect
+{
     int32_t filterId = [filter[@"id"] intValue];
     bool isDefault = [filter[@"default"] boolValue] || filterId == 0;
 
@@ -6871,12 +7583,15 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(allMuted ? @"DialogFilters.UnmuteAll" : @"DialogFilters.MuteAll") action:@"mute" type:TGActionSheetActionTypeGeneric]];
     if (unreadConversations.count != 0)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"DialogFilters.ReadAll") action:@"read" type:TGActionSheetActionTypeGeneric]];
+    bool showsUnreadByItself = !isDefault && ([filter[@"flags"] intValue] & (1 << 12)) != 0;
+    if (!_showsOnlyUnreadChats && !showsUnreadByItself && (isDefault || unreadConversations.count != 0))
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"ChatList.ContextShowUnread") action:@"showUnread" type:TGActionSheetActionTypeGeneric]];
     if (!isDefault)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"DialogFilters.DeleteFolder") action:@"delete" type:TGActionSheetActionTypeDestructive]];
     [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Common.Cancel") action:@"cancel" type:TGActionSheetActionTypeCancel]];
 
     __weak TGDialogListController *weakSelf = self;
-    [TGDialogFiltersController presentActionSheetWithTitle:isDefault ? nil : filter[@"title"] actions:actions controller:self sourceRect:sourceRect actionBlock:^(NSString *action)
+    [TGDialogFiltersController presentActionSheetWithTitle:isDefault ? nil : filter[@"title"] actions:actions controller:[self og_actionsHostController] sourceRect:sourceRect actionBlock:^(NSString *action)
     {
         __strong TGDialogListController *strongSelf = weakSelf;
         if (strongSelf == nil)
@@ -6885,7 +7600,14 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         {
             TGDialogFiltersController *controller = [[TGDialogFiltersController alloc] init];
             controller.startsReordering = [action isEqualToString:@"reorder"];
-            [strongSelf.navigationController pushViewController:controller animated:true];
+            [[strongSelf og_actionsHostController].navigationController pushViewController:controller animated:true];
+            return;
+        }
+        if ([action isEqualToString:@"showUnread"])
+        {
+            [strongSelf setShowsOnlyUnreadChats:true];
+            if (index != NSNotFound)
+                [strongSelf og_selectDialogFilterAtIndex:index];
             return;
         }
         if ([action isEqualToString:@"read"])
@@ -6910,10 +7632,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
                 return;
             if ([action isEqualToString:@"delete"])
             {
-                [TGDialogFiltersController deleteFilter:dialogFilter controller:listController completion:nil];
+                [TGDialogFiltersController deleteFilter:dialogFilter controller:[listController og_actionsHostController] completion:nil];
                 return;
             }
-            [listController.navigationController pushViewController:[[TGDialogFilterEditController alloc] initWithFilter:dialogFilter allFilters:state.filters] animated:true];
+            [[listController og_actionsHostController].navigationController pushViewController:[[TGDialogFilterEditController alloc] initWithFilter:dialogFilter allFilters:state.filters] animated:true];
         }];
     }];
 }
@@ -7122,6 +7844,16 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return title;
 }
 
+- (NSArray *)og_folderTabsUnreadCounts
+{
+    bool folderCounters = [TGOnegramSettings boolForKey:TGOnegramSettingChatListFolderCounters];
+    NSArray *unmutedUnreadItems = folderCounters && _ogDialogFilters.count != 0 ? [self og_unmutedUnreadFolderItems] : nil;
+    NSMutableArray *unreadCounts = [[NSMutableArray alloc] initWithCapacity:_ogDialogFilters.count];
+    for (NSDictionary *filter in _ogDialogFilters)
+        [unreadCounts addObject:@(folderCounters ? [self og_unreadCountForDialogFilter:filter unmutedUnreadItems:unmutedUnreadItems] : 0)];
+    return unreadCounts;
+}
+
 - (void)og_updateFolderTabs
 {
     TG_DIALOG_LIST_COST(TGDialogListCostFolderTabs);
@@ -7141,23 +7873,23 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     _ogFolderTabsView.backgroundColor = [self og_folderTabsBackgroundColor];
     _ogFolderTabsScrollView.backgroundColor = [UIColor clearColor];
     _ogFolderTabsSeparatorView.backgroundColor = [self og_folderTabsSeparatorColor];
+    [self updateUnreadOnlyPanelColors];
     _ogFolderEmptyLabel.textColor = brandedStyle ? brandedAppearance.folderEmptyColor : (classicStyle ? (classicDarkStyle ? self.presentation.pallete.secondaryTextColor : UIColorRGB(0x8e8e93)) : self.presentation.pallete.secondaryTextColor);
 
-    bool folderCounters = [TGOnegramSettings boolForKey:TGOnegramSettingChatListFolderCounters];
-    NSArray *unmutedUnreadItems = brandedStyle || _ogDialogFilters.count == 0 || !folderCounters ? nil : [self og_unmutedUnreadFolderItems];
-    NSMutableArray *unreadCounts = brandedStyle ? nil : [[NSMutableArray alloc] initWithCapacity:_ogDialogFilters.count];
+    NSArray *unreadCounts = brandedStyle ? nil : [self og_folderTabsUnreadCounts];
     bool currentTabs = [self og_usesCurrentFolderTabs];
     NSMutableString *stateKey = [[NSMutableString alloc] initWithFormat:@"%d|%d|%d|%d|%d|%.0f|%p", brandedStyle ? 1 : 0, classicStyle ? 1 : 0, classicDarkStyle ? 1 : 0, currentTabs ? (self.presentation.pallete.isDark ? 2 : 1) : 0, _ogSelectedDialogFilterId, self.view.bounds.size.width, brandedAppearance];
+    NSUInteger filterIndex = 0;
     for (NSDictionary *filter in _ogDialogFilters)
     {
         if (brandedStyle)
             [stateKey appendFormat:@"|%d:%@", [filter[@"id"] intValue], [self og_tabTitleForFilter:filter]];
         else
         {
-            int unread = folderCounters ? [self og_unreadCountForDialogFilter:filter unmutedUnreadItems:unmutedUnreadItems] : 0;
-            [unreadCounts addObject:@(unread)];
+            int unread = [unreadCounts[filterIndex] intValue];
             [stateKey appendFormat:@"|%d:%d:%@", [filter[@"id"] intValue], unread, [self og_tabTitleForFilter:filter]];
         }
+        filterIndex++;
     }
 
     if ([_ogFolderTabsStateKey isEqualToString:stateKey])
@@ -7179,11 +7911,25 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
     if ([TGPresentation glossyMessagesStyle])
     {
-        [self og_updateGlossyFolderTabsWithUnreadCounts:unreadCounts];
+        UIButton *selectedGlossyButton = [self og_fillGlossyFolderTabsScrollView:_ogFolderTabsScrollView unreadCounts:unreadCounts];
+        if (selectedGlossyButton != nil && [self og_folderTabsHeight] > 0.0f)
+            [_ogFolderTabsScrollView scrollRectToVisible:CGRectInset(selectedGlossyButton.frame, -16.0f, 0.0f) animated:false];
         [self og_updateFolderEmptyLabel];
         return;
     }
 
+    UIButton *selectedButton = [self og_fillFolderTabsScrollView:_ogFolderTabsScrollView width:self.view.bounds.size.width unreadCounts:unreadCounts];
+    if (selectedButton != nil && [self og_folderTabsHeight] > 0.0f)
+        [_ogFolderTabsScrollView scrollRectToVisible:CGRectInset(selectedButton.frame, brandedStyle ? -13.0f : -16.0f, 0.0f) animated:false];
+    [self og_updateFolderEmptyLabel];
+}
+
+- (UIButton *)og_fillFolderTabsScrollView:(UIScrollView *)scrollView width:(CGFloat)viewWidth unreadCounts:(NSArray *)unreadCounts
+{
+    bool brandedStyle = [TGPresentation brandedIOS6Style];
+    bool classicStyle = [TGPresentation classicThemeStyle];
+    bool classicDarkStyle = OGCompatDialogListClassicDarkStyle(self.presentation);
+    OGDialogListAppearance *brandedAppearance = brandedStyle ? [TGPresentation brandedIOS6DialogListAppearance] : nil;
     UIFont *font = brandedStyle ? brandedAppearance.folderButtonFont : TGBoldSystemFontOfSize(13.0f);
     CGFloat brandedInset = brandedAppearance.folderTabsInset;
     CGFloat brandedTrailingInset = brandedAppearance.folderTabsTrailingInset;
@@ -7194,7 +7940,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         CGFloat totalWidth = 0.0f;
         for (NSDictionary *filter in _ogDialogFilters)
             totalWidth += TGDialogListBrandedFolderButtonWidth(brandedAppearance, [self og_tabTitleForFilter:filter]);
-        CGFloat availableSpacing = self.view.bounds.size.width - brandedInset - brandedTrailingInset - totalWidth;
+        CGFloat availableSpacing = viewWidth - brandedInset - brandedTrailingInset - totalWidth;
         if (availableSpacing >= 0.0f)
             brandedSpacing = availableSpacing / (_ogDialogFilters.count - 1);
     }
@@ -7266,7 +8012,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         }
         if (selected)
             selectedButton = button;
-        [self og_addFolderTabButton:button];
+        [self og_addFolderTabButton:button toScrollView:scrollView];
         x += width;
         if (index + 1 < (NSInteger)_ogDialogFilters.count)
             x += brandedStyle ? brandedSpacing : 2.0f;
@@ -7274,13 +8020,11 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     }
     CGFloat contentHeight = brandedStyle ? brandedContentHeight : 37.0f;
     CGFloat trailingInset = brandedStyle ? brandedTrailingInset : 6.0f;
-    _ogFolderTabsScrollView.contentSize = CGSizeMake(MAX(self.view.bounds.size.width, x + trailingInset), contentHeight);
-    if (selectedButton != nil && [self og_folderTabsHeight] > 0.0f)
-        [_ogFolderTabsScrollView scrollRectToVisible:CGRectInset(selectedButton.frame, brandedStyle ? -13.0f : -16.0f, 0.0f) animated:false];
-    [self og_updateFolderEmptyLabel];
+    scrollView.contentSize = CGSizeMake(MAX(viewWidth, x + trailingInset), contentHeight);
+    return selectedButton;
 }
 
-- (void)og_addFolderTabButton:(UIButton *)button
+- (void)og_addFolderTabButton:(UIButton *)button toScrollView:(UIScrollView *)scrollView
 {
     [button addTarget:self action:@selector(og_folderTabPressed:) forControlEvents:UIControlEventTouchUpInside];
     if (!_dialogListCompanion.forwardMode)
@@ -7289,10 +8033,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         longPressRecognizer.minimumPressDuration = 0.45;
         [button addGestureRecognizer:longPressRecognizer];
     }
-    [_ogFolderTabsScrollView addSubview:button];
+    [scrollView addSubview:button];
 }
 
-- (void)og_updateGlossyFolderTabsWithUnreadCounts:(NSArray *)unreadCounts
+- (UIButton *)og_fillGlossyFolderTabsScrollView:(UIScrollView *)scrollView unreadCounts:(NSArray *)unreadCounts
 {
     CGFloat height = OGGlossyFolderTabsHeight - 1.0f;
     UIFont *countFont = [TGGlossyMessagesStyle folderTabCountFont];
@@ -7332,12 +8076,11 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         }
         if (selected)
             selectedButton = button;
-        [self og_addFolderTabButton:button];
+        [self og_addFolderTabButton:button toScrollView:scrollView];
         x += width;
     }
-    _ogFolderTabsScrollView.contentSize = CGSizeMake(x + OGGlossyFolderTabsInset, height);
-    if (selectedButton != nil && [self og_folderTabsHeight] > 0.0f)
-        [_ogFolderTabsScrollView scrollRectToVisible:CGRectInset(selectedButton.frame, -16.0f, 0.0f) animated:false];
+    scrollView.contentSize = CGSizeMake(x + OGGlossyFolderTabsInset, height);
+    return selectedButton;
 }
 
 - (void)og_updateCurrentFolderTabsWithUnreadCounts:(NSArray *)unreadCounts
@@ -7350,15 +8093,27 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
         [self og_layoutFolderTabs];
     }
 
+    [self og_configureCurrentFolderTabs:_ogCurrentFolderTabs unreadCounts:unreadCounts animated:[self og_folderTabsHeight] > 0.0f];
+}
+
+- (void)og_configureCurrentFolderTabs:(OGCurrentFolderTabs *)folderTabs unreadCounts:(NSArray *)unreadCounts animated:(bool)animated
+{
     TGPresentationPallete *pallete = self.presentation.pallete;
-    _ogCurrentFolderTabs.dark = pallete.isDark;
-    [TGCurrentStyle configureGlassView:_ogCurrentFolderTabs.glassView dark:pallete.isDark];
-    _ogCurrentFolderTabs.titleFont = TGMediumSystemFontOfSize(15.0f);
-    _ogCurrentFolderTabs.badgeFont = TGMediumSystemFontOfSize(12.0f);
-    _ogCurrentFolderTabs.titleColor = pallete.isDark ? [UIColor whiteColor] : [UIColor blackColor];
-    _ogCurrentFolderTabs.badgeAccentColor = pallete.accentColor;
-    _ogCurrentFolderTabs.badgeInactiveColor = pallete.dialogBadgeMutedColor;
-    _ogCurrentFolderTabs.badgeTextColor = pallete.accentContrastColor != nil ? pallete.accentContrastColor : [UIColor whiteColor];
+    folderTabs.dark = pallete.isDark;
+    [TGCurrentStyle configureGlassView:folderTabs.glassView dark:pallete.isDark];
+    folderTabs.titleFont = TGMediumSystemFontOfSize(15.0f);
+    folderTabs.badgeFont = TGMediumSystemFontOfSize(12.0f);
+    folderTabs.titleColor = [TGMaterialDesign controlColorForPallete:pallete];
+    if ([TGPresentation materialStyle])
+    {
+        folderTabs.connected = true;
+        folderTabs.segmentColor = pallete.collectionMenuCellBackgroundColor;
+        folderTabs.selectedSegmentColor = pallete.accentColor;
+        folderTabs.selectedTitleColor = pallete.accentContrastColor != nil ? pallete.accentContrastColor : [UIColor whiteColor];
+    }
+    folderTabs.badgeAccentColor = pallete.accentColor;
+    folderTabs.badgeInactiveColor = pallete.dialogBadgeMutedColor;
+    folderTabs.badgeTextColor = pallete.accentContrastColor != nil ? pallete.accentContrastColor : [UIColor whiteColor];
 
     NSMutableArray *tabs = [[NSMutableArray alloc] initWithCapacity:_ogDialogFilters.count];
     NSInteger selectedIndex = -1;
@@ -7375,8 +8130,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
             selectedIndex = index;
         index++;
     }
-    bool animated = _ogCurrentFolderTabs.selectedIndex >= 0 && _ogCurrentFolderTabs.selectedIndex != selectedIndex && [self og_folderTabsHeight] > 0.0f;
-    [_ogCurrentFolderTabs setTabs:tabs selectedIndex:selectedIndex animated:animated];
+    [folderTabs setTabs:tabs selectedIndex:selectedIndex animated:animated && folderTabs.selectedIndex >= 0 && folderTabs.selectedIndex != selectedIndex];
 }
 
 - (UIColor *)og_folderTabsSeparatorColor
@@ -7390,10 +8144,17 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (UIColor *)og_folderTabsBackgroundColor
 {
+    return [self og_folderTabsBackgroundColorForSize:_ogFolderTabsView.bounds.size];
+}
+
+- (UIColor *)og_folderTabsBackgroundColorForSize:(CGSize)size
+{
+    if ([TGPresentation materialStyle])
+        return [self listBackgroundColor];
     if ([self og_usesCurrentFolderTabs])
         return [UIColor clearColor];
     if ([TGPresentation brandedIOS6Style])
-        return [TGPresentation brandedIOS6DialogListHeaderColorForSize:_ogFolderTabsView.bounds.size];
+        return [TGPresentation brandedIOS6DialogListHeaderColorForSize:size];
     if ([TGPresentation classicThemeStyle])
         return OGCompatDialogListClassicDarkStyle(self.presentation) ? self.presentation.pallete.backgroundColor : UIColorRGB(0xf7f7f7);
     return self.presentation.pallete.backgroundColor;
@@ -7406,7 +8167,132 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (CGFloat)og_headerFolderTabsHeight
 {
-    return [self og_folderTabsAtBottom] ? 0.0f : [self og_folderTabsHeight];
+    return ([self og_folderTabsAtBottom] ? 0.0f : [self og_folderTabsHeight]) + [self unreadOnlyPanelHeight];
+}
+
+- (bool)filtersOnlyUnreadChats
+{
+    return _showsOnlyUnreadChats && !_ogArchiveExpanded;
+}
+
+- (CGFloat)unreadOnlyPanelHeight
+{
+    return [self filtersOnlyUnreadChats] && !_isDisplayingSearch ? TGUnreadOnlyPanelHeight : 0.0f;
+}
+
+- (void)updateUnreadOnlyPanelColors
+{
+    if (_unreadOnlyPanelView == nil)
+        return;
+    UIColor *titleColor = self.presentation.pallete.textColor;
+    UIColor *subtitleColor = self.presentation.pallete.secondaryTextColor;
+    UIColor *backgroundColor = [self og_folderTabsBackgroundColorForSize:CGSizeMake(self.view.bounds.size.width, TGUnreadOnlyPanelHeight)];
+    if ([TGPresentation brandedIOS6Style])
+    {
+        titleColor = [TGPresentation brandedIOS6DialogListAppearance].folderButtonTitleColor;
+        subtitleColor = [TGPresentation brandedIOS6DialogListAppearance].folderEmptyColor;
+    }
+    else if ([TGPresentation classicThemeStyle] && !OGCompatDialogListClassicDarkStyle(self.presentation))
+    {
+        titleColor = [UIColor blackColor];
+        subtitleColor = UIColorRGB(0x8e8e93);
+    }
+    if ([self og_usesCurrentFolderTabs])
+        backgroundColor = [self listBackgroundColor];
+    [_unreadOnlyPanelView setTitleColor:titleColor subtitleColor:subtitleColor backgroundColor:backgroundColor separatorColor:[self og_folderTabsSeparatorColor]];
+}
+
+- (void)unreadOnlyPanelPressed
+{
+    [self setShowsOnlyUnreadChats:false];
+}
+
+- (bool)showsOnlyUnreadChats
+{
+    return _showsOnlyUnreadChats;
+}
+
+- (void)setShowsOnlyUnreadChats:(bool)showsOnlyUnreadChats
+{
+    if (_showsOnlyUnreadChats == showsOnlyUnreadChats || _dialogListCompanion.forwardMode)
+        return;
+    [self og_cancelFolderSwipeImmediately];
+    _showsOnlyUnreadChats = showsOnlyUnreadChats;
+    if (showsOnlyUnreadChats)
+    {
+        [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
+        _ogArchiveExpanded = false;
+    }
+    [self og_layoutFolderTabs];
+    [self reloadData:false];
+    [self updateBarButtonItemsAnimated:false];
+    [self resetInitialOffset];
+    _visibleConversationsPipe.sink(@true);
+    [self loadMoreUnreadChatsIfNeeded];
+}
+
+- (bool)selectedDialogFilterShowsOnlyUnreadChats
+{
+    return ([[self og_selectedDialogFilter][@"flags"] intValue] & (1 << 12)) != 0;
+}
+
+- (bool)waitsForMoreUnreadChats
+{
+    if (_isLoading || _ogLazyLoadScheduled || !_dialogsLoaded)
+        return true;
+    if (_ogSelectedDialogFilterId == 0)
+        return _canLoadMore;
+    return _ogAllDialogItemsLoading || !_ogFolderLocalSourceExhausted || _ogFolderPeerHydrationActive || _ogFolderPeerLocalLookupInFlight || ([self og_selectedDialogFilterNeedsHistoryScan] && _canLoadMore);
+}
+
+- (void)loadMoreUnreadChatsIfNeeded
+{
+    if (![self filtersOnlyUnreadChats])
+        return;
+    if (_ogSelectedDialogFilterId == 0 && _canLoadMore && !_isLoading && [self og_visibleListModel].count < 12)
+        [self og_scheduleLazyLoadMoreItems:50];
+    [self leaveUnreadOnlyModeIfNeeded];
+}
+
+- (void)leaveUnreadOnlyModeIfNeeded
+{
+    if (_unreadOnlyExitScheduled || ![self filtersOnlyUnreadChats] || _ogFolderSwipeActive || _ogFolderSwipeFinishing)
+        return;
+    bool nothingUnread = [self og_visibleListModel].count == 0 && ![self waitsForMoreUnreadChats];
+    if (!nothingUnread && ![self selectedDialogFilterShowsOnlyUnreadChats])
+        return;
+    _unreadOnlyExitScheduled = true;
+    __weak TGDialogListController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^
+    {
+        __strong TGDialogListController *strongSelf = weakSelf;
+        if (strongSelf == nil)
+            return;
+        strongSelf->_unreadOnlyExitScheduled = false;
+        [strongSelf setShowsOnlyUnreadChats:false];
+    });
+}
+
+- (NSArray *)unreadConversationsSortedByDateInItems:(NSArray *)items
+{
+    NSMutableArray *result = [[NSMutableArray alloc] init];
+    for (id item in items)
+    {
+        if (![item isKindOfClass:[TGConversation class]])
+            continue;
+        TGConversation *conversation = item;
+        if (!conversation.isAd && ([self og_conversationIsUnread:conversation] || conversation.unreadMentionCount > 0))
+            [result addObject:conversation];
+    }
+    [result sortUsingComparator:^NSComparisonResult(TGConversation *lhs, TGConversation *rhs)
+    {
+        if (lhs.date != rhs.date)
+            return lhs.date > rhs.date ? NSOrderedAscending : NSOrderedDescending;
+        if (lhs.conversationId != rhs.conversationId)
+            return lhs.conversationId > rhs.conversationId ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    return result;
 }
 
 - (void)og_applyBottomFolderTabsInset
@@ -7431,6 +8317,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (void)og_layoutFolderTabs
 {
+    [self layoutFloatingComposeButton];
     if (_tableView == nil || _ogFolderTabsView == nil)
         return;
 
@@ -7438,7 +8325,10 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     CGFloat width = _tableView.bounds.size.width;
     CGFloat playerHeight = [TGPresentation brandedIOS6Style] ? _ogPlayerHeight : 0.0f;
     bool atBottom = [self og_folderTabsAtBottom];
-    CGFloat headerTabsHeight = atBottom ? 0.0f : height;
+    CGFloat headerTabsHeight = [self og_headerFolderTabsHeight];
+    CGFloat unreadOnlyPanelHeight = [self unreadOnlyPanelHeight];
+    _unreadOnlyPanelView.hidden = unreadOnlyPanelHeight < FLT_EPSILON;
+    _unreadOnlyPanelView.frame = CGRectMake(0.0f, headerTabsHeight - unreadOnlyPanelHeight, width, unreadOnlyPanelHeight);
     CGRect headerFrame = _ogListHeaderView.frame;
     headerFrame.size = CGSizeMake(width, headerTabsHeight + playerHeight);
     _ogListHeaderView.frame = headerFrame;
@@ -7448,6 +8338,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
             [self.view addSubview:_ogFolderTabsView];
         else
             [self.view bringSubviewToFront:_ogFolderTabsView];
+        if (_floatingComposeButton != nil)
+            [self.view bringSubviewToFront:_floatingComposeButton];
     }
     else if (_ogFolderTabsView.superview != _ogListHeaderView)
         [_ogListHeaderView addSubview:_ogFolderTabsView];
@@ -7481,14 +8373,15 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     if (currentTabs && _ogCurrentFolderTabs != nil)
     {
         UIEdgeInsets safeAreaInsets = [self controllerSafeAreaInset];
-        CGFloat sideInset = OGCurrentFolderTabsSideInset;
-        _ogCurrentFolderTabs.frame = CGRectMake(sideInset + safeAreaInsets.left, OGCurrentFolderTabsTopSpacing, MAX(0.0f, width - sideInset * 2.0f - safeAreaInsets.left - safeAreaInsets.right), OGCurrentFolderTabsHeight);
+        CGRect tabsFrame = [self floatingFolderTabsFrameForWidth:width - safeAreaInsets.left - safeAreaInsets.right];
+        _ogCurrentFolderTabs.frame = CGRectOffset(tabsFrame, safeAreaInsets.left, 0.0f);
     }
     [self og_updateFolderEmptyLabel];
 }
 
 - (void)og_updateFolderEmptyLabel
 {
+    [self leaveUnreadOnlyModeIfNeeded];
     if (_ogFolderEmptyLabel == nil)
         return;
     bool folderContentLoading = _ogAllDialogItemsLoading || !_ogFolderLocalSourceExhausted || _ogFolderPeerHydrationActive || _ogFolderPeerLocalLookupInFlight || ([self og_selectedDialogFilterNeedsHistoryScan] && _canLoadMore);
@@ -7544,6 +8437,9 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
 
 - (id)og_dialogListItemAtIndexPath:(NSIndexPath *)indexPath
 {
+    if ([self og_isArchiveRowAtIndexPath:indexPath])
+        return nil;
+    
     NSArray *displayedRows = [self dialogListDisplayedItems];
     if (indexPath.row >= 0 && indexPath.row < (NSInteger)displayedRows.count)
         return displayedRows[indexPath.row];
@@ -7576,15 +8472,37 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return count;
 }
 
-- (UITableViewCell *)og_archiveHeaderCellForTableView:(UITableView *)tableView
+- (NSArray *)og_archivedChatTitles
 {
-    static NSString *ArchiveHeaderCellIdentifier = @"OGArchiveHeaderCell";
-    TGDialogListArchiveHeaderCell *cell = (TGDialogListArchiveHeaderCell *)[tableView dequeueReusableCellWithIdentifier:ArchiveHeaderCellIdentifier];
-    if (cell == nil)
-        cell = [[TGDialogListArchiveHeaderCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:ArchiveHeaderCellIdentifier];
+    NSMutableArray *titles = [[NSMutableArray alloc] init];
+    for (id item in _listModel)
+    {
+        if (titles.count == TGDialogListArchiveRowTitleLimit)
+            break;
+        if (![self og_isArchivedConversation:item])
+            continue;
+        TGConversation *conversation = item;
+        [self og_ensureDialogListDataForConversation:conversation];
+        NSString *title = TGOnegramDisplayText(conversation.dialogListData[@"title"]);
+        if (title.length != 0)
+            [titles addObject:title];
+    }
+    return titles;
+}
 
+- (void)og_updateArchiveRowCell:(TGDialogListArchiveRowCell *)cell
+{
     [cell setPresentation:_presentation branded:[TGPresentation brandedIOS6Style]];
-    [cell setArchivedCount:[self og_archivedConversationCount] unreadCount:[self og_archivedUnreadCount] expanded:_ogArchiveExpanded];
+    [cell setChatTitles:[self og_archivedChatTitles] unreadCount:[self og_archivedUnreadCount]];
+}
+
+- (UITableViewCell *)og_archiveRowCellForTableView:(UITableView *)tableView
+{
+    static NSString *ArchiveRowCellIdentifier = @"OGArchiveRowCell";
+    TGDialogListArchiveRowCell *cell = (TGDialogListArchiveRowCell *)[tableView dequeueReusableCellWithIdentifier:ArchiveRowCellIdentifier];
+    if (cell == nil)
+        cell = [[TGDialogListArchiveRowCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:ArchiveRowCellIdentifier];
+    [self og_updateArchiveRowCell:cell];
     return cell;
 }
 
@@ -7593,12 +8511,12 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     if (tableView == _tableView)
     {
         if (section == 0)
-            return (TGIsPad() && _dialogListCompanion.showBroadcastsMenu) ? 1 : 0;
+            return ((TGIsPad() && _dialogListCompanion.showBroadcastsMenu) ? 1 : 0) + (_ogArchiveRowRevealed ? 1 : 0);
         
         return [self dialogListDisplayedItems].count;
     }
     else
-        return [(NSArray *)_searchResultsSections[section][@"items"] count];
+        return [(NSArray *)[self og_searchSectionAtIndex:section][@"items"] count];
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -7606,12 +8524,12 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     TG_DIALOG_LIST_COST(TGDialogListCostHeight);
     if (tableView == _tableView)
     {
+        if ([self og_isArchiveRowAtIndexPath:indexPath])
+            return TGDialogListArchiveRowHeight;
         if (indexPath.section == 0)
             return [TGPresentation brandedIOS6Style] ? 49.0f : 45.0f;
         
         id item = [self og_dialogListItemAtIndexPath:indexPath];
-        if ([self og_isArchiveHeaderItem:item])
-            return TGDialogListArchiveHeaderHeight;
         if (item != nil)
             return [self dialogListConversationRowHeight];
         
@@ -7619,16 +8537,17 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     }
     else
     {
-        id result = [_searchResultsSections[indexPath.section][@"items"] objectAtIndex:indexPath.row];
+        id result = [self og_searchItemAtIndexPath:indexPath];
         if ([result isKindOfClass:[TGDialogListRecentPeers class]]) {
             return [TGDialogListRecentPeersCell heightForWidth:self.view.frame.size.width count:((TGDialogListRecentPeers *)result).peers.count expanded:false ];
         } else if ([result isKindOfClass:[NSString class]]) {
             return 48.0f;
         }
         
-        if ([_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"messages"])
+        NSString *type = [self og_searchSectionAtIndex:indexPath.section][@"type"];
+        if ([type isEqualToString:@"messages"] || [type isEqualToString:@"posts"])
             return [TGDialogListCell conversationRowHeight];
-        else if ([_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"hashtags"])
+        else if ([[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"hashtags"])
             return 43.0f;
         return 51.0f;
     }
@@ -7880,6 +8799,8 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
                     [(TGDialogListCell *)cell resetView:false];
                 }
             }
+            if (strongSelf->_externallyPresented)
+                strongSelf->_visibleConversationsPipe.sink(@true);
         });
     }];
     return [cached[@"count"] intValue];
@@ -7921,11 +8842,17 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     return !bothAreChats || [self og_staysAboveRegularChats:nextRow] != [self og_staysAboveRegularChats:currentRow];
 }
 
+- (void)applyPositionToCell:(TGDialogListCell *)cell indexPath:(NSIndexPath *)indexPath
+{
+    [cell setIsLastCell:[self isLastCell:indexPath]];
+    [cell setIsFirstCard:indexPath.row == 0 isLastCard:indexPath.row + 1 == (NSInteger)[self dialogListDisplayedItems].count];
+}
+
 - (void)updateIsLastCell {
     for (NSIndexPath *indexPath in _tableView.indexPathsForVisibleRows) {
         TGDialogListCell *cell = (TGDialogListCell *)[_tableView cellForRowAtIndexPath:indexPath];
         if ([cell isKindOfClass:[TGDialogListCell class]]) {
-            [cell setIsLastCell:[self isLastCell:indexPath]];
+            [self applyPositionToCell:cell indexPath:indexPath];
         }
     }
 }
@@ -7990,7 +8917,7 @@ static NSComparisonResult TGDialogListLargerFirst(int64_t left, int64_t right)
     }
     cell.storyRingState = [self storyRingStateForPeerId:conversation.conversationId];
     cell.isOnline = [self og_isOnlinePeerId:conversation.conversationId];
-    [cell setIsLastCell:[self isLastCell:indexPath]];
+    [self applyPositionToCell:cell indexPath:indexPath];
 }
 
 - (TGDialogListCell *)dialogListStoredCellForPeerId:(int64_t)peerId
@@ -8196,6 +9123,8 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     
     if (tableView == _tableView)
     {
+        if ([self og_isArchiveRowAtIndexPath:indexPath])
+            return [self og_archiveRowCellForTableView:tableView];
         if (indexPath.section == 0)
         {
             static NSString *TGDialogListBroadcastsMenuCellIdentifier = @"TGDialogListBroadcastsMenuCell";
@@ -8223,8 +9152,6 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         else
         {
             id item = [self og_dialogListItemAtIndexPath:indexPath];
-            if ([self og_isArchiveHeaderItem:item])
-                return [self og_archiveHeaderCellForTableView:tableView];
             bool isListEntry = [item isKindOfClass:[TGFeed class]] || [item isKindOfClass:[TGConversation class]];
             if (isListEntry)
                 conversation = item;
@@ -8232,14 +9159,25 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     }
     else
     {
-        id result = [_searchResultsSections[indexPath.section][@"items"] objectAtIndex:indexPath.row];
-        if ([_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"phonenumber"] && [result isKindOfClass:[NSString class]]) {
+        id result = [self og_searchItemAtIndexPath:indexPath];
+        if (result == nil)
+            return [self og_placeholderCellReloadingTableView:tableView];
+        if ([[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"phonenumber"] && [result isKindOfClass:[NSString class]]) {
             TGFlatActionCell *actionCell = (TGFlatActionCell *)[tableView dequeueReusableCellWithIdentifier:@"TGFlatActionCell"];
             actionCell.presentation = self.presentation;
             if (actionCell == nil)
                 actionCell = [[TGFlatActionCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"TGFlatActionCell"];
             
             [actionCell setPhoneNumber:[TGPhoneUtils cleanPhone:(NSString *)result]];
+            
+            return actionCell;
+        }
+        if ([[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"posts"] && [result isKindOfClass:[NSString class]]) {
+            TGFlatActionCell *actionCell = (TGFlatActionCell *)[tableView dequeueReusableCellWithIdentifier:@"TGPostSearchActionCell"];
+            if (actionCell == nil)
+                actionCell = [[TGFlatActionCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"TGPostSearchActionCell"];
+            actionCell.presentation = self.presentation;
+            [actionCell setPostSearchTitle:[TGGlobalMessageSearchSignals isHashtagQuery:result] ? TGLocalized(@"ChatList.Search.ShowMore") : [TGLocalized(@"ChatList.GlobalSearch.SearchButtonQuery") stringByReplacingOccurrencesOfString:@"{}" withString:result]];
             
             return actionCell;
         }
@@ -8304,13 +9242,14 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
             return cell;
         } else if ([result isKindOfClass:[TGConversation class]]) {
             conversation = result;
-            isMessageSearch = [_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"messages"];
-            isGlobalSearch = [_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"global"];
+            NSString *type = [self og_searchSectionAtIndex:indexPath.section][@"type"];
+            isMessageSearch = [type isEqualToString:@"messages"] || [type isEqualToString:@"posts"];
+            isGlobalSearch = [[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"global"];
         }
         else if ([result isKindOfClass:[TGUser class]])
         {
             user = result;
-            isGlobalSearch = [_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"global"];
+            isGlobalSearch = [[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"global"];
         }
         else if ([result isKindOfClass:[TGMessage class]])
             message = result;
@@ -8358,7 +9297,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
                 [cell setFastScrolling:_dialogListFastScrolling];
                 [self prepareCell:cell forFeed:(TGFeed *)conversation animated:false];
                 [cell setSwipeActionsEnabled:![self og_newChatListGesturesEnabled]];
-                [cell setIsLastCell:[self isLastCell:indexPath]];
+                [self applyPositionToCell:cell indexPath:indexPath];
                 
                 return cell;
             }
@@ -8372,14 +9311,14 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
             [cell setSelectionStyle:UITableViewCellSelectionStyleNone];
             cell.contentView.backgroundColor = [UIColor clearColor];
             
-            UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+            TGActivityIndicatorView *spinner = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
             spinner.tag = 10000;
             spinner.frame = CGRectMake(0, 0, 24, 24);
             spinner.center = cell.center;
             spinner.autoresizingMask = (UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin);
             [cell.contentView addSubview:spinner];
         }
-        UIActivityIndicatorView *spinner = (UIActivityIndicatorView *)[cell viewWithTag:10000];
+        TGActivityIndicatorView *spinner = (TGActivityIndicatorView *)[cell viewWithTag:10000];
         if (_canLoadMore)
         {
             spinner.hidden = false;
@@ -9018,7 +9957,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     {
         id item = previous[i];
         int64_t peerId = TGDialogListItemPeerId(item);
-        id key = peerId != 0 ? TGDialogListDiffKey(item, peerId) : ([self og_isArchiveHeaderItem:item] ? @"archive" : nil);
+        id key = peerId != 0 ? TGDialogListDiffKey(item, peerId) : nil;
         if (key == nil || oldIndices[key] != nil)
             return false;
         oldIndices[key] = @(i);
@@ -9029,7 +9968,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     for (id item in items)
     {
         int64_t peerId = TGDialogListItemPeerId(item);
-        id key = peerId != 0 ? TGDialogListDiffKey(item, peerId) : ([self og_isArchiveHeaderItem:item] ? @"archive" : nil);
+        id key = peerId != 0 ? TGDialogListDiffKey(item, peerId) : nil;
         if (key == nil || [newKeySet containsObject:key])
             return false;
         [newKeySet addObject:key];
@@ -9287,6 +10226,8 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 
     for (TGDialogListCell *cell in _tableView.visibleCells)
     {
+        if ([cell isKindOfClass:[TGDialogListArchiveRowCell class]])
+            [self og_updateArchiveRowCell:(TGDialogListArchiveRowCell *)cell];
         if (![cell isKindOfClass:[TGDialogListCell class]])
             continue;
         NSIndexPath *indexPath = [_tableView indexPathForCell:cell];
@@ -9895,9 +10836,6 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
             if (item.isAd || item.conversationId == TGTelegraphInstance.clientUserId) {
                 return false;
             }
-            if ([self og_isArchiveHeaderItem:displayedRow]) {
-                return false;
-            }
             return true;
         } else {
             return false;
@@ -9905,12 +10843,12 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     }
     else
     {
-        id result = [_searchResultsSections[indexPath.section][@"items"] objectAtIndex:indexPath.row];
+        id result = [self og_searchItemAtIndexPath:indexPath];
         if ([result isKindOfClass:[TGDialogListRecentPeers class]]) {
             return false;
         }
         
-        if ([_searchResultsSections[indexPath.section][@"type"] isEqualToString:@"recent"])
+        if ([[self og_searchSectionAtIndex:indexPath.section][@"type"] isEqualToString:@"recent"])
             return true;
     }
         
@@ -9929,7 +10867,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 
 - (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)indexPath {
     if (_tableView != tableView) {
-        id result = [_searchResultsSections[indexPath.section][@"items"] objectAtIndex:indexPath.row];
+        id result = [self og_searchItemAtIndexPath:indexPath];
         if ([result isKindOfClass:[TGDialogListRecentPeers class]]) {
             return false;
         }
@@ -9975,7 +10913,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 {
     UITableView *tableView = [[UITableView alloc] init];
     
-    tableView.backgroundColor = self.presentation.pallete.backgroundColor;
+    tableView.backgroundColor = [self listBackgroundColor];
     tableView.delegate = self;
     tableView.dataSource = self;
     
@@ -10217,6 +11155,16 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 - (void)searchMixinWillDeactivate:(bool)animated
 {
     _isDisplayingSearch = false;
+    if ([TGPresentation materialStyle] && [TGOnegramSettings boolForKey:TGOnegramSettingChatListHideSearch])
+    {
+        __weak TGDialogListController *weakController = self;
+        dispatch_async(dispatch_get_main_queue(), ^
+        {
+            __strong TGDialogListController *strongController = weakController;
+            if (strongController != nil && !strongController->_searchMixin.isActive)
+                strongController->_tableView.tableHeaderView = nil;
+        });
+    }
     [self og_layoutFolderTabs];
     _tableView.scrollEnabled = true;
     
@@ -10255,6 +11203,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
             _dialogListFastScrollDirection = _dialogListPreparationDirection;
     }
     _dialogListLastScrollOffset = currentOffset;
+    [self updateFloatingComposeButtonForOffset:currentOffset];
     
     if ((scrollView.isDragging || scrollView.isTracking) && _scrollingToConversationId != 0)
         _scrollingToConversationId = 0;
@@ -10289,12 +11238,21 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate
 {
+    if (scrollView == _tableView && [self og_archivePullAvailable] && [self og_refreshOverscroll] >= TGDialogListArchivePullDistance)
+    {
+        __weak TGDialogListController *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^
+        {
+            [weakSelf og_revealArchiveRow];
+        });
+    }
 
     if (scrollView == _tableView && !decelerate)
     {
         if (OGDiagnosticsEnabled())
             [self dialogListLogVisibleCellState:@"drag"];
         [self dialogListSetFastScrolling:false];
+        [self og_hideArchiveRowIfScrolledAway];
         if (OGPlatformUsesConstrainedBackgroundExecution() && TGDialogListSingleCoreDevice())
         {
             OGPlatformDispatchOnMainThreadAfter(0.08, ^
@@ -10322,6 +11280,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         if (OGDiagnosticsEnabled())
             [self dialogListLogVisibleCellState:@"decelerate"];
         [self dialogListSetFastScrolling:false];
+        [self og_hideArchiveRowIfScrolledAway];
         if (OGPlatformUsesConstrainedBackgroundExecution() && TGDialogListSingleCoreDevice())
         {
             OGPlatformDispatchOnMainThreadAfter(0.08, ^
@@ -10371,16 +11330,6 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         bool refreshTriggered = [self og_refreshAvailable] && !_ogRefreshing && [self og_refreshOverscroll] >= [self og_refreshThreshold];
         if (refreshTriggered)
             [self og_beginRefresh];
-        else if ([self og_archivePullAvailable] && scrollView.contentOffset.y < -_tableView.contentInset.top + self.explicitTableInset.top - 90.0f)
-        {
-            __weak TGDialogListController *weakSelf = self;
-            dispatch_async(dispatch_get_main_queue(), ^
-            {
-                __strong TGDialogListController *strongSelf = weakSelf;
-                if (strongSelf != nil && !strongSelf->_ogArchiveExpanded)
-                    [strongSelf archiveButtonPressed:nil];
-            });
-        }
         if (targetContentOffset != NULL)
         {
             CGFloat shownOffset = -_tableView.contentInset.top + self.explicitTableInset.top;
@@ -10412,9 +11361,20 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     }
 }
 
+- (bool)og_archivePullEnabled
+{
+    return [TGPresentation messagesStyle] || [TGOnegramSettings boolForKey:TGOnegramSettingGeneralHideArchive] || [TGOnegramSettings boolForKey:TGOnegramSettingChatListArchivePull];
+}
+
+- (void)og_hideArchiveRowIfPullDisabled
+{
+    if (![self og_archivePullEnabled])
+        [self og_setArchiveRowRevealed:false withRowAnimation:UITableViewRowAnimationNone];
+}
+
 - (bool)og_archivePullAvailable
 {
-    return [TGOnegramSettings boolForKey:TGOnegramSettingGeneralHideArchive] && !_ogArchiveExpanded && _ogSelectedDialogFilterId == 0 && !_searchMixin.isActive && !_editingMode;
+    return [self og_archivePullEnabled] && [self og_foldersAllowed] && !_dialogListCompanion.forwardMode && !_dialogListCompanion.feedChannels && ![self filtersOnlyUnreadChats] && !_ogArchiveRowRevealed && !_ogArchiveExpanded && _ogSelectedDialogFilterId == 0 && !_searchMixin.isActive && !_editingMode;
 }
 
 - (bool)og_refreshAvailable
@@ -10460,7 +11420,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     _ogRefreshProgressLayer.lineCap = kCALineCapRound;
     [_ogRefreshBadgeView.layer addSublayer:_ogRefreshProgressLayer];
 
-    _ogRefreshActivityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    _ogRefreshActivityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
     _ogRefreshActivityIndicator.hidesWhenStopped = true;
     _ogRefreshActivityIndicator.center = CGPointMake(side / 2.0f, side / 2.0f);
     [_ogRefreshBadgeView addSubview:_ogRefreshActivityIndicator];
@@ -10603,7 +11563,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 
     UIView *badgeView = _ogRefreshBadgeView;
     UIView *containerView = _ogRefreshContainerView;
-    UIActivityIndicatorView *activityIndicator = _ogRefreshActivityIndicator;
+    TGActivityIndicatorView *activityIndicator = _ogRefreshActivityIndicator;
     void (^completion)(void) = ^
     {
         [activityIndicator stopAnimating];
@@ -10794,7 +11754,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     }
     else
     {
-        id result = [_searchResultsSections[indexPath.section][@"items"] objectAtIndex:indexPath.row];
+        id result = [self og_searchItemAtIndexPath:indexPath];
         if (![result isKindOfClass:[TGDialogListRecentPeers class]]) {
             int64_t peerId = 0;
             if ([result isKindOfClass:[TGConversation class]])
@@ -10851,6 +11811,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
 - (void)localizationUpdated
 {
     [_searchBar localizationUpdated];
+    [_unreadOnlyPanelView updateLocalization];
     _searchBar.placeholder = TGLocalized(self.customSearchPlaceholder ?: @"DialogList.SearchLabel");
     
     _barButtonItemsApplied = false;
@@ -10940,12 +11901,12 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         return nil;
     }
     
-    if (_searchResultsSections[section][@"title"] == nil || [(NSArray *)_searchResultsSections[section][@"items"] count] == 0)
+    if ([self og_searchSectionAtIndex:section][@"title"] == nil || [(NSArray *)[self og_searchSectionAtIndex:section][@"items"] count] == 0)
         return nil;
     
     bool clear = false;
-    if ([_searchResultsSections[section][@"type"] isEqual:@"recent"]) {
-        NSArray *items = _searchResultsSections[section][@"items"];
+    if ([[self og_searchSectionAtIndex:section][@"type"] isEqual:@"recent"]) {
+        NSArray *items = [self og_searchSectionAtIndex:section][@"items"];
         if (items.count != 0 && [items[0] isKindOfClass:[TGDialogListRecentPeers class]]) {
             clear = false;
         } else {
@@ -10953,7 +11914,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         }
     }
     
-    UIView *view = [self generateSectionHeader:_searchResultsSections[section][@"title"] first:false wide:true clear:clear];
+    UIView *view = [self generateSectionHeader:[self og_searchSectionAtIndex:section][@"title"] first:false wide:true clear:clear];
     view.tag = 1000 + section;
     return view;
 }
@@ -11049,7 +12010,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         return section == 1 ? [self og_headerFolderTabsHeight] + ([TGPresentation brandedIOS6Style] ? _ogPlayerHeight : 0.0f) : 0.0f;
 #endif
     
-    if (((NSString *)_searchResultsSections[section][@"title"]).length == 0 || [(NSArray *)_searchResultsSections[section][@"items"] count] == 0)
+    if (((NSString *)[self og_searchSectionAtIndex:section][@"title"]).length == 0 || [(NSArray *)[self og_searchSectionAtIndex:section][@"items"] count] == 0)
         return 0.0f;
     
     return 28.0f;
@@ -11152,11 +12113,11 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
         return;
     }
     _checked3dTouch = true;
-    if (iosMajorVersion() >= 9 && !_dialogListCompanion.forwardMode && !_dialogListCompanion.privacyMode) {
+    if (!_dialogListCompanion.forwardMode && !_dialogListCompanion.privacyMode) {
         if (iosMajorVersion() >= 9 && self.traitCollection.forceTouchCapability == UIForceTouchCapabilityAvailable) {
             [self registerForPreviewingWithDelegate:(id)self sourceView:self.view];
         }
-        else if (!TGIsPad())
+        else
         {
             __weak TGDialogListController *weakSelf = self;
             _custom3dTouchHandle = [TGPreviewMenu setupPreviewControllerForView:self.view configurator:^TGItemPreviewController *(CGPoint gestureLocation)
@@ -11172,9 +12133,6 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
                 TGItemMenuSheetPreviewView *previewView = [[TGItemMenuSheetPreviewView alloc] initWithContext:[TGLegacyComponentsContext shared] frame:CGRectZero];
                 
                 NSMutableArray *actionItems = [[NSMutableArray alloc] init];
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90000
-                NSArray *previewActions = [(id)conversationController previewActionItems];
-                
                 __weak TGItemMenuSheetPreviewView *weakPreviewView = previewView;
                 void (^dismissBlock)(void) = ^
                 {
@@ -11183,25 +12141,29 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
                         [strongPreviewView performCommit];
                 };
                 
-                for (id action in previewActions)
+                TGConversation *conversation = [strongSelf og_conversationAtPreviewLocation:gestureLocation];
+                for (TGActionSheetAction *chatAction in [strongSelf og_chatActionsForConversation:conversation])
                 {
-                    if ([action isKindOfClass:[UIPreviewAction class]])
+                    NSString *actionName = chatAction.action;
+                    TGMenuSheetButtonItemView *itemView = [[TGMenuSheetButtonItemView alloc] initWithTitle:chatAction.title type:chatAction.type == TGActionSheetActionTypeDestructive ? TGMenuSheetButtonTypeDestructive : TGMenuSheetButtonTypeDefault action:^
                     {
-                        UIPreviewAction *previewAction = (UIPreviewAction *)action;
-                        TGMenuSheetButtonItemView *itemView = [[TGMenuSheetButtonItemView alloc] initWithTitle:previewAction.title type:TGMenuSheetButtonTypeDefault action:^
+                        dismissBlock();
+                        TGDispatchAfter(0.3, dispatch_get_main_queue(), ^
                         {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wnonnull"
-                            previewAction.handler(previewAction, nil);
-#pragma clang diagnostic pop
-                            dismissBlock();
-                        }];
-                        [actionItems addObject:itemView];
-                    }
+                            __strong TGDialogListController *actionSelf = weakSelf;
+                            [actionSelf og_performChatAction:actionName conversation:conversation fromRect:CGRectMake(gestureLocation.x, gestureLocation.y, 1.0f, 1.0f)];
+                        });
+                    }];
+                    [actionItems addObject:itemView];
                 }
-#endif
                 
                 TGPreviewConversationItemView *itemView = [[TGPreviewConversationItemView alloc] initWithConversationController:conversationController];
+                itemView.pressed = ^
+                {
+                    dismissBlock();
+                    __strong TGDialogListController *openSelf = weakSelf;
+                    [openSelf previewingContext:nil commitViewController:conversationController];
+                };
                 [previewView setupWithMainItemViews:@[itemView] actionItemViews:actionItems];
                 
                 TGItemPreviewController *controller = [[TGItemPreviewController alloc] initWithContext:[TGLegacyComponentsContext shared] parentController:strongSelf previewView:previewView];
@@ -11226,13 +12188,43 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
                             return false;
                         }
                     }
+                    return true;
                 }
                 
-                return true;
+                return !strongSelf.tableView.isEditing && [strongSelf og_dialogCellAtPreviewLocation:point] != nil;
             };
             _custom3dTouchHandle.requiredPressDuration = 0.3;
         }
     }
+}
+
+- (CGRect)og_previewAreaOfCell:(TGDialogListCell *)cell
+{
+    bool menuOpensOnRow = _custom3dTouchHandle != nil && [self og_newChatListGesturesEnabled];
+    return [cell convertRect:menuOpensOnRow ? [cell avatarContentFrame] : [cell textContentFrame] toView:_tableView];
+}
+
+- (TGDialogListCell *)og_dialogCellAtPreviewLocation:(CGPoint)location
+{
+    CGPoint tablePoint = [self.view convertPoint:location toView:_tableView];
+    for (UITableViewCell *cell in _tableView.visibleCells)
+    {
+        if (![cell isKindOfClass:[TGDialogListCell class]] || !CGRectContainsPoint([self og_previewAreaOfCell:(TGDialogListCell *)cell], tablePoint))
+            continue;
+        TGDialogListCell *dialogCell = (TGDialogListCell *)cell;
+        return dialogCell.isEncrypted || dialogCell.isEditingControlsExpanded || [TGOnegramLockedChats isLockedPeerId:dialogCell.conversationId] ? nil : dialogCell;
+    }
+    return nil;
+}
+
+- (TGConversation *)og_conversationAtPreviewLocation:(CGPoint)location
+{
+    if (_searchMixin.isActive)
+        return nil;
+    UITableViewCell *cell = [self og_dialogCellAtPreviewLocation:location];
+    NSIndexPath *indexPath = cell == nil ? nil : [_tableView indexPathForCell:cell];
+    id item = indexPath == nil ? nil : [self og_dialogListItemAtIndexPath:indexPath];
+    return [item isKindOfClass:[TGConversation class]] ? item : nil;
 }
 
 - (UIViewController *)previewingContext:(id<UIViewControllerPreviewing>)previewingContext viewControllerForLocation:(CGPoint)location {
@@ -11290,7 +12282,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     } else {
         CGPoint tablePoint = [self.view convertPoint:location toView:_tableView];
         for (UITableViewCell *cell in _tableView.visibleCells) {
-            if ([cell isKindOfClass:[TGDialogListCell class]] && CGRectContainsPoint([cell convertRect:[(TGDialogListCell *)cell textContentFrame] toView:_tableView], tablePoint)) {
+            if ([cell isKindOfClass:[TGDialogListCell class]] && CGRectContainsPoint([self og_previewAreaOfCell:(TGDialogListCell *)cell], tablePoint)) {
                 TGDialogListCell *dialogCell = (TGDialogListCell *)cell;
                 if (dialogCell.isEncrypted)
                     return nil;
@@ -12001,12 +12993,12 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     }
 
     if (self.isViewLoaded)
-        self.view.backgroundColor = _presentation.pallete.backgroundColor;
-    _headerBackgroundView.backgroundColor = _presentation.pallete.backgroundColor;
+        self.view.backgroundColor = [self listBackgroundColor];
+    _headerBackgroundView.backgroundColor = [self listBackgroundColor];
     [self updateSearchBarBackground];
     [self updateSnowflakesAnimated:false];
     
-    _tableView.backgroundColor = _presentation.pallete.backgroundColor;
+    _tableView.backgroundColor = [self listBackgroundColor];
     
     [_searchBar setPallete:presentation.searchBarPallete];
     
@@ -12015,6 +13007,7 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     UIColor *classicTitleShadowColor = TGDialogListNavigationShadowColor(_presentation, 0.9f);
     UIColor *classicSubtitleShadowColor = TGDialogListNavigationShadowColor(_presentation, 0.72f);
     _titleLabel.textColor = OGDialogListHeaderTitleColor(self.presentation);
+    _titleLabel.adjustsFontSizeToFitWidth = [TGPresentation messagesStyle] || [TGPresentation materialStyle];
     _ghostTitleIcon.image = nil;
     [self _layoutTitleViews:self.interfaceOrientation];
     TGDialogListApplyNavigationShadow(_titleLabel, classicTitleShadowColor);
@@ -12034,7 +13027,11 @@ static void TGDialogListPreparationObserverCallback(__unused CFRunLoopObserverRe
     {
         if ([cell isKindOfClass:[TGDialogListCell class]])
             [(TGDialogListCell *)cell setPresentation:presentation];
+        else if ([cell isKindOfClass:[TGDialogListArchiveRowCell class]])
+            [self og_updateArchiveRowCell:(TGDialogListArchiveRowCell *)cell];
     }
+    [self og_updateNewChatListGesturesState];
+    [self og_hideArchiveRowIfPullDisabled];
     
     for (UITableViewCell *cell in _searchMixin.searchResultsTableView.visibleCells)
     {

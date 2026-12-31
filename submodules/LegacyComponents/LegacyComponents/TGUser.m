@@ -67,6 +67,8 @@ typedef enum {
         _photoFileReferenceSmall = [coder decodeDataCorCKey:"frs"];
         _photoFileReferenceBig = [coder decodeDataCorCKey:"frb"];
         _emojiStatusId = [coder decodeInt64ForCKey:"esd"];
+        _emojiStatusCollectibleId = [coder decodeInt64ForCKey:"esc"];
+        _emojiStatusUntil = [coder decodeInt32ForCKey:"esu"];
         _nameColorId = [coder decodeInt32ForCKey:"nci"] - 1;
         self.hasPremium = [coder decodeInt32ForCKey:"pr"] != 0;
     }
@@ -90,6 +92,8 @@ typedef enum {
     [coder encodeData:_photoFileReferenceSmall forCKey:"frs"];
     [coder encodeData:_photoFileReferenceBig forCKey:"frb"];
     [coder encodeInt64:_emojiStatusId forCKey:"esd"];
+    [coder encodeInt64:_emojiStatusCollectibleId forCKey:"esc"];
+    [coder encodeInt32:_emojiStatusUntil forCKey:"esu"];
     [coder encodeInt32:_nameColorId + 1 forCKey:"nci"];
     [coder encodeInt32:self.hasPremium ? 1 : 0 forCKey:"pr"];
 }
@@ -115,6 +119,8 @@ typedef enum {
     user.presence = _presence;
     user.customProperties = _customProperties;
     user.emojiStatusId = _emojiStatusId;
+    user.emojiStatusCollectibleId = _emojiStatusCollectibleId;
+    user.emojiStatusUntil = _emojiStatusUntil;
     user.nameColorId = _nameColorId;
     user.contactId = _contactId;
     user->_contactIdInitialized = _contactIdInitialized;
@@ -286,7 +292,9 @@ typedef enum {
         ((anotherUser.photoUrlMedium == nil && _photoUrlMedium == nil) || [anotherUser.photoUrlMedium isEqualToString:_photoUrlMedium]) &&
         ((anotherUser.photoUrlBig == nil && _photoUrlBig == nil) || [anotherUser.photoUrlBig isEqualToString:_photoUrlBig]) && TGObjectCompare(anotherUser.photoFileReferenceSmall, _photoFileReferenceSmall) && TGObjectCompare(anotherUser.photoFileReferenceBig, _photoFileReferenceBig) && anotherUser.presence.online == _presence.online && anotherUser.presence.lastSeen == _presence.lastSeen && TGStringCompare(_userName, anotherUser.userName) && anotherUser.kind == _kind && anotherUser.botKind == _botKind &&
         self.hasPremium == anotherUser.hasPremium &&
-        _emojiStatusId == anotherUser.emojiStatusId &&
+        _emojiStatusId == anotherUser->_emojiStatusId &&
+        _emojiStatusCollectibleId == anotherUser.emojiStatusCollectibleId &&
+        _emojiStatusUntil == anotherUser.emojiStatusUntil &&
         _nameColorId == anotherUser.nameColorId &&
         TGStringCompare(_restrictionReason, anotherUser.restrictionReason))
     {
@@ -351,7 +359,7 @@ typedef enum {
         difference |= TGUserFieldOther;
     }
 
-    if (anotherUser.emojiStatusId != _emojiStatusId) {
+    if (anotherUser->_emojiStatusId != _emojiStatusId || anotherUser.emojiStatusCollectibleId != _emojiStatusCollectibleId || anotherUser.emojiStatusUntil != _emojiStatusUntil) {
         difference |= TGUserFieldOther;
     }
 
@@ -439,6 +447,12 @@ typedef enum {
     } else {
         _flags &= ~TGUserFlagBotInlineGeo;
     }
+}
+
+- (int64_t)emojiStatusId {
+    if (_emojiStatusUntil != 0 && [[NSDate date] timeIntervalSince1970] >= _emojiStatusUntil)
+        return 0;
+    return _emojiStatusId;
 }
 
 - (bool)hasPremium {

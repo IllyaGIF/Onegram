@@ -81,16 +81,20 @@
         dispatch_async(dispatch_get_main_queue(), ^
         {
             UIWindow *keyboardWindow = [TGHacks applicationKeyboardWindow];
-            CGFloat keyboardPosition = [TGHacks applicationKeyboardView].frame.origin.y;
-            if (keyboardWindow != nil && fabs(keyboardWindow.frame.size.height - keyboardPosition) > FLT_EPSILON)
-            {
-                alertView.alertWindow.userInteractionEnabled = false;
-                [keyboardWindow addSubview:alertView];
-            }
+            if (keyboardWindow != nil && [self isKeyboardVisibleInWindow:keyboardWindow])
+                [alertView moveToKeyboardWindow:keyboardWindow];
         });
     }
     
     return alertView;
+}
+
++ (bool)isKeyboardVisibleInWindow:(UIWindow *)keyboardWindow
+{
+    if (iosMajorVersion() < 8)
+        return [TGHacks isKeyboardVisible];
+    CGFloat keyboardPosition = [TGHacks applicationKeyboardView].frame.origin.y;
+    return fabs(keyboardWindow.frame.size.height - keyboardPosition) > FLT_EPSILON;
 }
 
 + (void)dismissAllAlertViews

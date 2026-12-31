@@ -38,8 +38,9 @@ static const CGFloat TGStorySchedulerPreviewSide = 120.0f;
         _duration = [coder decodeDoubleForKey:@"duration"];
         _dimensions = [coder decodeCGSizeForKey:@"dimensions"];
         _caption = [coder decodeObjectForKey:@"caption"];
+        _captionEntities = [coder decodeObjectForKey:@"captionEntities"];
         _stickers = [coder decodeObjectForKey:@"stickers"];
-        _privacy = (TGStoryPrivacy)[coder decodeIntForKey:@"privacy"];
+        _audience = [coder decodeObjectForKey:@"audience"] ?: [[TGStoryAudience alloc] initWithPrivacy:(TGStoryPrivacy)[coder decodeIntForKey:@"privacy"] peerIds:nil];
         _period = [coder decodeInt32ForKey:@"period"];
         _pinned = [coder decodeBoolForKey:@"pinned"];
         _date = [coder decodeDoubleForKey:@"date"];
@@ -55,8 +56,9 @@ static const CGFloat TGStorySchedulerPreviewSide = 120.0f;
     [coder encodeDouble:_duration forKey:@"duration"];
     [coder encodeCGSize:_dimensions forKey:@"dimensions"];
     [coder encodeObject:_caption forKey:@"caption"];
+    [coder encodeObject:_captionEntities forKey:@"captionEntities"];
     [coder encodeObject:_stickers forKey:@"stickers"];
-    [coder encodeInt:(int)_privacy forKey:@"privacy"];
+    [coder encodeObject:_audience forKey:@"audience"];
     [coder encodeInt32:_period forKey:@"period"];
     [coder encodeBool:_pinned forKey:@"pinned"];
     [coder encodeDouble:_date forKey:@"date"];
@@ -278,8 +280,8 @@ static const CGFloat TGStorySchedulerPreviewSide = 120.0f;
     SSignal *sendSignal = [uploadSignal mapToSignal:^SSignal *(TLInputFile *file)
     {
         if (story.video)
-            return [TGStoriesSignals sendVideoStoryWithFile:file thumbnail:nil stickers:story.stickers duration:story.duration dimensions:story.dimensions peerId:peerId caption:story.caption privacy:story.privacy period:story.period pinned:story.pinned];
-        return [TGStoriesSignals sendPhotoStoryWithFile:file stickers:story.stickers peerId:peerId caption:story.caption privacy:story.privacy period:story.period pinned:story.pinned];
+            return [TGStoriesSignals sendVideoStoryWithFile:file thumbnail:nil stickers:story.stickers duration:story.duration dimensions:story.dimensions peerId:peerId caption:story.caption entities:story.captionEntities audience:story.audience period:story.period pinned:story.pinned];
+        return [TGStoriesSignals sendPhotoStoryWithFile:file stickers:story.stickers peerId:peerId caption:story.caption entities:story.captionEntities audience:story.audience period:story.period pinned:story.pinned];
     }];
     return [[[TGStoriesSignals canSendStory:peerId] catch:^SSignal *(__unused id error)
     {

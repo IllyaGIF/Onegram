@@ -72,31 +72,27 @@
 
 - (void)setAppSession:(TGAppSession *)appSession
 {
-    _titleLabel.text = appSession.bot.displayName;
-    _infoLabel.text = appSession.domain;
-    
+    NSString *info = appSession.domain;
     if (appSession.browser.length != 0)
-        _infoLabel.text = [_infoLabel.text stringByAppendingFormat:@", %@", appSession.browser];
-    
+        info = [info stringByAppendingFormat:@", %@", appSession.browser];
     if (appSession.platform.length != 0)
-        _infoLabel.text = [_infoLabel.text stringByAppendingFormat:@", %@", appSession.platform];
-    
-    NSString *locationString = [[NSString alloc] initWithFormat:@"%@ • %@", appSession.ip, appSession.region];
-    _subtitleLabel.text = locationString;
-    
-    _statusLabel.text = [TGDateUtils stringForMessageListDate:appSession.dateActive];
+        info = [info stringByAppendingFormat:@", %@", appSession.platform];
+    [self setBot:appSession.bot info:info subtitle:[[NSString alloc] initWithFormat:@"%@ • %@", appSession.ip, appSession.region] status:[TGDateUtils stringForMessageListDate:appSession.dateActive]];
+}
+
+- (void)setBot:(TGUser *)bot info:(NSString *)info subtitle:(NSString *)subtitle status:(NSString *)status
+{
+    _titleLabel.text = bot.displayName;
+    _infoLabel.text = info;
+    _subtitleLabel.text = subtitle;
+    _statusLabel.text = status;
     _statusLabel.textColor = self.presentation.pallete.collectionMenuVariantColor;
     
     UIImage *placeholder = [self.presentation.images avatarPlaceholderWithDiameter:20.0f];
-    
-    if (appSession.bot.photoUrlSmall.length == 0)
-    {
-        [_avatarView loadUserPlaceholderWithSize:CGSizeMake(40.0f, 40.0f) uid:appSession.bot.uid firstName:appSession.bot.firstName lastName:appSession.bot.lastName placeholder:placeholder];
-    }
+    if (bot.photoUrlSmall.length == 0)
+        [_avatarView loadUserPlaceholderWithSize:CGSizeMake(40.0f, 40.0f) uid:bot.uid firstName:bot.firstName lastName:bot.lastName placeholder:placeholder];
     else
-    {
-        [_avatarView loadImage:appSession.bot.photoFullUrlSmall filter:@"circle:20x20" placeholder:placeholder];
-    }
+        [_avatarView loadImage:bot.photoFullUrlSmall filter:@"circle:20x20" placeholder:placeholder];
 
     [self setNeedsLayout];
 }

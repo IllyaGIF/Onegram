@@ -1,12 +1,12 @@
 #pragma once
 
-struct JSContext;
-struct JSRuntime;
+#include "js/js.h"
+
 
 namespace mh::wasm {
 
-void registerRuntimeClasses(JSRuntime* runtime);
-void unregisterRuntimeClasses(JSRuntime* runtime);
-bool installWebAssembly(JSContext* context);
+void registerRuntimeClasses(js::Runtime* runtime);
+void unregisterRuntimeClasses(js::Runtime* runtime);
+bool installWebAssembly(js::Context* context);
 
 }

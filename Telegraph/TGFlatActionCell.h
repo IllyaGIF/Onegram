@@ -19,7 +19,8 @@ typedef enum {
     TGFlatActionCellModeCreateChannel = 5,
     TGFlatActionCellModeCreateChannelGroup = 6,
     TGFlatActionCellModeAddPhoneNumber = 7,
-    TGFlatActionCellModeShareApp = 8
+    TGFlatActionCellModeShareApp = 8,
+    TGFlatActionCellModePostSearch = 9
 } TGFlatActionCellMode;
 
 @interface TGFlatActionCell : UITableViewCell
@@ -28,5 +29,6 @@ typedef enum {
 @property (nonatomic) TGPresentation *presentation;
 
 - (void)setPhoneNumber:(NSString *)phoneNumber;
+- (void)setPostSearchTitle:(NSString *)title;
 
 @end

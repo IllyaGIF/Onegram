@@ -18,6 +18,8 @@
 @property (nonatomic, strong) NSString *restriction_reason;
 @property (nonatomic, strong) NSString *inlineBotPlaceholder;
 @property (nonatomic) int64_t emojiStatusId;
+@property (nonatomic) int64_t emojiStatusCollectibleId;
+@property (nonatomic) int32_t emojiStatusUntil;
 @property (nonatomic) int32_t nameColorId;
 @property (nonatomic) int32_t profileColorId;
 

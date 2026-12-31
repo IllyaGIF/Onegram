@@ -56,7 +56,7 @@ static CGFloat TGProfileMediaTileWidth(CGFloat width, TGProfileMediaTab tab)
     NSMutableArray *_storyTiles;
     NSMutableArray *_giftTiles;
     UILabel *_emptyLabel;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     UIButton *_footerButton;
     __weak TGProfileMediaTabsCollectionItem *_item;
 }
@@ -91,7 +91,7 @@ static CGFloat TGProfileMediaTileWidth(CGFloat width, TGProfileMediaTab tab)
         _emptyLabel.textAlignment = NSTextAlignmentCenter;
         [self.contentView addSubview:_emptyLabel];
 
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.hidesWhenStopped = true;
         [self.contentView addSubview:_activityIndicator];
 

@@ -92,6 +92,10 @@ public:
         float opacity;
         usize clipDepth;
         LayerBlend blend;
+        const FilterStep* steps { nullptr };
+        u32 stepCount { 0 };
+        i32 shrink { 0 };
+        PlaneTransform transform {};
     };
 
     const Clip& clip() const { return m_clips.last(); }
@@ -115,11 +119,19 @@ private:
     void pushClipBounds(const Rect& bounds);
     void popClip();
     void drawTransformedImage(const DrawImageCommand& command, image::Image& picture);
+    void drawTransformedBitmap(const image::Bitmap& bitmap, const Rect& source, const Rect& bounds, u32 opacity, bool joined = false);
+    bool drawTransformedColorGlyph(const text::RasterFont& font, const GlyphPosition& position, u32 opacity);
     void prepareTarget(i32 x0, i32 y0, i32 x1, i32 y1);
     void clearTargetRows(i32 from, i32 to);
     void beginLayer(float opacity, LayerBlend blend = LayerBlend::SourceOver);
     void endLayer();
     void compositeLayer(const Target& source, LayerBlend blend);
+    PlaneTransform beginFilter(const FilterCommand& command, const FilterStep* steps);
+    void applyFilter(const Layer& layer);
+    void applyColorStep(const FilterStep& step);
+    void applyBlurStep(float sigma);
+    void applyShadowStep(const FilterStep& step, float sigma, i32 x, i32 y);
+    void compositeFilter(const Target& source, i32 shrink);
     void execute(const DisplayList& list, const u8* cursor, const u8* end, PlaneTransform& base,
         const PlaneTransform& viewport, float viewportX, float viewportY);
     const u8* drawDepthGroup(const DisplayList& list, const u8* cursor, const u8* end, PlaneTransform base,

@@ -717,7 +717,18 @@ typedef enum
 - (void)_presentPopoverInController:(UIViewController *)controller
 {
     if (_sourceView == nil && self.barButtonItem == nil)
-        return;
+    {
+        _sourceView = controller.view;
+        if (self.sourceRect == nil)
+        {
+            __weak UIView *weakView = controller.view;
+            self.sourceRect = ^CGRect
+            {
+                CGRect bounds = weakView.bounds;
+                return CGRectMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds), 1.0f, 1.0f);
+            };
+        }
+    }
     
     if (OGPlatformSupportsAdaptivePresentation())
     {

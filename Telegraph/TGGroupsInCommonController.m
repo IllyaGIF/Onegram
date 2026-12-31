@@ -35,7 +35,7 @@ static NSArray *OGCompatValidGroups(NSArray *groups) {
     
     TGCollectionMenuSection *_conversationsSection;
     
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     SMetaDisposable *_navigateDisposable;
     
     bool _checked3dTouch;
@@ -86,7 +86,7 @@ static NSArray *OGCompatValidGroups(NSArray *groups) {
     
     if (_commonGroups == nil)
     {
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
         _activityIndicator.frame = CGRectMake(CGFloor((self.view.frame.size.width - _activityIndicator.frame.size.width) / 2.0f), CGFloor((self.view.frame.size.height - _activityIndicator.frame.size.height) / 2.0f), _activityIndicator.frame.size.width, _activityIndicator.frame.size.height);
         [self.view addSubview:_activityIndicator];

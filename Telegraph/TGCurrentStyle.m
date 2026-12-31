@@ -5,6 +5,9 @@
 
 #import "TGOnegramSettings.h"
 #import "TGOnegramPowerSaving.h"
+#import "TGMaterialDesign.h"
+#import "TGPresentation.h"
+#import "TGPresentationPallete.h"
 
 @implementation TGCurrentStyle
 
@@ -33,9 +36,27 @@
 
 + (void)configureGlassView:(OGCurrentGlassView *)glassView dark:(bool)dark
 {
+    if ([TGPresentation materialStyle])
+    {
+        [self configureGlassView:glassView pallete:[TGPresentation current].pallete];
+        return;
+    }
+    glassView.solidColor = nil;
     glassView.level = [self glassLevel];
     glassView.sharpBackdrop = [self sharpBackdrop];
     glassView.dark = dark;
+}
+
++ (void)configureGlassView:(OGCurrentGlassView *)glassView pallete:(TGPresentationPallete *)pallete
+{
+    if (![TGPresentation materialStyle])
+    {
+        [self configureGlassView:glassView dark:pallete.isDark];
+        return;
+    }
+    glassView.level = OGCurrentGlassLevelStatic;
+    glassView.dark = pallete.isDark;
+    glassView.solidColor = [TGMaterialDesign floatingSurfaceColorForPallete:pallete];
 }
 
 @end

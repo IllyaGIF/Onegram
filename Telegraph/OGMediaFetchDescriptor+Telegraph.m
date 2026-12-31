@@ -9,6 +9,7 @@
 #import "TGPreparedLocalDocumentMessage.h"
 #import "TGTelegraph.h"
 #import "TGNetworkTypeManager.h"
+#import "TGOnegramSettings.h"
 #import "../OnegramPlatform/OGPlatformMedia.h"
 
 static NSDictionary *OGMediaEncryptedFileArguments(NSString *url, NSData **encryptionKey, NSData **encryptionIv)
@@ -240,6 +241,8 @@ static NSDictionary *OGMediaEncryptedFileArguments(NSString *url, NSData **encry
         return nil;
     bool mainDecodable = [self isDecodableOriginalOfVideoAttachment:video];
     int mainShortSide = (int)MIN(video.dimensions.width, video.dimensions.height);
+    if (mainDecodable && mainShortSide > 0 && mainShortSide <= [self maximumDecodableShortSide] && [TGOnegramSettings boolForKey:TGOnegramSettingMediaOriginalQuality])
+        return [self descriptorForVideoUrl:mainUrl originInfo:video.originInfo publishPath:publishPath];
     int limit = MIN([self maximumDecodableShortSide], [self preferredShortSideForNetwork]);
 
     __block NSString *bestUrl = nil;

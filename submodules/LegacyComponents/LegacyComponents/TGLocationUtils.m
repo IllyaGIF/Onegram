@@ -112,6 +112,11 @@
     return result;
 }
 
++ (void)copyCoordinate:(CLLocationCoordinate2D)coordinate
+{
+    [UIPasteboard generalPasteboard].string = [[NSString alloc] initWithFormat:@"%.6f, %.6f", coordinate.latitude, coordinate.longitude];
+}
+
 + (NSString *)_customStringFromDistance:(CLLocationDistance)distance
 {
     NSLocale *locale = [[NSLocale alloc] initWithLocaleIdentifier:legacyEffectiveLocalization().languageCode];

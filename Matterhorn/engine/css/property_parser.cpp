@@ -213,62 +213,14 @@ bool consumeDisplay(ValueStream& stream, Value& value)
     }
 }
 
-bool consumeAnchorFunction(ValueStream& stream, bool size, Value& value)
-{
-    const Token& token = stream.peek();
-    if (token.type != TokenType::Function || !(size ? token.isFunction("anchor-size") : token.isFunction("anchor")))
-        return false;
-    u32 saved = stream.mark();
-    stream.next();
-    ValueStream inner(stream.tokens(), stream.source(), stream.blockContents(token), stream.arena());
-    ValueBuilder<3> arguments;
-    Value name;
-    if (consumeDashedIdent(inner, name))
-        arguments.add(name);
-    else
-        arguments.add(Value());
-    Value side;
-    bool hasSide = false;
-    if (size) {
-        hasSide = consumeOneOf(inner, { Keyword::Width, Keyword::Height, Keyword::Block, Keyword::Inline, Keyword::SelfBlock, Keyword::SelfInline, Keyword::BlockSize, Keyword::InlineSize, Keyword::SelfBlockSize, Keyword::SelfInlineSize }, side);
-    } else {
-        hasSide = consumeOneOf(inner, { Keyword::Inside, Keyword::Outside, Keyword::Top, Keyword::Left, Keyword::Right, Keyword::Bottom, Keyword::Start, Keyword::End, Keyword::SelfStart, Keyword::SelfEnd, Keyword::Center }, side);
-        if (!hasSide && consumePercentage(inner, side))
-            hasSide = true;
-        if (!hasSide) {
-            stream.reset(saved);
-            return false;
-        }
-    }
-    if (!hasSide && arguments[0].isEmpty() && !inner.atEnd() && !inner.peekComma()) {
-        stream.reset(saved);
-        return false;
-    }
-    arguments.add(hasSide ? side : Value());
-    if (inner.consumeComma()) {
-        Value fallback;
-        if (!consumeLengthPercentage(inner, fallback) && !consumeAnchorFunction(inner, size, fallback)) {
-            stream.reset(saved);
-            return false;
-        }
-        arguments.add(fallback);
-    }
-    if (!inner.atEnd()) {
-        stream.reset(saved);
-        return false;
-    }
-    value = arguments.function(stream.arena(), size ? Keyword::AnchorSize : Keyword::Anchor);
-    return true;
-}
-
 bool consumeInset(ValueStream& stream, Value& value, bool quirk)
 {
-    return consumeIdent(stream, Keyword::Auto, value) || consumeLengthPercentage(stream, value, NumberRange::Any, quirk) || consumeAnchorFunction(stream, false, value);
+    return consumeIdent(stream, Keyword::Auto, value) || consumeLengthPercentage(stream, value, NumberRange::Any, quirk);
 }
 
 bool consumeMargin(ValueStream& stream, Value& value, bool quirk)
 {
-    return consumeIdent(stream, Keyword::Auto, value) || consumeLengthPercentage(stream, value, NumberRange::Any, quirk) || consumeAnchorFunction(stream, true, value);
+    return consumeIdent(stream, Keyword::Auto, value) || consumeLengthPercentage(stream, value, NumberRange::Any, quirk);
 }
 
 bool consumeBorderImageSlice(ValueStream& stream, Value& value)
@@ -845,7 +797,7 @@ bool consumeColorScheme(ValueStream& stream, Value& value)
 
 bool consumeTextSizeAdjust(ValueStream& stream, Value& value)
 {
-    return consumeOneOf(stream, { Keyword::Auto, Keyword::None }, value) || consumePercentage(stream, value, NumberRange::NonNegative);
+    return consumeOneOf(stream, { Keyword::Auto, Keyword::None }, value) || (consumePercentage(stream, value, NumberRange::NonNegative) && value.number == 100);
 }
 
 bool consumeZoom(ValueStream& stream, Value& value)
@@ -882,8 +834,6 @@ bool consumeBorderSpacing(ValueStream& stream, Value& value, bool quirk)
 
 bool consumeFlexBasis(ValueStream& stream, Value& value)
 {
-    if (stream.peek().isFunction("anchor-size"))
-        return false;
     return consumeIdent(stream, Keyword::Content, value) || consumeSize(stream, value, true, false);
 }
 
@@ -2047,8 +1997,6 @@ bool consumeSize(ValueStream& stream, Value& value, bool allowAuto, bool allowNo
         value = makeFunction(stream.arena(), Keyword::FitContent, &limit, 1);
         return true;
     }
-    if (consumeAnchorFunction(stream, true, value))
-        return true;
     return consumeLengthPercentage(stream, value, NumberRange::NonNegative, stream.quirks);
 }
 
@@ -2191,12 +2139,6 @@ bool consumeFamilyList(ValueStream& stream, Value& value)
             const Token& word = stream.next();
             Keyword wordKeyword = lookupKeyword(word.value);
             switch (wordKeyword) {
-            case Keyword::Serif:
-            case Keyword::SansSerif:
-            case Keyword::Monospace:
-            case Keyword::Cursive:
-            case Keyword::Fantasy:
-            case Keyword::SystemUi:
             case Keyword::Initial:
             case Keyword::Inherit:
             case Keyword::Unset:

@@ -18,6 +18,7 @@ typedef enum
 @property (nonatomic, copy) void (^finishedColorPicking)(TGPhotoPaintSettingsView *sender, TGPaintSwatch *swatch);
 
 @property (nonatomic, copy) void (^settingsPressed)(void);
+@property (nonatomic, copy) void (^eyedropperPressed)(void);
 @property (nonatomic, readonly) UIButton *settingsButton;
 
 @property (nonatomic, strong) TGPaintSwatch *swatch;
@@ -27,6 +28,7 @@ typedef enum
 
 - (void)setIcon:(TGPhotoPaintSettingsViewIcon)icon animated:(bool)animated;
 - (void)setHighlighted:(bool)highlighted;
+- (TGPaintSwatch *)swatchWithCustomColor:(UIColor *)color;
 
 + (UIImage *)landscapeLeftBackgroundImage;
 + (UIImage *)landscapeRightBackgroundImage;

@@ -10,6 +10,7 @@
 
 #import "GCDAsyncSocket.h"
 #import "MTOnegramCoreTLSRoots.h"
+#import "MTOnegramWebSocketRelayDomains.h"
 #import <sys/socket.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
@@ -143,30 +144,6 @@ static const NSTimeInterval MTMaxTcpResponseTimeout = 600.0;
 static const NSTimeInterval MTTcpResponseTimeoutExtensionStep = 1.0;
 static const NSUInteger MTTcpProgressCalculationThreshold = 4096;
 static const NSUInteger MTOnegramWebSocketMaxMessageLength = 16 * 1024 * 1024;
-static NSString *const MTOnegramCfProxyDomains[] =
-{
-    @"pclead.co.uk",
-    @"offshor.co.uk",
-    @"cakeisalie.co.uk",
-    @"noskomnadzor.co.uk",
-    @"lovetrue.co.uk",
-    @"sorokdva.co.uk",
-    @"pyatdesyatdva.co.uk",
-    @"kartoshka.co.uk",
-    @"sorokodin.co.uk",
-    @"pyatdesyatodin.co.uk",
-    @"notelega.co.uk",
-    @"ebally.co.uk",
-    @"nebally.co.uk",
-    @"havegreatday.co.uk",
-    @"pomogite.co.uk",
-    @"fixtelega.co.uk",
-    @"sadnews.co.uk",
-    @"onedaychamp.co.uk",
-    @"stopblocking.co.uk",
-    @"nothingthere.co.uk"
-};
-static const NSInteger MTOnegramCfProxyDomainCount = sizeof(MTOnegramCfProxyDomains) / sizeof(MTOnegramCfProxyDomains[0]);
 static NSArray *MTOnegramWebSocketRelayDomainOverride = nil;
 
 static NSString *const MTOnegramPrimaryTransportDataNotification = @"TGIOS6PrimaryTransportReceivedData";
@@ -306,6 +283,7 @@ static const int MTOnegramWebSocketSocketBuffer = 256 * 1024;
 static const NSTimeInterval MTOnegramWebSocketRouteCooldown = 30.0;
 static const NSTimeInterval MTOnegramWebSocketRouteCooldownLimit = 600.0;
 static const NSTimeInterval MTOnegramWebSocketRejectedCooldown = 1800.0;
+static const uint64_t MTOnegramWebSocketDeliveredLength = 64 * 1024;
 static const NSUInteger MTOnegramWebSocketGateConcurrentHandshakes = 2;
 static const NSUInteger MTOnegramWebSocketGateHandshakeBudget = 6;
 static const NSTimeInterval MTOnegramWebSocketGateWindow = 20.0;
@@ -384,6 +362,8 @@ static NSString *const MTOnegramWebSocketUserAgent = @"Mozilla/5.0 (iPhone; CPU 
 @property (nonatomic) NSTimeInterval latency;
 @property (nonatomic) NSUInteger failures;
 @property (nonatomic) CFAbsoluteTime blockedUntil;
+@property (nonatomic) NSUInteger stalls;
+@property (nonatomic) CFAbsoluteTime stalledUntil;
 
 @end
 
@@ -478,29 +458,55 @@ static void MTOnegramWebSocketNoteRouteSuccess(MTOnegramWebSocketRoute *route, N
     record.latency = record.latency > 0.0 ? record.latency * 0.7 + latency * 0.3 : latency;
     record.failures = 0;
     record.blockedUntil = 0.0;
-    if (record.latency > 0.0)
+    if (record.latency > 0.0 && record.stalls == 0)
     {
         MTOnegramWebSocketRouteMemory()[route.key] = @{@"latency": @(record.latency), @"time": @(CFAbsoluteTimeGetCurrent())};
         MTOnegramWebSocketSaveRouteMemory();
     }
 }
 
+static NSTimeInterval MTOnegramWebSocketCooldownAfterFailures(NSUInteger failures)
+{
+    NSTimeInterval cooldown = MTOnegramWebSocketRouteCooldown;
+    for (NSUInteger step = 1; step < failures && cooldown < MTOnegramWebSocketRouteCooldownLimit; step++)
+        cooldown *= 2.0;
+    return MIN(cooldown, MTOnegramWebSocketRouteCooldownLimit);
+}
+
+static void MTOnegramWebSocketForgetRoute(MTOnegramWebSocketRoute *route)
+{
+    if (MTOnegramWebSocketRouteMemory()[route.key] == nil)
+        return;
+    [MTOnegramWebSocketRouteMemory() removeObjectForKey:route.key];
+    MTOnegramWebSocketSaveRouteMemory();
+}
+
 static void MTOnegramWebSocketNoteRouteFailure(MTOnegramWebSocketRoute *route, bool rejected)
 {
     MTOnegramWebSocketRouteRecord *record = MTOnegramWebSocketRecordForRoute(route);
     record.failures += 1;
-    NSTimeInterval cooldown = MTOnegramWebSocketRouteCooldown;
-    for (NSUInteger step = 1; step < record.failures && cooldown < MTOnegramWebSocketRouteCooldownLimit; step++)
-        cooldown *= 2.0;
-    cooldown = MIN(cooldown, MTOnegramWebSocketRouteCooldownLimit);
+    NSTimeInterval cooldown = MTOnegramWebSocketCooldownAfterFailures(record.failures);
     if (rejected)
         cooldown = MAX(cooldown, MTOnegramWebSocketRejectedCooldown);
     record.blockedUntil = CFAbsoluteTimeGetCurrent() + cooldown;
-    if (MTOnegramWebSocketRouteMemory()[route.key] != nil && (rejected || record.failures >= 2))
-    {
-        [MTOnegramWebSocketRouteMemory() removeObjectForKey:route.key];
-        MTOnegramWebSocketSaveRouteMemory();
-    }
+    if (rejected || record.failures >= 2)
+        MTOnegramWebSocketForgetRoute(route);
+}
+
+static void MTOnegramWebSocketNoteRouteStalled(MTOnegramWebSocketRoute *route)
+{
+    MTOnegramWebSocketRouteRecord *record = MTOnegramWebSocketRecordForRoute(route);
+    record.stalls += 1;
+    record.stalledUntil = CFAbsoluteTimeGetCurrent() + MTOnegramWebSocketCooldownAfterFailures(record.stalls);
+    if (record.stalls >= 2)
+        MTOnegramWebSocketForgetRoute(route);
+}
+
+static void MTOnegramWebSocketNoteRouteDelivered(MTOnegramWebSocketRoute *route)
+{
+    MTOnegramWebSocketRouteRecord *record = MTOnegramWebSocketRecordForRoute(route);
+    record.stalls = 0;
+    record.stalledUntil = 0.0;
 }
 
 static NSMutableDictionary *MTOnegramWebSocketUnreachableEndpoints(void)
@@ -611,7 +617,7 @@ static NSArray *MTOnegramWebSocketOrderedRoutes(NSArray *candidates)
     for (MTOnegramWebSocketRoute *route in candidates)
     {
         MTOnegramWebSocketRouteRecord *record = records[route.key];
-        CFAbsoluteTime blockedUntil = MAX(record.blockedUntil, MTOnegramWebSocketEndpointUnreachableUntil(route));
+        CFAbsoluteTime blockedUntil = MAX(MAX(record.blockedUntil, record.stalledUntil), MTOnegramWebSocketEndpointUnreachableUntil(route));
         if (blockedUntil > now)
         {
             [cooling addObject:route];
@@ -889,25 +895,22 @@ static NSDictionary *MTOnegramWebSocketTLSSettings(MTOnegramWebSocketRoute *rout
     NSMutableDictionary *settings = [NSMutableDictionary dictionaryWithObject:route.domain forKey:(NSString *)kCFStreamSSLPeerName];
 #endif
 #if TARGET_OS_IPHONE
-    if (OGPlatformMajorVersion() <= 6 || route.serverName != nil)
-    {
-        NSData *trustedCertificates = [NSData dataWithBytes:MTOnegramCoreTLSRoots length:sizeof(MTOnegramCoreTLSRoots) - 1];
+    NSData *trustedCertificates = [NSData dataWithBytes:MTOnegramCoreTLSRoots length:sizeof(MTOnegramCoreTLSRoots) - 1];
 #if defined(ONEGRAM_ARMV6)
-        [settings setObject:[NSNumber numberWithBool:YES] forKey:GCDAsyncSocketUseOpenSSL];
-        [settings setObject:trustedCertificates forKey:GCDAsyncSocketOpenSSLTrustedCertificates];
-        [settings setObject:[NSNumber numberWithDouble:verificationTime] forKey:GCDAsyncSocketOpenSSLVerificationTime];
-        [settings setObject:[NSNumber numberWithBool:YES] forKey:GCDAsyncSocketOpenSSLSplitClientHello];
+    [settings setObject:[NSNumber numberWithBool:YES] forKey:GCDAsyncSocketUseOpenSSL];
+    [settings setObject:trustedCertificates forKey:GCDAsyncSocketOpenSSLTrustedCertificates];
+    [settings setObject:[NSNumber numberWithDouble:verificationTime] forKey:GCDAsyncSocketOpenSSLVerificationTime];
+    [settings setObject:[NSNumber numberWithBool:YES] forKey:GCDAsyncSocketOpenSSLSplitClientHello];
 #else
-        [settings setObject:@(YES) forKey:GCDAsyncSocketUseOpenSSL];
-        [settings setObject:trustedCertificates forKey:GCDAsyncSocketOpenSSLTrustedCertificates];
-        [settings setObject:@(verificationTime) forKey:GCDAsyncSocketOpenSSLVerificationTime];
-        [settings setObject:@(YES) forKey:GCDAsyncSocketOpenSSLSplitClientHello];
+    [settings setObject:@(YES) forKey:GCDAsyncSocketUseOpenSSL];
+    [settings setObject:trustedCertificates forKey:GCDAsyncSocketOpenSSLTrustedCertificates];
+    [settings setObject:@(verificationTime) forKey:GCDAsyncSocketOpenSSLVerificationTime];
+    [settings setObject:@(YES) forKey:GCDAsyncSocketOpenSSLSplitClientHello];
 #endif
-        if (route.serverName != nil)
-        {
-            [settings setObject:route.serverName forKey:GCDAsyncSocketOpenSSLServerName];
-            [settings setObject:[NSArray arrayWithObjects:@"web.telegram.org", @"telegram.org", nil] forKey:GCDAsyncSocketOpenSSLAlternatePeerNames];
-        }
+    if (route.serverName != nil)
+    {
+        [settings setObject:route.serverName forKey:GCDAsyncSocketOpenSSLServerName];
+        [settings setObject:[NSArray arrayWithObjects:@"web.telegram.org", @"telegram.org", nil] forKey:GCDAsyncSocketOpenSSLAlternatePeerNames];
     }
 #endif
     return settings;
@@ -1351,7 +1354,8 @@ static NSDictionary *MTOnegramWebSocketTLSSettings(MTOnegramWebSocketRoute *rout
         [entries removeLastObject];
         GCDAsyncSocket *socket = entry.socket;
         entry.socket = nil;
-        if (now - entry.createdAt < MTOnegramWebSocketPoolLifetime && socket != nil && ![socket isDisconnected])
+        bool stalled = MTOnegramWebSocketRecordForRoute(entry.route).stalledUntil > now;
+        if (!stalled && now - entry.createdAt < MTOnegramWebSocketPoolLifetime && socket != nil && ![socket isDisconnected])
         {
             [socket synchronouslySetDelegate:nil delegateQueue:[[MTTcpConnection tcpQueue] nativeQueue]];
             if (route != NULL)
@@ -1483,8 +1487,8 @@ static NSDictionary *MTOnegramWebSocketTLSSettings(MTOnegramWebSocketRoute *rout
     bool _onegramWebSocketReady;
     bool _onegramWebSocketReportedOpen;
     NSError *_onegramWebSocketLastError;
-    NSString *_onegramWebSocketDomain;
-    NSString *_onegramWebSocketTarget;
+    MTOnegramWebSocketRoute *_onegramWebSocketRoute;
+    uint64_t _onegramWebSocketReceivedLength;
     NSString *_onegramWebSocketPoolKey;
     NSArray *_onegramWebSocketCandidates;
     NSMutableSet *_onegramWebSocketTriedRoutes;
@@ -1712,7 +1716,7 @@ NSString *const MTTcpConnectionOnegramWebSocketErrorKey = @"error";
 
 - (void)onegramWebSocketTrace:(NSString *)stage detail:(NSString *)detail
 {
-    MTLog(@"WSTRACE connection=%p primary=%d attempts=%lu domain=%@ target=%@ stage=%@ %@", self, _usageCalculationInfo.primaryConnection ? 1 : 0, (unsigned long)_onegramWebSocketTriedRoutes.count, _onegramWebSocketDomain ?: @"none", _onegramWebSocketTarget ?: @"none", stage, detail ?: @"");
+    MTLog(@"WSTRACE connection=%p primary=%d attempts=%lu domain=%@ target=%@ stage=%@ %@", self, _usageCalculationInfo.primaryConnection ? 1 : 0, (unsigned long)_onegramWebSocketTriedRoutes.count, _onegramWebSocketRoute.domain ?: @"none", _onegramWebSocketRoute.target ?: @"none", stage, detail ?: @"");
 }
 
 - (void)onegramPostWebSocketEvent:(MTTcpConnectionOnegramWebSocketEvent)event error:(NSError *)error
@@ -1733,8 +1737,7 @@ NSString *const MTTcpConnectionOnegramWebSocketErrorKey = @"error";
     [self onegramCancelWebSocketAttempts];
     _onegramWebSocket = false;
     _onegramWebSocketReady = false;
-    _onegramWebSocketDomain = nil;
-    _onegramWebSocketTarget = nil;
+    _onegramWebSocketRoute = nil;
     _onegramWebSocketFragment = nil;
     _onegramWebSocketTransportBuffer = nil;
     _addedControlHeader = false;
@@ -1886,8 +1889,8 @@ NSString *const MTTcpConnectionOnegramWebSocketErrorKey = @"error";
     _socket = socket;
     _socket.usageCalculationInfo = _usageCalculationInfo;
     [_socket synchronouslySetDelegate:self delegateQueue:[[MTTcpConnection tcpQueue] nativeQueue]];
-    _onegramWebSocketDomain = route.domain;
-    _onegramWebSocketTarget = route.target;
+    _onegramWebSocketRoute = route;
+    _onegramWebSocketReceivedLength = 0;
 #if TARGET_OS_IPHONE
     if ([self og_isBackgroundPrimaryTransport])
         [self og_prepareBackgroundPrimarySocketForHost:route.target port:route.port];
@@ -1992,6 +1995,11 @@ NSString *const MTTcpConnectionOnegramWebSocketErrorKey = @"error";
 {
     if (_incomingAesCtr == nil || rawData.length == 0)
         return;
+
+    bool delivered = _onegramWebSocketReceivedLength >= MTOnegramWebSocketDeliveredLength;
+    _onegramWebSocketReceivedLength += rawData.length;
+    if (!delivered && _onegramWebSocketReceivedLength >= MTOnegramWebSocketDeliveredLength)
+        MTOnegramWebSocketNoteRouteDelivered(_onegramWebSocketRoute);
 
     if (_onegramWebSocketTransportBuffer == nil)
         _onegramWebSocketTransportBuffer = [[NSMutableData alloc] init];
@@ -2500,7 +2508,9 @@ NSString *const MTTcpConnectionOnegramWebSocketErrorKey = @"error";
 
 - (void)responseTimeout
 {
-    OGPlatformDiagnosticLog(@"NETSTATE response timeout connection=%p primary=%d", self, _usageCalculationInfo.primaryConnection ? 1 : 0);
+    OGPlatformDiagnosticLog(@"NETSTATE response timeout connection=%p primary=%d route=%@ received=%llu", self, _usageCalculationInfo.primaryConnection ? 1 : 0, _onegramWebSocketRoute.key ?: @"direct", (unsigned long long)_onegramWebSocketReceivedLength);
+    if (_onegramWebSocketRoute != nil && !_closed)
+        MTOnegramWebSocketNoteRouteStalled(_onegramWebSocketRoute);
     [_responseTimeoutTimer invalidate];
     _responseTimeoutTimer = nil;
     

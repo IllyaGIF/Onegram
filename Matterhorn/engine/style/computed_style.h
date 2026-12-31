@@ -16,9 +16,11 @@ struct CustomPropertyMap {
     u32 count;
     u32 cachedHash;
     CustomProperty* items;
+    CustomPropertyMap* base;
 
     static void destroy(CustomPropertyMap* map);
-    static CustomPropertyMap* create(const CustomProperty* items, u32 count);
+    static CustomPropertyMap* create(const CustomProperty* items, u32 count, CustomPropertyMap* base = nullptr);
+    static CustomPropertyMap* extend(CustomPropertyMap* inherited, const Vector<CustomProperty, Pool::Style>& changes);
     const TreeRef* find(Atom name) const;
     bool equals(const CustomPropertyMap& other) const;
 };
@@ -134,6 +136,7 @@ public:
     void clearFlags(u32 flags) { m_flags &= ~flags; }
     u32 flags() const { return m_flags; }
 
+    void shareGroups(StyleCache& cache);
     StyleRef finish(StyleCache& cache);
 
 private:

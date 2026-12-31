@@ -17,6 +17,7 @@ typedef struct
     double muteWidth;
     double previewPadding;
     double groupIconWidth;
+    double trailingInset;
     bool branded;
     bool classic;
     bool current;
@@ -83,8 +84,8 @@ static inline OGDialogHorizontalLayout OGDialogHorizontalLayoutMake(OGDialogLayo
     if (input.branded)
         width = fmin(width, input.width - layout.titleOrigin - 75.0);
     layout.maximumTitleWidth = fmax(1.0, width);
-    layout.previewWidth = fmax(1.0, input.width - input.contentInset - (input.current ? 16.0 : (input.classic ? 10.0 : 7.0)) - layout.rightPadding);
-    layout.authorWidth = fmax(1.0, input.width - input.contentInset - (input.current ? 16.0 : (input.classic ? 10.0 : 4.0)) - layout.rightPadding);
+    layout.previewWidth = fmax(1.0, input.width - input.contentInset - (input.current ? input.trailingInset : (input.classic ? 10.0 : 7.0)) - layout.rightPadding);
+    layout.authorWidth = fmax(1.0, input.width - input.contentInset - (input.current ? input.trailingInset : (input.classic ? 10.0 : 4.0)) - layout.rightPadding);
     return layout;
 }
 

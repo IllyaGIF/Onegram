@@ -7,9 +7,14 @@
 
 #import "TGPainting.h"
 #import "TGPaintPath.h"
+#import "TGPaintBrush.h"
 #import "TGPaintState.h"
 #import "TGPaintCanvas.h"
 #import "TGPaintUtils.h"
+
+const CGFloat TGPaintArrowHeadAngle = 0.45f;
+const CGFloat TGPaintArrowHeadPaintingFraction = 0.02f;
+const CGFloat TGPaintArrowHeadWeightFactor = 1.4f;
 
 @interface TGPaintInput ()
 {
@@ -22,6 +27,7 @@
     
     TGPaintPoint *_points[3];
     NSInteger _pointsCount;
+    NSMutableArray *_strokeLocations;
 }
 @end
 
@@ -104,6 +110,7 @@
     TGPaintPoint *point = [TGPaintPoint pointWithX:location.x y:location.y z:1.0f];
     _points[0] = point;
     _pointsCount = 1;
+    _strokeLocations = [[NSMutableArray alloc] initWithObjects:point, nil];
     
     _clearBuffer = true;
 }
@@ -129,6 +136,7 @@
     pressure = 1.0f;
     TGPaintPoint *point = [TGPaintPoint pointWithX:location.x y:location.y z:pressure];
     _points[_pointsCount++] = point;
+    [_strokeLocations addObject:point];
     
     if (_pointsCount == 3)
     {
@@ -156,11 +164,43 @@
     else
     {
         [self smoothenAndPaintPoints:canvas ended:true];
+        if (canvas.state.brush.arrow && !canvas.state.isEraser)
+            [self paintArrowHeadInCanvas:canvas];
     }
     
     _pointsCount = 0;
     
     [painting commitStrokeWithColor:canvas.state.color erase:canvas.state.isEraser];
+}
+
+- (void)paintArrowHeadInCanvas:(TGPaintCanvas *)canvas
+{
+    CGPoint tip = [(TGPaintPoint *)_strokeLocations.lastObject CGPoint];
+    CGSize paintingSize = canvas.painting.size;
+    CGFloat length = MAX(MAX(paintingSize.width, paintingSize.height) * TGPaintArrowHeadPaintingFraction, canvas.state.weight * TGPaintArrowHeadWeightFactor);
+    
+    CGPoint tail = tip;
+    for (TGPaintPoint *point in _strokeLocations.reverseObjectEnumerator)
+    {
+        tail = point.CGPoint;
+        if (TGPaintDistance(tail, tip) > length * 0.5f)
+            break;
+    }
+    if (TGPaintDistance(tail, tip) < FLT_EPSILON)
+        return;
+    
+    CGFloat direction = atan2(tail.y - tip.y, tail.x - tip.x);
+    _clearBuffer = false;
+    for (NSInteger side = -1; side <= 1; side += 2)
+    {
+        CGFloat angle = direction + side * TGPaintArrowHeadAngle;
+        TGPaintPoint *start = [TGPaintPoint pointWithCGPoint:tip z:1.0f];
+        TGPaintPoint *end = [TGPaintPoint pointWithX:tip.x + cos(angle) * length y:tip.y + sin(angle) * length z:1.0f];
+        start.edge = true;
+        end.edge = true;
+        _lastRemainder = 0.0f;
+        [self paintPath:[[TGPaintPath alloc] initWithPoints:@[start, end]] inCanvas:canvas];
+    }
 }
 
 - (void)gestureCanceled:(UIGestureRecognizer *)recognizer

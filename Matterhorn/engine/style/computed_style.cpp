@@ -83,9 +83,39 @@ bool styleEquals(const ComputedStyle& first, const ComputedStyle& second)
     return true;
 }
 
+constexpr u32 kMinimumSharedCustomProperties = 32;
+constexpr u32 kSharedCustomPropertyRatio = 4;
+
+void mergeCustomProperties(const CustomProperty* items, u32 count, const Vector<CustomProperty, Pool::Style>& changes, Vector<CustomProperty, Pool::Style>& merged)
+{
+    u32 index = 0;
+    for (const CustomProperty& change : changes) {
+        while (index < count && items[index].name.id() < change.name.id())
+            merged.push(items[index++]);
+        if (index < count && items[index].name == change.name)
+            ++index;
+        merged.push(change);
+    }
+    while (index < count)
+        merged.push(items[index++]);
+}
+
+template <typename Keep> void keepCustomProperties(Vector<CustomProperty, Pool::Style>& items, Keep&& keep)
+{
+    usize kept = 0;
+    for (usize index = 0; index < items.size(); ++index) {
+        if (!keep(items[index]))
+            continue;
+        if (kept != index)
+            items[kept] = move(items[index]);
+        ++kept;
+    }
+    items.resize(kept);
+}
+
 u32 customHash(const CustomPropertyMap& map)
 {
-    u32 hash = mixHash(map.count);
+    u32 hash = combineHash(mixHash(map.count), DefaultHash<CustomPropertyMap*>::hash(map.base));
     for (u32 index = 0; index < map.count; ++index) {
         hash = combineHash(hash, map.items[index].name.id());
         hash = combineHash(hash, map.items[index].value.hash());
@@ -109,10 +139,11 @@ void CustomPropertyMap::destroy(CustomPropertyMap* map)
 {
     for (u32 index = 0; index < map->count; ++index)
         destroyAt(&map->items[index]);
+    releaseCustom(map->base);
     memory::deallocateSized(Pool::Style, map);
 }
 
-CustomPropertyMap* CustomPropertyMap::create(const CustomProperty* items, u32 count)
+CustomPropertyMap* CustomPropertyMap::create(const CustomProperty* items, u32 count, CustomPropertyMap* base)
 {
     usize header = (sizeof(CustomPropertyMap) + 7) & ~static_cast<usize>(7);
     u8* memory = static_cast<u8*>(memory::tryAllocateSized(Pool::Style, header + sizeof(CustomProperty) * count));
@@ -123,8 +154,35 @@ CustomPropertyMap* CustomPropertyMap::create(const CustomProperty* items, u32 co
     map->items = reinterpret_cast<CustomProperty*>(memory + header);
     for (u32 index = 0; index < count; ++index)
         constructAt<CustomProperty>(&map->items[index], items[index]);
+    map->base = base;
+    retainCustom(base);
     map->cachedHash = customHash(*map);
     return map;
+}
+
+CustomPropertyMap* CustomPropertyMap::extend(CustomPropertyMap* inherited, const Vector<CustomProperty, Pool::Style>& changes)
+{
+    CustomPropertyMap* base = inherited && inherited->base ? inherited->base : inherited;
+    Vector<CustomProperty, Pool::Style> own;
+    const bool layered = inherited && inherited->base;
+    mergeCustomProperties(layered ? inherited->items : nullptr, layered ? inherited->count : 0, changes, own);
+    bool removes = false;
+    keepCustomProperties(own, [&](const CustomProperty& property) {
+        const TreeRef* shared = base ? base->find(property.name) : nullptr;
+        const bool removed = property.value.isNull();
+        removes |= removed && shared;
+        return removed ? shared != nullptr : !shared || *shared != property.value;
+    });
+    if (base && own.isEmpty()) {
+        retainCustom(base);
+        return base;
+    }
+    if (base && !removes && base->count >= kMinimumSharedCustomProperties && own.size() <= base->count / kSharedCustomPropertyRatio)
+        return create(own.data(), static_cast<u32>(own.size()), base);
+    Vector<CustomProperty, Pool::Style> all;
+    mergeCustomProperties(base ? base->items : nullptr, base ? base->count : 0, own, all);
+    keepCustomProperties(all, [](const CustomProperty& property) { return !property.value.isNull(); });
+    return all.isEmpty() ? nullptr : create(all.data(), static_cast<u32>(all.size()));
 }
 
 const TreeRef* CustomPropertyMap::find(Atom name) const
@@ -141,12 +199,14 @@ const TreeRef* CustomPropertyMap::find(Atom name) const
         else
             high = middle;
     }
-    return nullptr;
+    return base ? base->find(name) : nullptr;
 }
 
 bool CustomPropertyMap::equals(const CustomPropertyMap& other) const
 {
-    if (count != other.count || cachedHash != other.cachedHash)
+    if (this == &other)
+        return true;
+    if (count != other.count || base != other.base || cachedHash != other.cachedHash)
         return false;
     for (u32 index = 0; index < count; ++index) {
         if (items[index].name != other.items[index].name || items[index].value != other.items[index].value)
@@ -419,18 +479,23 @@ void StyleBuilder::setCustom(CustomPropertyMap* inherited, CustomPropertyMap* pl
     m_plainCustom = plain;
 }
 
+void StyleBuilder::shareGroups(StyleCache& cache)
+{
+    for (u32 index = 0; index < kStyleGroupCount; ++index) {
+        if (!m_owned[index])
+            continue;
+        m_groups[index] = cache.internGroup(static_cast<StyleGroup>(index), m_groups[index]);
+        m_owned[index] = false;
+    }
+}
+
 StyleRef StyleBuilder::finish(StyleCache& cache)
 {
+    shareGroups(cache);
     void* groups[kStyleGroupCount];
     for (u32 index = 0; index < kStyleGroupCount; ++index) {
-        StyleGroup group = static_cast<StyleGroup>(index);
-        void* data = m_groups[index];
+        groups[index] = m_groups[index];
         m_groups[index] = nullptr;
-        if (m_owned[index]) {
-            groups[index] = cache.internGroup(group, data);
-        } else {
-            groups[index] = data;
-        }
     }
     ComputedStyle* style = createComputedStyle(groups);
     style->inheritedCustom = m_inheritedCustom ? cache.internCustom(m_inheritedCustom) : nullptr;

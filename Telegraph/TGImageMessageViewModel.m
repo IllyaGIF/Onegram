@@ -43,6 +43,7 @@
 
 #import "TGContentBubbleViewModel.h"
 #import "TGReplyHeaderModel.h"
+#import "TGStoryMediaAttachment.h"
 
 #import "TGReusableLabel.h"
 #import "TGCustomEmojiTextAttributes.h"
@@ -83,6 +84,7 @@ static const CGFloat TGImageMessageMinHeight = 74.0f;
 static const CGFloat TGImageMessageMaxHeightRatio = 380.0f / 300.0f;
 static const CGFloat TGImageMessageCaptionHorizontalInset = 12.0f;
 static NSString *const TGImageMessageViewModelSpoilersKey = @"spoilers";
+static NSString *const TGImageMessageViewModelMediaSpoilerKey = @"mediaSpoiler";
 
 static bool OGCompatImageMessageHasDiscussionFooter(TGMessage *message)
 {
@@ -129,6 +131,8 @@ static bool OGCompatImageMessageHasDiscussionFooter(TGMessage *message)
     NSArray *_customEmojiEntities;
     NSSet *_customEmojiImageKeys;
     bool _spoilersRevealed;
+    bool _hasMediaSpoiler;
+    bool _mediaSpoilerRevealed;
     
     bool _isMessageViewed;
     NSTimeInterval _messageViewDate;
@@ -525,6 +529,9 @@ static CTFontRef textFontForSize(CGFloat size)
         _forwardedMessageId = forwardMessageId;
         _forwardAuthor = forwardAuthor;
         
+        _mid = message.mid;
+        [self updateMediaSpoilerStateWithMessage:message];
+        
         NSString *imageUri = [self updatedImageUriForInfo:imageInfo];
         
         if ([authorPeer isKindOfClass:[TGConversation class]])
@@ -551,6 +558,7 @@ static CTFontRef textFontForSize(CGFloat size)
         _imageUsesCutout = [self usesMessagesMediaShape];
         [_imageModel setPresentation:_context.presentation];
         _imageModel.dustCornerRadius = 16.0f;
+        [_imageModel setSpoilerCovered:[self isMediaCoveredBySpoiler] animated:false];
         
         CGSize imageOriginalSize = CGSizeMake(1, 1);
         [imageInfo imageUrlForLargestSize:&imageOriginalSize];
@@ -761,6 +769,8 @@ static CTFontRef textFontForSize(CGFloat size)
 - (NSString *)updatedImageUriForInfo:(TGImageInfo *)imageInfo
 {    
     NSString *imageUri = [imageInfo imageUrlForLargestSize:NULL];
+    if (imageUri != nil && [self isMediaCoveredBySpoiler])
+        imageUri = [imageUri stringByAppendingString:@"&secret=1"];
     if (imageUri != nil && [self usesMessagesMediaShape])
         return [imageUri stringByAppendingFormat:@"&flat=1&position=%d", (int)TGMessageGroupPositionInside | (int)TGAttachmentSquareInnerCorners];
     
@@ -1339,6 +1349,14 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
             *sizeUpdated = true;
     }
 
+    bool wasCoveredBySpoiler = [self isMediaCoveredBySpoiler];
+    [self updateMediaSpoilerStateWithMessage:message];
+    if (wasCoveredBySpoiler != [self isMediaCoveredBySpoiler])
+    {
+        [_imageModel setSpoilerCovered:!wasCoveredBySpoiler animated:true];
+        [self updateImageOverlay:true];
+    }
+
     bool customEmojiChanged = !TGObjectCompare(_customEmojiEntities, currentCustomEmojiEntities);
     _customEmojiEntities = currentCustomEmojiEntities;
     
@@ -1474,6 +1492,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
         
         if (_messageViewsModel != nil) {
             _messageViewsModel.count = _message.viewCount.viewCount;
+            _messageViewsModel.forwardCount = _message.viewCount.forwardCount;
             _messageViewsModel.hidden = _deliveryState != TGMessageDeliveryStateDelivered;
         }
         
@@ -1743,6 +1762,30 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
     [_reactionsModel moveToFrontInParent:self viewStorage:viewStorage container:[_imageModel boundView].superview];
 }
 
+- (void)updateMediaSpoilerStateWithMessage:(TGMessage *)message
+{
+    _hasMediaSpoiler = message.contentProperties[TGMessageMediaSpoilerContentPropertyKey] != nil && ![message hasSelfDestructMedia];
+    _mediaSpoilerRevealed = [[_context richMessageExpandedKeysForMessageId:_mid peerId:_historyPeerId] containsObject:TGImageMessageViewModelMediaSpoilerKey];
+}
+
+- (bool)isMediaCoveredBySpoiler
+{
+    return _hasMediaSpoiler && !_mediaSpoilerRevealed;
+}
+
+- (void)revealMediaSpoiler
+{
+    [self storeExpandedKey:TGImageMessageViewModelMediaSpoilerKey];
+}
+
+- (void)storeExpandedKey:(NSString *)key
+{
+    NSMutableSet *keys = [[NSMutableSet alloc] initWithSet:[_context richMessageExpandedKeysForMessageId:_mid peerId:_historyPeerId]];
+    [keys addObject:key];
+    [_context setRichMessageExpandedKeys:keys forMessageId:_mid peerId:_historyPeerId];
+    [_context.companionHandle requestAction:@"richMessageStateChanged" options:@{@"mid": @(_mid), @"peerId": @(_historyPeerId)}];
+}
+
 - (bool)storedCaptionSpoilersRevealed
 {
     return [[_context richMessageExpandedKeysForMessageId:_mid peerId:_historyPeerId] containsObject:TGImageMessageViewModelSpoilersKey];
@@ -1750,10 +1793,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
 
 - (void)revealCaptionSpoilers
 {
-    NSMutableSet *keys = [[NSMutableSet alloc] initWithSet:[_context richMessageExpandedKeysForMessageId:_mid peerId:_historyPeerId]];
-    [keys addObject:TGImageMessageViewModelSpoilersKey];
-    [_context setRichMessageExpandedKeys:keys forMessageId:_mid peerId:_historyPeerId];
-    [_context.companionHandle requestAction:@"richMessageStateChanged" options:@{@"mid": @(_mid), @"peerId": @(_historyPeerId)}];
+    [self storeExpandedKey:TGImageMessageViewModelSpoilersKey];
 }
 
 - (void)updateCaptionCustomEmojiAttributes
@@ -1918,7 +1958,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
     
     if ([self isStreamingDownload])
     {
-        [_imageModel setOverlayType:[self defaultOverlayActionType] animated:animated];
+        [_imageModel setOverlayType:[self visibleOverlayActionType] animated:animated];
     }
     else if (_progressVisible)
     {
@@ -1935,7 +1975,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
     else if (!_mediaIsAvailable)
     {
         if ([self isStreamable]) {
-            [_imageModel setOverlayType:[self defaultOverlayActionType] animated:false];
+            [_imageModel setOverlayType:[self visibleOverlayActionType] animated:false];
         } else if (_canDownload) {
             [_imageModel setOverlayType:TGMessageImageViewOverlayDownload animated:false];
         } else {
@@ -1954,7 +1994,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
             [_imageModel setOverlayType:TGMessageImageViewOverlaySecretProgress];
         }
         else
-            [_imageModel setOverlayType:[self defaultOverlayActionType] animated:animated];
+            [_imageModel setOverlayType:[self visibleOverlayActionType] animated:animated];
     }
 }
 
@@ -2180,6 +2220,10 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
                 if ([self isStreamingDownload] && [self isStreamingCancelAreaHit:recognizer])
                 {
                     [self cancelMediaDownload];
+                }
+                else if ([self isMediaCoveredBySpoiler])
+                {
+                    [self revealMediaSpoiler];
                 }
                 else if (_mediaIsAvailable || [self isStreamable])
                 {
@@ -2545,7 +2589,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
 
 - (bool)showsForwardHeader
 {
-    return _forwardPeer != nil && (!_context.isSavedMessages || [_forwardPeer isKindOfClass:[NSString class]]);
+    return _forwardPeer != nil && (!_context.isSavedMessages || [_forwardPeer isKindOfClass:[NSString class]] || [TGStoryMediaAttachment storyInMediaAttachments:_message.mediaAttachments] != nil);
 }
 
 - (bool)hasHeader
@@ -2938,8 +2982,9 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
     if (_messageViews != nil) {
         infoWidth += _messageViewsModel.frame.size.width + ([TGPresentation brandedIOS6Style] ? 6.0f : TGMessageFontMetric(3.0f));
     }
+    bool materialCaptionLayout = standardCaptionLayout && [TGPresentation materialStyle] && !isPost && _messageViewsModel == nil;
     if (standardCaptionLayout) {
-        infoWidth = _dateModel.frame.size.width + captionStatusWidth + TGMessageFontMetric(4.0f);
+        infoWidth = _dateModel.frame.size.width + captionStatusWidth + TGMessageFontMetric(materialCaptionLayout ? 8.0f : 4.0f);
         if (_editedLabelModel != nil)
             infoWidth += _editedLabelModel.frame.size.width + TGMessageFontMetric(3.0f);
         if (hasSignature)
@@ -3150,6 +3195,9 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
     _instantPreviewTouchAreaModel.frame = imageFrame;
     
     CGFloat footerAdjustment = 0.0f;
+    TGMaterialMessageStatusLayout materialStatus = {};
+    if (materialCaptionLayout)
+        materialStatus = TGMaterialMessageStatusLayoutMake(backgroundFrame, !_incomingAppearance, captionStatusWidth > FLT_EPSILON, _dateModel.frame.size, dateCapHeight, commentsFooterHeight + mediaBottomInset);
     if (hasCaption || _webPageFooterModel != nil)
     {
         CGFloat dateOffset = -3.0f + mediaReactionsDateShift;
@@ -3158,6 +3206,10 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
         if (standardCaptionLayout) {
             dateX = captionRight - _contentModel.frame.origin.x - captionStatusWidth - _dateModel.frame.size.width;
             dateY = TGRetinaFloor(_textModel.frame.origin.y + _textModel.trailingBaseline) - _dateModel.frame.size.height;
+        }
+        if (materialCaptionLayout) {
+            dateX = materialStatus.dateOrigin.x - _contentModel.frame.origin.x;
+            dateY = materialStatus.dateOrigin.y - _contentModel.frame.origin.y;
         }
         _dateModel.frame = CGRectMake(dateX, dateY, _dateModel.frame.size.width, _dateModel.frame.size.height);
         CGFloat dateBaselineY = CGRectGetMaxY(_dateModel.frame);
@@ -3191,7 +3243,9 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
         CGFloat signatureSize = (hasSignature ? (_authorSignatureModel.frame.size.width + 8.0f) : 0.0f);
         
         if (_progressModel != nil) {
-            if (standardCaptionLayout && !_incomingAppearance) {
+            if (materialCaptionLayout) {
+                _progressModel.frame = CGRectMake(materialStatus.progressOrigin.x, materialStatus.progressOrigin.y, 15.0f, 15.0f);
+            } else if (standardCaptionLayout && !_incomingAppearance) {
                 CGFloat clockSize = TGMessageFontMetric(15.0f);
                 _progressModel.frame = CGRectMake(captionRight - clockSize, _contentModel.frame.origin.y + dateBaselineY - CGRound((dateCapHeight + clockSize) / 2.0f), clockSize, clockSize);
             } else if (_incomingAppearance) {
@@ -3240,6 +3294,12 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
                 _checkFirstModel.frame = CGRectMake((_checkFirstEmbeddedInContent ? 0.0f : stateOffset.x) + checksRight - 17.0f, (_checkFirstEmbeddedInContent ? 0.0f : stateOffset.y) + checksY, 12.0f, 11.0f);
             if (_checkSecondModel != nil)
                 _checkSecondModel.frame = CGRectMake((_checkSecondEmbeddedInContent ? 0.0f : stateOffset.x) + checksRight - 13.0f, (_checkSecondEmbeddedInContent ? 0.0f : stateOffset.y) + checksY, 12.0f, 11.0f);
+        }
+        if (materialCaptionLayout) {
+            CGPoint firstCheckOffset = _checkFirstEmbeddedInContent ? _contentModel.frame.origin : CGPointZero;
+            CGPoint secondCheckOffset = _checkSecondEmbeddedInContent ? _contentModel.frame.origin : CGPointZero;
+            _checkFirstModel.frame = CGRectMake(materialStatus.firstCheckOrigin.x - firstCheckOffset.x, materialStatus.firstCheckOrigin.y - firstCheckOffset.y, 12.0f, 11.0f);
+            _checkSecondModel.frame = CGRectMake(materialStatus.secondCheckOrigin.x - secondCheckOffset.x, materialStatus.secondCheckOrigin.y - secondCheckOffset.y, 12.0f, 11.0f);
         }
 
         if (!brandedIOS6Style && mediaReactionsShareTimeRow && commentsFooterHeight > FLT_EPSILON)
@@ -3619,6 +3679,11 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
     return CGRectOffset(_imageModel.frame, _incomingAppearance ? 42.0f : 0.0f, 0.0f);
 }
 
+- (int)visibleOverlayActionType
+{
+    return [self isMediaCoveredBySpoiler] ? TGMessageImageViewOverlayNone : [self defaultOverlayActionType];
+}
+
 - (int)defaultOverlayActionType
 {
     if (!_isSecret)
@@ -3882,11 +3947,9 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
         
         if ([self showsForwardHeader])
         {
-            static NSRange formatNameRange;
-            
-            static int localizationVersion = -1;
-            if (localizationVersion != TGLocalizedStaticVersion)
-                formatNameRange = [TGLocalized(@"Message.ForwardedMessage") rangeOfString:@"%@"];
+            bool isStory = [TGStoryMediaAttachment storyInMediaAttachments:_message.mediaAttachments] != nil;
+            NSString *forwardFormat = TGLocalized(isStory ? @"Message.ForwardedStoryShort" : @"Message.ForwardedMessage");
+            NSRange formatNameRange = [forwardFormat rangeOfString:@"%@"];
             
             NSString *authorName = @"";
             
@@ -3904,7 +3967,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
                 authorName = [[NSString alloc] initWithFormat:@"%@ (%@)", authorName, ((TGUser *)_forwardAuthor).displayName];
             }
             
-            NSString *text = [[NSString alloc] initWithFormat:TGLocalized(@"Message.ForwardedMessage"), authorName];
+            NSString *text = [[NSString alloc] initWithFormat:forwardFormat, authorName];
             
             NSMutableArray *additionalAttributes = [[NSMutableArray alloc] init];
             NSMutableArray *textCheckingResults = [[NSMutableArray alloc] init];
@@ -4090,6 +4153,7 @@ static CGSize TGImageMessageAspectFilled(CGSize size, CGSize boundingSize)
                 _messageViewsModel.presentation = _context.presentation;
                 _messageViewsModel.type = _incomingAppearance ? TGMessageViewsViewTypeIncoming : TGMessageViewsViewTypeOutgoing;
                 _messageViewsModel.count = _messageViews.viewCount;
+                _messageViewsModel.forwardCount = _messageViews.forwardCount;
                 [_messageViewsModel sizeToFit];
                 [self addSubmodel:_messageViewsModel];
                 _messageViewsModel.hidden = _deliveryState != TGMessageDeliveryStateDelivered;

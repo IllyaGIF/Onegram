@@ -12,7 +12,10 @@ namespace mh::net {
 
 namespace {
 
-constexpr u32 kFileMagic = 0x3143484du;
+constexpr u32 kFileMagic = 0x3243484du;
+constexpr u32 kUnpartitionedFileMagic = 0x3143484du;
+constexpr u8 kUnknownPartition = 8;
+constexpr StringView kNamePrefixes[] = { "__Secure-", "__Host-", "__Http-", "__Host-Http-" };
 constexpr usize kMaximumFileSize = 4 * 1024 * 1024;
 
 StringView trimWhitespace(StringView text)
@@ -137,25 +140,50 @@ bool isPotentiallyTrustworthy(const Url& url)
     return false;
 }
 
+void upgradeInsecureUrl(Url& url)
+{
+    if (url.scheme() == "http" && !isPotentiallyTrustworthy(url))
+        url.set(UrlPart::Protocol, "https");
+}
+
+CookieContext cookieContextFor(const Url& url, const Url& topLevel, bool crossSite)
+{
+    CookieContext context;
+    const Url& top = topLevel.isValid() ? topLevel : url;
+    const StringView host = url.hostname();
+    const StringView topHost = top.hostname();
+    const StringView site = registrableDomain(host);
+    const StringView topSite = registrableDomain(topHost);
+    const bool secure = top.scheme() == "https" || top.scheme() == "wss";
+    const bool sameScheme = secure == (url.scheme() == "https" || url.scheme() == "wss");
+    context.sameSite = !crossSite && sameScheme && (site.isEmpty() || topSite.isEmpty() ? host == topHost : site == topSite);
+    const StringView scheme = secure ? StringView("https://") : StringView("http://");
+    const StringView partition = topSite.isEmpty() ? topHost : topSite;
+    context.partition.append(scheme.data(), scheme.length());
+    context.partition.append(partition.data(), partition.length());
+    return context;
+}
+
 CookieJar::~CookieJar()
 {
     clear();
 }
 
-bool CookieJar::allocateStrings(Cookie& cookie, StringView name, StringView value, StringView domain, StringView path)
+bool CookieJar::allocateStrings(Cookie& cookie, StringView name, StringView value, StringView domain, StringView path, StringView partition)
 {
-    if (name.length() > 0xffff || value.length() > 0xffff || domain.length() > 0xffff || path.length() > 0xffff)
+    if (name.length() > 0xffff || value.length() > 0xffff || domain.length() > 0xffff || path.length() > 0xffff || partition.length() > 0xffff)
         return false;
     cookie.nameLength = static_cast<u16>(name.length());
     cookie.valueLength = static_cast<u16>(value.length());
     cookie.domainLength = static_cast<u16>(domain.length());
     cookie.pathLength = static_cast<u16>(path.length());
+    cookie.partitionLength = static_cast<u16>(partition.length());
     usize size = cookie.storageSize();
     cookie.storage = static_cast<char*>(memory::tryAllocate(Pool::Network, size ? size : 1));
     if (!cookie.storage)
         return false;
     char* cursor = cookie.storage;
-    const StringView parts[4] = { name, value, domain, path };
+    const StringView parts[] = { name, value, domain, path, partition };
     for (StringView part : parts) {
         if (!part.isEmpty())
             memcpy(cursor, part.data(), part.length());
@@ -171,6 +199,18 @@ void CookieJar::releaseStrings(Cookie& cookie)
     usize size = cookie.storageSize();
     memory::deallocate(Pool::Network, cookie.storage, size ? size : 1);
     cookie.storage = nullptr;
+}
+
+void CookieJar::setChangeHandler(ChangeHandler handler, void* context)
+{
+    m_changeHandler = handler;
+    m_changeContext = context;
+}
+
+void CookieJar::reportChange()
+{
+    if (m_changeHandler)
+        m_changeHandler(m_changeContext);
 }
 
 void CookieJar::removeAt(usize index)
@@ -240,8 +280,12 @@ void CookieJar::setFromHeader(const Url& url, StringView header, const CookieCon
     }
     if ((name.isEmpty() && value.isEmpty()) || name.length() + value.length() > kMaximumNameValue)
         return;
-    if (name.isEmpty() && (startsWithIgnoringCase(value, "__Secure-") || startsWithIgnoringCase(value, "__Host-")))
-        return;
+    if (name.isEmpty()) {
+        for (StringView prefix : kNamePrefixes) {
+            if (startsWithIgnoringCase(value, prefix))
+                return;
+        }
+    }
 
     bool hasMaxAge = false;
     bool hasExpires = false;
@@ -341,8 +385,13 @@ void CookieJar::setFromHeader(const Url& url, StringView header, const CookieCon
         return;
     if (startsWithIgnoringCase(name, "__Secure-") && !(secure && secureOrigin))
         return;
-    if (startsWithIgnoringCase(name, "__Host-") && !(secure && secureOrigin && hostOnly && path == StringView("/")))
+    if (startsWithIgnoringCase(name, "__Host-") && !(secure && secureOrigin && !hasDomain && pathAttribute == StringView("/")))
         return;
+    if ((startsWithIgnoringCase(name, "__Http-") || startsWithIgnoringCase(name, "__Host-Http-")) && !(secure && secureOrigin && httpOnly))
+        return;
+    if (partitioned && !(secure && secureOrigin))
+        return;
+    const StringView partition = partitioned ? StringView(context.partition.data(), context.partition.size()) : StringView();
 
     if (!secure && !secureOrigin) {
         for (const Cookie& existing : m_cookies) {
@@ -352,21 +401,29 @@ void CookieJar::setFromHeader(const Url& url, StringView header, const CookieCon
     }
 
     i64 creation = now;
+    bool wasSaved = false;
+    bool staysSaved = false;
     for (usize index = 0; index < m_cookies.size(); ++index) {
         const Cookie& existing = m_cookies[index];
-        if (existing.name() == name && existing.domain() == domain && existing.hostOnly == hostOnly && existing.path() == path) {
+        if (existing.name() == name && existing.domain() == domain && existing.hostOnly == hostOnly && existing.path() == path && existing.partition() == partition) {
             if (existing.httpOnly && context.fromScript)
                 return;
             creation = existing.creation;
+            wasSaved = existing.persistent;
+            staysSaved = wasSaved && persistent && existing.value() == value && existing.secure == secure && existing.httpOnly == httpOnly
+                && existing.sameSite == sameSite && expiry >= existing.expiry && expiry - existing.expiry < kUnsavedExtension;
             removeAt(index);
             break;
         }
     }
-    if (persistent && expiry <= now)
+    if (persistent && expiry <= now) {
+        if (wasSaved)
+            reportChange();
         return;
+    }
 
     Cookie cookie {};
-    if (!allocateStrings(cookie, name, value, domain, path))
+    if (!allocateStrings(cookie, name, value, domain, path, partition))
         return;
     cookie.expiry = persistent ? expiry : 0;
     cookie.creation = creation;
@@ -375,11 +432,12 @@ void CookieJar::setFromHeader(const Url& url, StringView header, const CookieCon
     cookie.hostOnly = hostOnly;
     cookie.secure = secure;
     cookie.httpOnly = httpOnly;
-    cookie.partitioned = partitioned;
     cookie.sameSite = sameSite;
     m_cookies.push(cookie);
     StringView registrable = registrableDomain(m_cookies.last().domain());
     enforceLimits(registrable.isEmpty() ? m_cookies.last().domain() : registrable, now);
+    if ((persistent || wasSaved) && !staysSaved)
+        reportChange();
 }
 
 void CookieJar::buildCookieHeader(const Url& url, const CookieContext& context, i64 now, Vector<char, Pool::Network>& output)
@@ -398,7 +456,7 @@ void CookieJar::buildCookieHeader(const Url& url, const CookieContext& context, 
             continue;
         if (cookie.hostOnly ? host != cookie.domain() : (ipHost || !domainMatches(host, cookie.domain())))
             continue;
-        if (!pathMatches(path, cookie.path()))
+        if (!pathMatches(path, cookie.path()) || (cookie.partitionLength && cookie.partition() != StringView(context.partition.data(), context.partition.size())))
             continue;
         if ((cookie.secure && !secureOrigin) || (cookie.httpOnly && context.fromScript))
             continue;
@@ -456,10 +514,11 @@ bool CookieJar::save(const char* path, i64 now) const
         appendValue(buffer, cookie.valueLength);
         appendValue(buffer, cookie.domainLength);
         appendValue(buffer, cookie.pathLength);
+        appendValue(buffer, cookie.partitionLength);
         appendValue(buffer, cookie.expiry);
         appendValue(buffer, cookie.creation);
         appendValue(buffer, cookie.lastAccess);
-        u8 flags = static_cast<u8>((cookie.hostOnly ? 1 : 0) | (cookie.secure ? 2 : 0) | (cookie.httpOnly ? 4 : 0) | (cookie.partitioned ? 8 : 0));
+        u8 flags = static_cast<u8>((cookie.hostOnly ? 1 : 0) | (cookie.secure ? 2 : 0) | (cookie.httpOnly ? 4 : 0));
         appendValue(buffer, flags);
         appendValue(buffer, static_cast<u8>(cookie.sameSite));
         if (cookie.storageSize())
@@ -479,31 +538,32 @@ bool CookieJar::load(const char* path, i64 now)
     usize offset = 0;
     u32 magic;
     u32 count;
-    if (!readValue(buffer, offset, magic) || magic != kFileMagic || !readValue(buffer, offset, count))
+    if (!readValue(buffer, offset, magic) || (magic != kFileMagic && magic != kUnpartitionedFileMagic) || !readValue(buffer, offset, count))
         return false;
     clear();
     for (u32 index = 0; index < count; ++index) {
-        u16 lengths[4];
+        u16 lengths[5] {};
         i64 expiry;
         i64 creation;
         i64 lastAccess;
         u8 flags;
         u8 sameSite;
-        if (!readValue(buffer, offset, lengths[0]) || !readValue(buffer, offset, lengths[1]) || !readValue(buffer, offset, lengths[2]) || !readValue(buffer, offset, lengths[3]) || !readValue(buffer, offset, expiry) || !readValue(buffer, offset, creation) || !readValue(buffer, offset, lastAccess) || !readValue(buffer, offset, flags) || !readValue(buffer, offset, sameSite))
+        if (!readValue(buffer, offset, lengths[0]) || !readValue(buffer, offset, lengths[1]) || !readValue(buffer, offset, lengths[2]) || !readValue(buffer, offset, lengths[3]) || (magic == kFileMagic && !readValue(buffer, offset, lengths[4])) || !readValue(buffer, offset, expiry) || !readValue(buffer, offset, creation) || !readValue(buffer, offset, lastAccess) || !readValue(buffer, offset, flags) || !readValue(buffer, offset, sameSite))
             return false;
-        usize total = static_cast<usize>(lengths[0]) + lengths[1] + lengths[2] + lengths[3];
+        usize total = static_cast<usize>(lengths[0]) + lengths[1] + lengths[2] + lengths[3] + lengths[4];
         if (buffer.size() - offset < total || sameSite > static_cast<u8>(SameSite::Strict))
             return false;
         const char* strings = reinterpret_cast<const char*>(buffer.data() + offset);
         offset += total;
-        if (expiry <= now || m_cookies.size() >= kMaximumTotal)
+        if (expiry <= now || m_cookies.size() >= kMaximumTotal || flags & kUnknownPartition)
             continue;
         Cookie cookie {};
         StringView name(strings, lengths[0]);
         StringView value(strings + lengths[0], lengths[1]);
         StringView domain(strings + lengths[0] + lengths[1], lengths[2]);
         StringView cookiePath(strings + lengths[0] + lengths[1] + lengths[2], lengths[3]);
-        if (domain.isEmpty() || cookiePath.isEmpty() || !allocateStrings(cookie, name, value, domain, cookiePath))
+        StringView partition(strings + lengths[0] + lengths[1] + lengths[2] + lengths[3], lengths[4]);
+        if (domain.isEmpty() || cookiePath.isEmpty() || !allocateStrings(cookie, name, value, domain, cookiePath, partition))
             continue;
         cookie.expiry = expiry;
         cookie.creation = creation;
@@ -512,7 +572,6 @@ bool CookieJar::load(const char* path, i64 now)
         cookie.hostOnly = flags & 1;
         cookie.secure = flags & 2;
         cookie.httpOnly = flags & 4;
-        cookie.partitioned = flags & 8;
         cookie.sameSite = static_cast<SameSite>(sameSite);
         m_cookies.push(cookie);
     }

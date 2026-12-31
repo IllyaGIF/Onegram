@@ -708,7 +708,7 @@ static NSString *OGCompatShareTitle(NSInteger photosCount, NSInteger videosCount
 
 - (UIView<TGModernGalleryDefaultFooterAccessoryView> *)createDefaultLeftAccessoryView
 {
-    if (_disableActions) {
+    if (_disableActions || _disableSharing) {
         return nil;
     }
     TGGenericPeerMediaGalleryActionsAccessoryView *accessoryView = [[TGGenericPeerMediaGalleryActionsAccessoryView alloc] init];

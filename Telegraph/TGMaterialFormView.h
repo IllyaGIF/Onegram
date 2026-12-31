@@ -3,6 +3,7 @@
 #import "TGCollectionMenuView.h"
 
 @class TGCollectionMenuController;
+@class TGPresentationPallete;
 
 @interface TGMaterialFormView : UIView <TGCollectionMenuViewHost>
 
@@ -12,6 +13,8 @@
 
 - (void)setEditing:(bool)editing;
 - (void)updatePresentation;
+- (TGPresentationPallete *)contentPallete;
+- (bool)displaysProfileHeader;
 - (void)invalidate;
 
 @end

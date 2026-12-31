@@ -83,8 +83,22 @@ extern NSString *authorNameYou;
 - (SSignal *)titleStateSignal;
 
 - (NSArray *)dialogFolders;
+- (UILabel *)settingsPreviewTitleLabel;
+- (TGConversation *)settingsPreviewConversationExcludingPeerId:(int64_t)peerId;
+- (void)configureSettingsPreviewTableView:(UITableView *)tableView;
+- (UITableViewCell *)settingsPreviewTableView:(UITableView *)tableView cellForConversation:(TGConversation *)conversation demonstratesIndicators:(bool)demonstratesIndicators;
+- (CGFloat)settingsPreviewSearchBarHeight;
+- (UIView *)settingsPreviewSearchBarWithWidth:(CGFloat)width;
+- (UIView *)settingsPreviewSnowflakesViewWithFrame:(CGRect)frame;
+- (UIView *)settingsPreviewFolderTabsWithWidth:(CGFloat)width;
+- (CGFloat)settingsPreviewFolderTabsHeight;
+- (CGFloat)dialogListConversationRowHeight;
 - (NSInteger)selectedDialogFolderIndex;
 - (void)selectDialogFolderAtIndex:(NSInteger)index;
+- (void)presentActionsForDialogFolderAtIndex:(NSInteger)index fromRect:(CGRect)sourceRect;
+- (void)presentActionsForAllChatsFromRect:(CGRect)sourceRect;
+- (bool)showsOnlyUnreadChats;
+- (void)setShowsOnlyUnreadChats:(bool)showsOnlyUnreadChats;
 
 - (int64_t)currentVisibleUnreadConversation;
 
@@ -93,8 +107,14 @@ extern NSString *authorNameYou;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90000
 - (UIPreviewAction *)previewReadActionForPeerId:(int64_t)peerId;
 #endif
+- (TGConversation *)nextUnreadChannelAfterPeerId:(int64_t)peerId inChannels:(NSArray *)channels folderId:(int32_t *)folderId leadsToAnotherFolder:(bool *)leadsToAnotherFolder;
 - (bool)canAddPeerIdToDialogFilter:(int64_t)peerId;
 - (void)presentAddToDialogFilterForPeerId:(int64_t)peerId;
 - (void)presentActionsForConversation:(TGConversation *)conversation fromRect:(CGRect)sourceRect;
+- (NSString *)hiddenPreviewForConversation:(TGConversation *)conversation;
+- (int)displayedUnreadCountForConversation:(TGConversation *)conversation;
+- (bool)displaysArchive;
+- (NSArray *)archivedConversations;
+- (void)requestArchivedConversations;
 
 @end

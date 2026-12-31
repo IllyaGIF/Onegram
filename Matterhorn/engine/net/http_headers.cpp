@@ -2,6 +2,45 @@
 
 namespace mh::net {
 
+namespace {
+
+bool isTokenCharacter(char c)
+{
+    if (isAsciiAlpha(c) || isAsciiDigit(c))
+        return true;
+    switch (c) {
+    case '!':
+    case '#':
+    case '$':
+    case '%':
+    case '&':
+    case '\'':
+    case '*':
+    case '+':
+    case '-':
+    case '.':
+    case '^':
+    case '_':
+    case '`':
+    case '|':
+    case '~':
+        return true;
+    default:
+        return false;
+    }
+}
+
+}
+
+bool isHttpToken(StringView text)
+{
+    for (char c : text) {
+        if (!isTokenCharacter(c))
+            return false;
+    }
+    return !text.isEmpty();
+}
+
 void HeaderList::clear()
 {
     m_storage.clear();
@@ -45,6 +84,21 @@ StringView HeaderList::get(StringView wanted) const
 {
     usize index = indexOf(wanted);
     return index == kNotFound ? StringView() : value(index);
+}
+
+bool parseDecimal(StringView text, u64& value)
+{
+    if (text.isEmpty())
+        return false;
+    value = 0;
+    for (char c : text) {
+        if (!isAsciiDigit(c))
+            return false;
+        if (value > (0xffffffffffffffffull - 9) / 10)
+            return false;
+        value = value * 10 + static_cast<u64>(c - '0');
+    }
+    return true;
 }
 
 }

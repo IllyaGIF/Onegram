@@ -1,5 +1,7 @@
 #include "text/font_cascade.h"
 
+#include "text/shaper.h"
+
 #include "base/hash.h"
 #include "base/memory.h"
 #include "platform/trace.h"
@@ -222,6 +224,16 @@ bool FontCascade::fontCovers(Font* font, const u32* codes, u32 count) const
     return true;
 }
 
+Font* FontCascade::leadingFont()
+{
+    for (u32 index = 0; index < m_description.familyCount; ++index) {
+        Font* font = resolveSlot(index);
+        if (font || m_slots[index].web)
+            return font;
+    }
+    return nullptr;
+}
+
 Font* FontCascade::fontForCluster(const u32* codes, u32 count, bool emojiPresentation)
 {
     u32 base = codes[0];
@@ -233,9 +245,13 @@ Font* FontCascade::fontForCluster(const u32* codes, u32 count, bool emojiPresent
     }
     Font* partial = nullptr;
     FontDatabase& database = m_context->database();
+    const auto familyFont = [&](u32 index) {
+        Font* font = resolveSlot(index);
+        return font || !m_slots[index].web ? font : fontForFace(m_selector->selectFace(m_description.familyName(index), m_description.request, base));
+    };
     if (emojiPresentation) {
         for (u32 index = 0; index < m_description.familyCount; ++index) {
-            Font* font = resolveSlot(index);
+            Font* font = familyFont(index);
             if (font && (font->face().traits().flags & kFaceColor) && fontCovers(font, codes, count))
                 return font;
         }
@@ -247,9 +263,7 @@ Font* FontCascade::fontForCluster(const u32* codes, u32 count, bool emojiPresent
         }
     }
     for (u32 index = 0; index < m_description.familyCount; ++index) {
-        Font* font = resolveSlot(index);
-        if (!font && m_slots[index].web)
-            font = fontForFace(m_selector->selectFace(m_description.familyName(index), m_description.request, base));
+        Font* font = familyFont(index);
         if (!font)
             continue;
         if (fontCovers(font, codes, count))
@@ -271,10 +285,16 @@ Font* FontCascade::fontForCluster(const u32* codes, u32 count, bool emojiPresent
     return partial ? partial : primary;
 }
 
-FontContext::FontContext() = default;
+FontContext::FontContext()
+    : m_shaper(constructAt<Shaper>(memory::allocate(Pool::Font, sizeof(Shaper))))
+{
+}
+
 FontContext::~FontContext()
 {
     m_platformFontLoader.join();
+    destroyAt(m_shaper);
+    memory::deallocate(Pool::Font, m_shaper, sizeof(Shaper));
 }
 
 void FontContext::loadPlatformFonts(void* database)
@@ -369,6 +389,7 @@ void FontContext::removeSelector(FontSelector* selector)
 
 void FontContext::purge()
 {
+    m_shaper->clearCache();
     m_cascades.forEach([](u32, Vector<Ref<FontCascade>, Pool::Font>& bucket) {
         for (usize index = bucket.size(); index > 0; --index) {
             if (bucket[index - 1]->refCount == 1)

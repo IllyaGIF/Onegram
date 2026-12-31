@@ -66,6 +66,16 @@ const CGSize TGPaintBrushPreviewTextureSize = { 64.0f, 64.0f };
     return false;
 }
 
+- (bool)arrow
+{
+    return false;
+}
+
+- (bool)blur
+{
+    return false;
+}
+
 - (CGImageRef)stampRef
 {
     return NULL;

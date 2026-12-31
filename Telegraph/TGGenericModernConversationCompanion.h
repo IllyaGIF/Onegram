@@ -13,6 +13,10 @@
 @class TGPIPSourceLocation;
 @class TGMiniAppCoordinator;
 @class TGMiniAppLaunch;
+@class TGPinnedMessagesManager;
+@class TGViewController;
+@class TGMenuSheetController;
+@class TGMenuSheetItemView;
 
 @interface TGGenericModernConversationCompanion : TGModernConversationCompanion
 {
@@ -39,6 +43,7 @@
 @property (nonatomic, strong) NSDictionary *initialCrossChatReply;
 @property (nonatomic, strong) TGMiniAppLaunch *initialMiniAppLaunch;
 @property (nonatomic, strong, readonly) TGMiniAppCoordinator *miniAppCoordinator;
+@property (nonatomic, weak) TGViewController *hostController;
 
 - (instancetype)initWithConversation:(TGConversation *)conversation mayHaveUnreadMessages:(bool)mayHaveUnreadMessages;
 
@@ -92,6 +97,15 @@
 - (bool)canAddNewMessagesToTop;
 
 + (bool)canDeleteMessageForEveryone:(TGMessage *)message peerId:(int64_t)peerId isPeerAdmin:(bool)isPeerAdmin;
+
+- (NSArray *)pinnedMessages;
+- (void)setPinnedMessages:(NSArray *)pinnedMessages;
+- (void)updatePinnedMessagesPanel;
+- (bool)canManagePinnedMessages;
+- (int64_t)pinnedMessagesThreadPeerId;
+- (TGPinnedMessagesManager *)pinnedMessagesManager;
+- (TGMenuSheetItemView *)pinnedMessagesActionItemForSheet:(TGMenuSheetController *)sheet;
+- (void)closePinnedMessagesPanel;
 
 - (bool)useOnlyLocalLiveLocations;
 - (SSignal *)liveLocationSignal;

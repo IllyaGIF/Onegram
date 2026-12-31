@@ -17,6 +17,7 @@
 #endif
 
 #import "TGStoryItem.h"
+#import "TGStoryMessages.h"
 #import "TGStoriesSignals.h"
 #import "TGStoriesStore.h"
 #import "TGSharedPhotoSignals.h"
@@ -29,6 +30,9 @@
 #import "TGCustomActionSheet.h"
 #import "TGCustomAlertView.h"
 #import "TGOnegramTextPrompt.h"
+#import "TGStoryCaptionEditController.h"
+#import "TGStoryCaptionView.h"
+#import "TGInterfaceManager.h"
 #import "TGDatabase.h"
 #import "TGTelegraph.h"
 #import "TGTLDynamic.h"
@@ -322,9 +326,9 @@ static NSString *TGStoryRelativeTime(int32_t date)
     UILabel *_timeLabel;
     UIButton *_closeButton;
     UIButton *_moreButton;
-    UILabel *_captionLabel;
+    TGStoryCaptionView *_captionView;
     UILabel *_viewsLabel;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
 
     UIView *_replyPanel;
     UIImageView *_replyFieldBackground;
@@ -575,13 +579,17 @@ static NSString *TGStoryRelativeTime(int32_t date)
     [_moreButton addTarget:self action:@selector(morePressed) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_moreButton];
 
-    _captionLabel = [[UILabel alloc] init];
-    _captionLabel.backgroundColor = [UIColor clearColor];
-    _captionLabel.textColor = [UIColor whiteColor];
-    _captionLabel.font = TGSystemFontOfSize(15.0f);
-    _captionLabel.numberOfLines = 4;
-    _captionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    [self.view addSubview:_captionLabel];
+    _captionView = [[TGStoryCaptionView alloc] init];
+    __weak TGStoryViewerController *weakCaptionController = self;
+    _captionView.linkSelected = ^(NSString *link)
+    {
+        [weakCaptionController openCaptionLink:link];
+    };
+    _captionView.expansionRequested = ^(bool expanded)
+    {
+        [weakCaptionController setCaptionExpanded:expanded];
+    };
+    [self.view addSubview:_captionView];
 
     _viewsLabel = [[UILabel alloc] init];
     _viewsLabel.backgroundColor = [UIColor clearColor];
@@ -663,7 +671,7 @@ static NSString *TGStoryRelativeTime(int32_t date)
     _toastLabel.userInteractionEnabled = false;
     [self.view addSubview:_toastLabel];
 
-    _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
+    _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
     _activityIndicator.hidesWhenStopped = true;
     [self.view addSubview:_activityIndicator];
 
@@ -833,7 +841,7 @@ static NSString *TGStoryRelativeTime(int32_t date)
     _timeLabel.frame = CGRectMake(textLeft, top + 29.0f, MAX(0.0f, textRight - textLeft), 16.0f);
 
     CGFloat captionWidth = bounds.size.width - 32.0f - insets.left - insets.right;
-    CGSize captionSize = _captionLabel.text.length == 0 ? CGSizeZero : [_captionLabel sizeThatFits:CGSizeMake(captionWidth, 200.0f)];
+    CGSize captionSize = [_captionView sizeForWidth:captionWidth maxHeight:bounds.size.height * 0.6f];
     CGFloat bottom = bounds.size.height - insets.bottom - 16.0f;
     if (!_replyPanel.hidden)
     {
@@ -853,8 +861,8 @@ static NSString *TGStoryRelativeTime(int32_t date)
     CGFloat viewsHeight = _viewsLabel.hidden ? 0.0f : 20.0f;
     _viewsLabel.frame = CGRectMake(16.0f + insets.left, bottom - viewsHeight, captionWidth, viewsHeight);
     CGFloat captionBottom = bottom - viewsHeight - (viewsHeight > 0.0f ? 8.0f : 0.0f);
-    _captionLabel.frame = CGRectMake(16.0f + insets.left, captionBottom - CGCeil(captionSize.height), captionWidth, CGCeil(captionSize.height));
-    CGFloat bottomGradientHeight = bounds.size.height - MIN(CGRectGetMinY(_captionLabel.frame), CGRectGetMinY(_viewsLabel.frame)) + 40.0f;
+    _captionView.frame = CGRectMake(16.0f + insets.left, captionBottom - CGCeil(captionSize.height), captionWidth, CGCeil(captionSize.height));
+    CGFloat bottomGradientHeight = bounds.size.height - MIN(CGRectGetMinY(_captionView.frame), CGRectGetMinY(_viewsLabel.frame)) + 40.0f;
     _bottomGradientView.hidden = captionSize.height < FLT_EPSILON && _viewsLabel.hidden;
     _bottomGradientView.frame = CGRectMake(0.0f, bounds.size.height - bottomGradientHeight, bounds.size.width, bottomGradientHeight);
     _activityIndicator.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
@@ -942,7 +950,9 @@ static NSString *TGStoryRelativeTime(int32_t date)
     [_progressView setCount:peerStories.stories.count];
     [_progressView setCurrentIndex:_storyIndex progress:0.0f];
     _moreButton.hidden = _story == nil;
-    _captionLabel.text = _story.caption;
+    if (_captionView.expanded)
+        _actionPaused = false;
+    [_captionView setText:_story.caption entities:_story.captionEntities];
     [self updateViewsLabel];
     [self updateReplyPanel];
     [self layoutInterface];
@@ -1506,7 +1516,7 @@ static NSString *TGStoryRelativeTime(int32_t date)
         _timeLabel.alpha = alpha;
         _closeButton.alpha = alpha;
         _moreButton.alpha = alpha;
-        _captionLabel.alpha = alpha;
+        _captionView.alpha = alpha;
         _viewsLabel.alpha = alpha;
         _replyPanel.alpha = alpha;
         _topGradientView.alpha = alpha;
@@ -1606,12 +1616,13 @@ static NSString *TGStoryRelativeTime(int32_t date)
     [self setVideoPaused:true];
     bool own = [self isOwnPeer];
     NSMutableArray *actions = [[NSMutableArray alloc] init];
+    if ([TGStoryMessages canShareStory:_story])
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"Story.Context.Share") action:@"share"]];
     if (!_story.noforwards)
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramStories.CopyLink") action:@"link"]];
     if (own)
     {
-        if ([TGOnegramTextPrompt available])
-            [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramStories.EditCaption") action:@"edit"]];
+        [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramStories.EditCaption") action:@"edit"]];
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramStories.EditStory") action:@"editStory"]];
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:_story.pinned ? TGLocalized(@"OnegramStories.RemoveFromProfile") : TGLocalized(@"OnegramStories.AddToProfile") action:@"pin"]];
         [actions addObject:[[TGActionSheetAction alloc] initWithTitle:TGLocalized(@"OnegramStories.Delete") action:@"delete" type:TGActionSheetActionTypeDestructive]];
@@ -1628,6 +1639,8 @@ static NSString *TGStoryRelativeTime(int32_t date)
             [controller togglePinnedCurrentStory];
         else if ([action isEqualToString:@"delete"])
             [controller deleteCurrentStory];
+        else if ([action isEqualToString:@"share"])
+            [controller shareCurrentStory];
         else if ([action isEqualToString:@"link"])
             [controller copyLinkOfCurrentStory];
         else if ([action isEqualToString:@"edit"])
@@ -1646,6 +1659,15 @@ static NSString *TGStoryRelativeTime(int32_t date)
 - (void)presentStoryActionError
 {
     [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"OnegramStories.ActionFailed") cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+}
+
+- (void)shareCurrentStory
+{
+    __weak TGStoryViewerController *weakSelf = self;
+    [TGStoryMessages shareStory:_story fromController:self sourceView:_moreButton finished:^
+    {
+        [weakSelf resumeAfterAction];
+    }];
 }
 
 - (void)copyLinkOfCurrentStory
@@ -1696,41 +1718,67 @@ static NSString *TGStoryRelativeTime(int32_t date)
 - (void)editCaptionOfCurrentStory
 {
     TGStoryItem *story = _story;
-    int64_t peerId = [self currentPeerStories].peerId;
+    TGStoryCaptionEditController *captionController = [[TGStoryCaptionEditController alloc] initWithStory:story];
     __weak TGStoryViewerController *weakSelf = self;
-    [TGOnegramTextPrompt presentWithTitle:TGLocalized(@"OnegramStories.EditCaption") placeholder:TGLocalized(@"OnegramStories.CaptionPlaceholder") text:story.caption completion:^(NSString *value)
+    captionController.completion = ^(bool changed)
     {
         __strong TGStoryViewerController *strongSelf = weakSelf;
         if (strongSelf == nil)
             return;
-        if (value == nil || [value isEqualToString:story.caption ?: @""])
+        if (iosMajorVersion() <= 4)
+            [strongSelf dismissModalViewControllerAnimated:true];
+        else
+            [strongSelf dismissViewControllerAnimated:true completion:nil];
+        if (changed)
+            [strongSelf refetchCurrentPeerStory:story.storyId];
+        [strongSelf resumeAfterAction];
+    };
+    TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[captionController]];
+    if (iosMajorVersion() <= 4)
+        [self presentModalViewController:navigationController animated:true];
+    else
+        [self presentViewController:navigationController animated:true completion:nil];
+}
+
+- (void)setCaptionExpanded:(bool)expanded
+{
+    if (_captionView.expanded == expanded)
+        return;
+    [_captionView setExpanded:expanded];
+    [self layoutInterface];
+    if (expanded)
+    {
+        _actionPaused = true;
+        [self setVideoPaused:true];
+    }
+    else
+        [self resumeAfterAction];
+}
+
+- (void)openCaptionLink:(NSString *)link
+{
+    int64_t peerId = _story.peerId;
+    [self dismissViewer];
+    TGDispatchAfter(0.4, dispatch_get_main_queue(), ^
+    {
+        if ([link hasPrefix:@"mention://"])
         {
-            [strongSelf resumeAfterAction];
-            return;
+            NSString *domain = [link substringFromIndex:@"mention://".length];
+            [ActionStageInstance() requestActor:[[NSString alloc] initWithFormat:@"/resolveDomain/(%@,profile)", domain] options:@{@"domain": domain, @"profile": @true} flags:0 watcher:TGTelegraphInstance];
         }
-        TGProgressWindow *progressWindow = [[TGProgressWindow alloc] init];
-        [progressWindow showWithDelay:0.1];
-        [[[TGStoriesSignals editCaption:value storyId:story.storyId peerId:peerId] deliverOn:[SQueue mainQueue]] startWithNext:nil error:^(__unused id error)
+        else if ([link hasPrefix:@"hashtag://"])
+            [[TGInterfaceManager instance] displayHashtagOverview:[@"#" stringByAppendingString:[link substringFromIndex:@"hashtag://".length]] conversationId:peerId];
+        else if ([link hasPrefix:@"cashtag://"])
+            [[TGInterfaceManager instance] displayHashtagOverview:[@"$" stringByAppendingString:[link substringFromIndex:@"cashtag://".length]] conversationId:peerId];
+        else if ([link hasPrefix:@"tg-user://"])
+            [[TGInterfaceManager instance] navigateToConversationWithId:[[link substringFromIndex:@"tg-user://".length] longLongValue] conversation:nil];
+        else if (![link hasPrefix:@"tg-date://"])
         {
-            [progressWindow dismiss:true];
-            __strong TGStoryViewerController *innerSelf = weakSelf;
-            [innerSelf presentStoryActionError];
-            [innerSelf resumeAfterAction];
-        } completed:^
-        {
-            [progressWindow dismissWithSuccess];
-            __strong TGStoryViewerController *innerSelf = weakSelf;
-            if (innerSelf == nil)
-                return;
-            if (innerSelf->_story.storyId == story.storyId)
-            {
-                innerSelf->_captionLabel.text = value;
-                [innerSelf layoutInterface];
-            }
-            [innerSelf refetchCurrentPeerStory:story.storyId];
-            [innerSelf resumeAfterAction];
-        }];
-    }];
+            NSURL *url = [NSURL URLWithString:link] ?: [NSURL URLWithString:[link stringByAddingPercentEscapesUsingEncoding:NSUTF8StringEncoding]];
+            if (url != nil)
+                [[UIApplication sharedApplication] openURL:url];
+        }
+    });
 }
 
 - (void)hideCurrentPeerStories
@@ -1909,7 +1957,9 @@ static NSString *TGStoryRelativeTime(int32_t date)
         return;
     }
     _story = story;
-    _captionLabel.text = story.caption;
+    if (_captionView.expanded)
+        [self resumeAfterAction];
+    [_captionView setText:story.caption entities:story.captionEntities];
     [self updateViewsLabel];
     [self layoutInterface];
 }

@@ -1,4 +1,5 @@
 #import "TGApplyUpdatesActor.h"
+#import "TGRingtoneStore.h"
 #import "TGOnegramActivityLog.h"
 #import "TGOnegramMessageFilters.h"
 #import "TGOnegramSettings.h"
@@ -2279,13 +2280,13 @@ static int64_t extractMessageConversationId(T concreteMessage, int64_t &outFromU
             }
 
             bool soundSuppressed = [midsWithoutSound containsObject:@(message.mid)];
-            if (iosMajorVersion() <= 6 && !soundSuppressed)
+            if (iosMajorVersion() <= 6 && !soundSuppressed && ![TGRingtoneStore isCloudSoundId:soundId])
             {
                 OGPlatformSetLocalNotificationSoundName(localNotification, @"notification.caf");
             }
             else if (soundId > 0 && !soundSuppressed)
             {
-                OGPlatformSetLocalNotificationSoundName(localNotification, [[NSString alloc] initWithFormat:@"%d.m4a", soundId]);
+                OGPlatformSetLocalNotificationSoundName(localNotification, [TGRingtoneStore notificationSoundNameForSoundId:soundId]);
 
             }
 

@@ -94,6 +94,7 @@ ssize_t VLTransportRead(VLHTTPTransport *transport, uint8_t *bytes, size_t capac
 int VLTransportPending(VLHTTPTransport *transport);
 int VLTransportTimerMillis(VLHTTPTransport *transport);
 int VLTransportTick(VLHTTPTransport *transport);
+void VLTransportStartRelay(VLHTTPTransport *transport);
 const char *VLTransportUserAgent(const char *browser);
 void VLTransportDestroy(VLHTTPTransport *transport);
 

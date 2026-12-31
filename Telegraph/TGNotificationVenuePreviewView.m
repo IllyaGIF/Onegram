@@ -1,4 +1,5 @@
 #import "TGNotificationVenuePreviewView.h"
+#import "TGSecretChatMaps.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -63,6 +64,7 @@
         
         CGSize mapImageSize = CGSizeMake(58.0f, 58.0f);
         _imageUri = [[NSString alloc] initWithFormat:@"map-thumbnail://?latitude=%f&longitude=%f&width=%d&height=%d&flat=1&cornerRadius=%d&offset=-10", attachment.latitude, attachment.longitude, (int)mapImageSize.width, (int)mapImageSize.height, 3];
+        _imageUri = [TGSecretChatMaps thumbnailUri:_imageUri forPeerId:message.cid];
     }
     return self;
 }

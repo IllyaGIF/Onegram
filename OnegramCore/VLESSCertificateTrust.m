@@ -19,7 +19,7 @@ static NSString * const kVLChangedKey = @"changed";
 
 + (BOOL)appliesToConfig:(VLESSConfig *)config {
     if (!config.allowInsecure || config.pinnedCertificate.length || !config.host.length) return NO;
-    return config.protocol == VLProtocolHysteria2 || (config.security == VLSecurityTLS && config.protocol != VLProtocolWireGuard);
+    return config.protocol == VLProtocolHysteria2 || config.protocol == VLProtocolTUIC || (config.security == VLSecurityTLS && config.protocol != VLProtocolWireGuard);
 }
 
 - (instancetype)init {
@@ -106,6 +106,23 @@ static NSString * const kVLChangedKey = @"changed";
         if (!certificate) return;
         [_trusted setObject:certificate forKey:key];
         [_changed removeObjectForKey:key];
+        [self save];
+    }
+}
+
+- (NSDictionary *)trustedCertificates {
+    @synchronized (self) {
+        return [[_trusted copy] autorelease];
+    }
+}
+
+- (void)addTrustedCertificates:(NSDictionary *)certificates {
+    @synchronized (self) {
+        for (id key in certificates) {
+            id certificate = [certificates objectForKey:key];
+            if (![key isKindOfClass:[NSString class]] || ![certificate isKindOfClass:[NSString class]] || [certificate length] != 64) continue;
+            if (![_trusted objectForKey:key]) [_trusted setObject:certificate forKey:key];
+        }
         [self save];
     }
 }

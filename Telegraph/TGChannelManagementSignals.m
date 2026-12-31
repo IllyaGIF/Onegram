@@ -1,4 +1,5 @@
 #import "TGChannelManagementSignals.h"
+#import "TGMessageRangeLoader.h"
 
 #import <objc/runtime.h>
 
@@ -765,18 +766,25 @@ static dispatch_block_t recursiveBlock(void (^block)(dispatch_block_t recurse))
 
 + (SSignal *)deleteChannelMessages {
     return [[TGDatabaseInstance() enqueuedDeleteChannelMessages] mapToQueue:^SSignal *(TGQueuedDeleteChannelMessages *queued) {
-        TLRPCchannels_deleteMessages$channels_deleteMessages *deleteChannelMessages = [[TLRPCchannels_deleteMessages$channels_deleteMessages alloc] init];
         TLInputChannel$inputChannel *inputChannel = [[TLInputChannel$inputChannel alloc] init];
         inputChannel.channel_id = TGChannelIdFromPeerId(queued.peerId);
         inputChannel.access_hash = OGCompatChannelAccessHash(queued.peerId, queued.accessHash);
-        deleteChannelMessages.channel = inputChannel;
-        deleteChannelMessages.n_id = queued.messageIds;
         
-        return [[[[TGTelegramNetworking instance] requestSignal:deleteChannelMessages] mapToSignal:^SSignal *(TLmessages_AffectedMessages *result) {
+        SSignal *deleteBatches = [SSignal complete];
+        for (NSArray *messageIds in TGServerMessageBatches(queued.messageIds)) {
+            TLRPCchannels_deleteMessages$channels_deleteMessages *deleteChannelMessages = [[TLRPCchannels_deleteMessages$channels_deleteMessages alloc] init];
+            deleteChannelMessages.channel = inputChannel;
+            deleteChannelMessages.n_id = messageIds;
+            deleteBatches = [deleteBatches then:[[[TGTelegramNetworking instance] requestSignal:deleteChannelMessages] mapToSignal:^SSignal *(TLmessages_AffectedMessages *result) {
+                [self updateChannelState:queued.peerId pts:result.pts ptsCount:result.pts_count];
+                return [SSignal complete];
+            }]];
+        }
+        
+        return [[deleteBatches then:[SSignal defer:^SSignal *{
             [TGDatabaseInstance() confirmChannelMessagesDeleted:queued];
-            [self updateChannelState:queued.peerId pts:result.pts ptsCount:result.pts_count];
             return [SSignal complete];
-        }] catch:^SSignal *(__unused id error) {
+        }]] catch:^SSignal *(__unused id error) {
             [TGDatabaseInstance() confirmChannelMessagesDeleted:queued];
             return [SSignal complete];
         }];
@@ -1125,7 +1133,7 @@ static dispatch_block_t recursiveBlock(void (^block)(dispatch_block_t recurse))
                     if (clearMessagesAssociatedPeerId != 0) {
                         clearAssociatedPeerIds = @[@(clearMessagesAssociatedPeerId)];
                     }
-                    [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(clearMessagesMessageId - 1)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+                    [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(clearMessagesMessageId - 1)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
                 }
                 
                 TLPeerNotifySettings *settings = channelFull.notify_settings;

@@ -4,6 +4,7 @@
 
 #import "TGModernButtonView.h"
 #import "../OnegramPlatform/OGPlatformText.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 
 @interface TGModernButtonViewModel ()
 {
@@ -149,7 +150,7 @@
 
 static void TGModernButtonViewModelDrawImageOperation(__unused CGContextRef context, TGModernDrawingOperation *operation)
 {
-    [(UIImage *)operation.object drawInRect:operation.rect blendMode:kCGBlendModeNormal alpha:1.0f];
+    OGPlatformDrawStretchableImage((UIImage *)operation.object, operation.rect, kCGBlendModeNormal);
 }
 
 - (bool)recordDrawing:(TGModernDrawingRecording *)recording
@@ -177,7 +178,7 @@ static void TGModernButtonViewModelDrawImageOperation(__unused CGContextRef cont
     if (!self.skipDrawInContext && self.alpha > FLT_EPSILON && !self.hidden)
     {
         if (_backgroundImage != nil)
-            [_backgroundImage drawInRect:self.bounds blendMode:kCGBlendModeNormal alpha:1.0f];
+            OGPlatformDrawStretchableImage(_backgroundImage, self.bounds, kCGBlendModeNormal);
         if (_image != nil)
         {
             CGRect bounds = self.bounds;

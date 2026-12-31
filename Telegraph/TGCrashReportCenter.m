@@ -5,6 +5,7 @@
 #import "../submodules/LegacyComponents/LegacyComponents/TGModernButton.h"
 #import "../submodules/LegacyComponents/SSignalKitCompat/SSignalKit.h"
 #import "../OnegramPlatform/OGPlatformText.h"
+#import "../OnegramPlatform/OGPlatformVersion.h"
 
 #import "TGAppDelegate.h"
 #import "TGRootController.h"
@@ -20,6 +21,7 @@
 #import "../legacy/TelegraphKit/TGCommon.h"
 #import "TGOnegramCardOverlay.h"
 #import "../OnegramRuntime/OGCrashSession.h"
+#import "../OnegramRuntime/OGCrashSymbols.h"
 
 #include <signal.h>
 #include <sys/stat.h>
@@ -39,9 +41,14 @@ static NSString *const TGCrashReportsHandledFilesKey = @"Onegram.CrashReports.Ha
 static NSString *const TGCrashReportDeveloperUsername = @"IllyaGIF";
 static const int64_t TGCrashReportDeveloperUserId = 1448306214;
 static const NSUInteger TGCrashReportMaximumReports = 3;
-static const NSUInteger TGCrashReportMaximumReportLength = 512 * 1024;
+static const NSUInteger TGCrashReportMaximumReportLength = 1024 * 1024;
 static const NSTimeInterval TGCrashReportInitialLookback = 3.0 * 24.0 * 60.0 * 60.0;
 static const uint64_t TGCrashBundleReplacementGraceSeconds = 10;
+static const uint64_t TGCrashMemoryPressureWindowSeconds = 60;
+static const uint64_t TGCrashBlockedMainThreadMilliseconds = 5000;
+static const uint64_t TGCrashAvailableMemoryThreshold = 32 * 1024 * 1024;
+static const NSTimeInterval TGCrashRepeatedActionInterval = 1.0;
+static size_t (*TGCrashAvailableMemory)(void);
 static OGCrashSessionRecord TGCrashSession;
 static char TGCrashSessionPath[PATH_MAX];
 static bool TGCrashSessionRecovered = false;
@@ -57,6 +64,10 @@ static uint64_t TGCrashSessionStallGeneration;
 static uint32_t TGCrashSessionStallDumps;
 static uint32_t TGCrashSessionStallDumpTotal;
 static uint64_t TGCrashSessionMemoryMapResident;
+static uint64_t TGCrashSessionPreviousHeap;
+static uint32_t TGCrashSessionHeapGrowthDumps;
+static const uint64_t TGCrashSessionHeapGrowthThreshold = 32 * 1024 * 1024;
+static const uint32_t TGCrashSessionMaximumHeapGrowthDumps = 4;
 
 static uint64_t TGCrashMonotonicMilliseconds(void)
 {
@@ -105,7 +116,7 @@ static uint64_t TGCrashHomeScreenStartTime(void)
 
 static void TGCrashExecutableUUID(char *result, size_t capacity)
 {
-    const struct mach_header *header = _dyld_get_image_header(0);
+    const struct mach_header *header = OGPlatformExecutableImage(NULL);
     if (header == NULL)
         return;
     const uint8_t *cursor = (const uint8_t *)header + (header->magic == MH_MAGIC_64 ? sizeof(struct mach_header_64) : sizeof(struct mach_header));
@@ -142,6 +153,19 @@ static void TGCrashSessionFinish(void)
     TGCrashSession.mainThreadDelayMilliseconds = 0;
     if (TGCrashSessionRecovered && TGCrashSessionPath[0] != 0)
         unlink(TGCrashSessionPath);
+}
+
+static void TGCrashProcessWillExit(void)
+{
+    if (!TGCrashSessionActive)
+        return;
+    TGCrashSessionActive = false;
+    strlcpy(TGCrashSession.lifecycle, "exit_called", sizeof(TGCrashSession.lifecycle));
+    OGCrashSessionWrite(TGCrashSessionPath, &TGCrashSession);
+    @autoreleasepool
+    {
+        TGCrashLogCurrentThreadStack(@"exit_called");
+    }
 }
 
 typedef enum {
@@ -200,7 +224,7 @@ static NSString *TGCrashReadText(NSString *path, NSUInteger maximumBytes, TGCras
             total--;
         [data setLength:total];
     }
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return OGCrashTextFromData(data);
 }
 
 static NSString *TGCrashReadReport(NSString *path)
@@ -221,16 +245,14 @@ static NSString *TGCrashSymbolicateReport(NSString *report)
     memset(uuidBuffer, 0, sizeof(uuidBuffer));
     TGCrashExecutableUUID(uuidBuffer, sizeof(uuidBuffer));
     NSString *uuid = [[[NSString alloc] initWithUTF8String:uuidBuffer] stringByReplacingOccurrencesOfString:@"-" withString:@""];
-    const struct mach_header *header = _dyld_get_image_header(0);
     NSString *imageName = [[[NSBundle mainBundle] executablePath] lastPathComponent];
-    if (report.length == 0 || uuid.length == 0 || header == NULL || imageName.length == 0)
+    if (report.length == 0 || uuid.length == 0 || imageName.length == 0)
         return report;
     if ([[[report lowercaseString] stringByReplacingOccurrencesOfString:@"-" withString:@""] rangeOfString:uuid].location == NSNotFound)
         return [report stringByAppendingString:@"\nCRASH symbolication=skipped_other_build"];
 
     NSCharacterSet *whitespace = [NSCharacterSet whitespaceCharacterSet];
     NSMutableArray *lines = [[NSMutableArray alloc] init];
-    NSUInteger resolved = 0;
     for (NSString *line in [report componentsSeparatedByString:@"\n"])
     {
         NSMutableArray *fields = [[NSMutableArray alloc] init];
@@ -246,21 +268,12 @@ static NSString *TGCrashSymbolicateReport(NSString *report)
             char *end = NULL;
             unsigned long long offset = strtoull([offsetField UTF8String], &end, 10);
             if (end != NULL && *end == 0 && offset != 0)
-            {
-                Dl_info info;
-                memset(&info, 0, sizeof(info));
-                const void *address = (const uint8_t *)header + offset;
-                if (dladdr(address, &info) != 0 && info.dli_sname != NULL && info.dli_fbase == (void *)header)
-                {
-                    resolvedLine = [[NSString alloc] initWithFormat:@"%@  %s + %lu", line, info.dli_sname, (unsigned long)((const uint8_t *)address - (const uint8_t *)info.dli_saddr)];
-                    resolved++;
-                }
-            }
+                resolvedLine = [[NSString alloc] initWithFormat:@"%@  Telegram+0x%llx", line, offset];
         }
         [lines addObject:resolvedLine];
     }
-    [lines addObject:[[NSString alloc] initWithFormat:@"CRASH symbolication=on_device resolved_frames=%lu", (unsigned long)resolved]];
-    return [lines componentsJoinedByString:@"\n"];
+    [lines addObject:[[NSString alloc] initWithFormat:@"CRASH executable_uuid=%s", uuidBuffer]];
+    return OGCrashSymbolicatedText([lines componentsJoinedByString:@"\n"]);
 }
 
 static uint64_t TGCrashReportNumber(NSString *text, NSString *name)
@@ -292,6 +305,80 @@ static bool TGCrashSystemTextMatchesProcess(NSString *text, uint64_t pid)
     return false;
 }
 
+static bool TGCrashProcessNameMatches(id name)
+{
+    return [name isEqual:@"Telegram"] || [name isEqual:@"Telegram.real"] || [name isEqual:@"Onegram"];
+}
+
+static id TGCrashObjectOfClass(id container, NSString *key, Class expected)
+{
+    id value = [container isKindOfClass:[NSDictionary class]] ? [container objectForKey:key] : nil;
+    return [value isKindOfClass:expected] ? value : nil;
+}
+
+static NSString *TGCrashStructuredReport(NSDictionary *json, uint64_t pid)
+{
+    if ([TGCrashObjectOfClass(json, @"pid", [NSNumber class]) unsignedLongLongValue] != pid || !TGCrashProcessNameMatches([json objectForKey:@"procName"]))
+        return nil;
+    NSMutableDictionary *details = [[NSMutableDictionary alloc] init];
+    for (NSString *key in @[@"exception", @"termination", @"asi", @"lastExceptionBacktrace", @"captureTime", @"procRole", @"faultingThread"])
+    {
+        id value = [json objectForKey:key];
+        if (value != nil)
+            [details setObject:value forKey:key];
+    }
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:details options:NSJSONWritingPrettyPrinted error:nil];
+    NSMutableString *report = [[NSMutableString alloc] initWithString:[[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] ?: @""];
+    NSArray *images = TGCrashObjectOfClass(json, @"usedImages", [NSArray class]);
+    NSArray *threads = TGCrashObjectOfClass(json, @"threads", [NSArray class]);
+    NSNumber *faultingThread = TGCrashObjectOfClass(json, @"faultingThread", [NSNumber class]);
+    [threads enumerateObjectsUsingBlock:^(id thread, NSUInteger index, __unused BOOL *stop)
+    {
+        [report appendFormat:@"\nThread %lu%@ name=%@ queue=%@\n", (unsigned long)index, faultingThread != nil && faultingThread.unsignedIntegerValue == index ? @" crashed" : @"", TGCrashObjectOfClass(thread, @"name", [NSString class]) ?: @"", TGCrashObjectOfClass(thread, @"queue", [NSString class]) ?: @""];
+        for (id frame in TGCrashObjectOfClass(thread, @"frames", [NSArray class]))
+        {
+            NSNumber *imageIndex = TGCrashObjectOfClass(frame, @"imageIndex", [NSNumber class]);
+            NSNumber *offset = TGCrashObjectOfClass(frame, @"imageOffset", [NSNumber class]);
+            id image = imageIndex != nil && imageIndex.unsignedIntegerValue < images.count ? [images objectAtIndex:imageIndex.unsignedIntegerValue] : nil;
+            [report appendFormat:@"%@+0x%llx %@\n", TGCrashObjectOfClass(image, @"name", [NSString class]) ?: @"?", [offset unsignedLongLongValue], TGCrashObjectOfClass(frame, @"symbol", [NSString class]) ?: @""];
+        }
+    }];
+    for (id image in images)
+        [report appendFormat:@"%@ 0x%llx slide=0x0 uuid=%@\n", TGCrashObjectOfClass(image, @"name", [NSString class]) ?: @"?", [TGCrashObjectOfClass(image, @"base", [NSNumber class]) unsignedLongLongValue], [TGCrashObjectOfClass(image, @"uuid", [NSString class]) lowercaseString] ?: @""];
+    return OGCrashSymbolicatedText(report);
+}
+
+static NSString *TGCrashLegacyMemoryReport(NSString *contents, NSString *executableIdentifier)
+{
+    if (executableIdentifier.length == 0)
+        return nil;
+    NSArray *lines = [contents componentsSeparatedByString:@"\n"];
+    NSUInteger matched = NSNotFound;
+    for (NSUInteger index = 0; index < lines.count && matched == NSNotFound; index++)
+    {
+        NSString *line = [[[lines objectAtIndex:index] lowercaseString] stringByReplacingOccurrencesOfString:@"-" withString:@""];
+        if ([line rangeOfString:executableIdentifier].location != NSNotFound)
+            matched = index;
+    }
+    if (matched == NSNotFound)
+        return nil;
+    NSMutableArray *excerpt = [[NSMutableArray alloc] initWithArray:[lines subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)24, lines.count))]];
+    if (matched >= excerpt.count)
+        [excerpt addObject:[lines objectAtIndex:matched]];
+    return [excerpt componentsJoinedByString:@"\n"];
+}
+
+static NSString *TGCrashReportValue(NSString *text, NSString *name)
+{
+    NSString *prefix = [NSString stringWithFormat:@"CRASH %@=", name];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"])
+    {
+        if ([line hasPrefix:prefix])
+            return [line substringFromIndex:prefix.length];
+    }
+    return nil;
+}
+
 static NSString *TGCrashSystemReport(NSString *text)
 {
     uint64_t pid = TGCrashReportNumber(text, @"session_pid");
@@ -301,7 +388,9 @@ static NSString *TGCrashSystemReport(NSString *text)
     uint64_t sampled = TGCrashReportNumber(text, @"memory_sample_time");
     if (pid == 0 || started == 0 || sampled == 0)
         return @"CRASH system_report_status=missing_session_identity\n";
-    NSArray *directories = @[@"/var/mobile/Library/Logs/CrashReporter", @"/var/mobile/Library/Logs/CrashReporter/Retired", [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/CrashReporter"]];
+    NSString *executableIdentifier = [[TGCrashReportValue(text, @"executable_uuid") lowercaseString] stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    NSMutableArray *unmatchedNames = [[NSMutableArray alloc] init];
+    NSArray *directories = @[@"/var/mobile/Library/Logs/CrashReporter", @"/var/mobile/Library/Logs/CrashReporter/Retired", @"/Library/Logs/CrashReporter", [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/CrashReporter"]];
     bool readable = false;
     NSUInteger inspected = 0;
     for (NSString *directory in directories)
@@ -327,9 +416,12 @@ static NSString *TGCrashSystemReport(NSString *text)
                 continue;
             if (++inspected > 64)
                 return @"CRASH system_report_status=search_limit_reached\n";
-            NSString *contents = TGCrashReadText(path, 1024 * 1024, TGCrashReadComplete);
+            NSString *contents = TGCrashReadText(path, 4 * 1024 * 1024, TGCrashReadComplete);
             if (contents.length == 0)
+            {
+                [unmatchedNames addObject:[name stringByAppendingString:@"(unreadable)"]];
                 continue;
+            }
             if (TGCrashSystemTextMatchesProcess(contents, pid))
                 return [NSString stringWithFormat:@"CRASH system_report_status=matched_pid_and_time\nCRASH system_report-begin %@\n%@\nCRASH system_report-end\n", name, TGCrashSymbolicateReport(TGCrashReadReport(path)) ?: @"unreadable"];
             NSData *data = [contents dataUsingEncoding:NSUTF8StringEncoding];
@@ -344,7 +436,18 @@ static NSString *TGCrashSystemReport(NSString *text)
                 }
             }
             if (![json isKindOfClass:[NSDictionary class]])
+            {
+                bool isMemoryReport = [lower hasPrefix:@"jetsam"] || [lower hasPrefix:@"lowmemory"];
+                NSString *excerpt = isMemoryReport ? TGCrashLegacyMemoryReport(contents, executableIdentifier) : nil;
+                if (excerpt != nil)
+                    return [NSString stringWithFormat:@"CRASH system_report_status=matched_executable_and_time\nCRASH system_report-begin %@\n%@\nCRASH system_report-end\n", name, excerpt];
+                [unmatchedNames addObject:name];
                 continue;
+            }
+            NSString *structuredReport = TGCrashStructuredReport(json, pid);
+            if (structuredReport != nil)
+                return [NSString stringWithFormat:@"CRASH system_report_status=matched_pid_and_time\nCRASH system_report-begin %@\n%@\nCRASH system_report-end\n", name, structuredReport];
+            [unmatchedNames addObject:name];
             id processes = [json objectForKey:@"processes"];
             if (![processes isKindOfClass:[NSArray class]])
                 continue;
@@ -354,10 +457,10 @@ static NSString *TGCrashSystemReport(NSString *text)
                     continue;
                 id processId = [process objectForKey:@"pid"];
                 id processName = [process objectForKey:@"name"];
-                if (![processId isKindOfClass:[NSNumber class]] || [processId unsignedLongLongValue] != pid || (![processName isEqual:@"Telegram"] && ![processName isEqual:@"Telegram.real"] && ![processName isEqual:@"Onegram"]))
+                if (![processId isKindOfClass:[NSNumber class]] || [processId unsignedLongLongValue] != pid || !TGCrashProcessNameMatches(processName))
                     continue;
                 NSMutableDictionary *details = [[NSMutableDictionary alloc] initWithObjectsAndKeys:process, @"process", nil];
-                for (NSString *key in @[@"pageSize", @"memoryStatus", @"reason", @"date", @"bug_type", @"os_version"])
+                for (NSString *key in @[@"pageSize", @"memoryStatus", @"memoryPages", @"largestProcess", @"reason", @"date", @"bug_type", @"os_version"])
                 {
                     id value = [json objectForKey:key];
                     if (value != nil)
@@ -372,7 +475,9 @@ static NSString *TGCrashSystemReport(NSString *text)
             }
         }
     }
-    return readable ? @"CRASH system_report_status=no_matching_readable_report\n" : @"CRASH system_report_status=not_accessible\n";
+    if (!readable)
+        return @"CRASH system_report_status=not_accessible\n";
+    return [NSString stringWithFormat:@"CRASH system_report_status=no_matching_readable_report\nCRASH system_reports_in_period=%@\n", unmatchedNames.count == 0 ? @"none" : [unmatchedNames componentsJoinedByString:@","]];
 }
 
 static void TGCrashSampleSystemMemory(void)
@@ -503,6 +608,14 @@ static void TGCrashSampleMemory(void)
         TGCrashSession.virtualBytes = info.virtual_size;
         TGCrashSession.peakResidentBytes = MAX(TGCrashSession.peakResidentBytes, TGCrashSession.residentBytes);
     }
+#ifdef TASK_VM_INFO
+    task_vm_info_data_t virtualMemory;
+    mach_msg_type_number_t virtualMemoryCount = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&virtualMemory, &virtualMemoryCount) == KERN_SUCCESS && virtualMemoryCount >= TASK_VM_INFO_REV1_COUNT)
+        TGCrashSession.footprintBytes = virtualMemory.phys_footprint;
+#endif
+    if (TGCrashAvailableMemory != NULL)
+        TGCrashSession.availableBytes = TGCrashAvailableMemory();
     malloc_statistics_t heap;
     memset(&heap, 0, sizeof(heap));
     malloc_zone_statistics(NULL, &heap);
@@ -517,6 +630,20 @@ static void TGCrashSampleMemory(void)
     }
 }
 
+static UIViewController *TGCrashOverlayController(void)
+{
+    UIWindow *mainWindow = TGAppDelegateInstance.rootController.view.window;
+    for (UIWindow *window in [[UIApplication sharedApplication].windows reverseObjectEnumerator])
+    {
+        if (window == mainWindow || window.hidden || ![window respondsToSelector:@selector(rootViewController)])
+            continue;
+        UIViewController *controller = window.rootViewController;
+        if (controller != nil && ![NSStringFromClass([window class]) hasPrefix:@"UI"] && ![NSStringFromClass([controller class]) hasPrefix:@"UI"])
+            return controller;
+    }
+    return nil;
+}
+
 static NSString *TGCrashVisibleController(void)
 {
     UIViewController *controller = TGAppDelegateInstance.rootController;
@@ -527,11 +654,31 @@ static NSString *TGCrashVisibleController(void)
             next = [(UINavigationController *)controller visibleViewController];
         if (next == nil && [controller isKindOfClass:[UITabBarController class]])
             next = [(UITabBarController *)controller selectedViewController];
+        if (next == nil && [controller isKindOfClass:[TGRootController class]])
+            next = [[(TGRootController *)controller viewControllers] lastObject];
         if (next == nil || next == controller)
             break;
         controller = next;
     }
-    return controller == nil ? @"unavailable" : NSStringFromClass([controller class]);
+    if (controller == nil)
+        return @"unavailable";
+    NSString *name = NSStringFromClass([controller class]);
+    UIViewController *overlay = TGCrashOverlayController();
+    return overlay == nil ? name : [NSString stringWithFormat:@"%@/%@", name, NSStringFromClass([overlay class])];
+}
+
+static NSString *TGCrashTerminationCause(const OGCrashSessionRecord *record)
+{
+    uint64_t lastSeen = MAX(record->sampledAt, record->lastActiveAt);
+    if (strcmp(record->lifecycle, "exit_called") == 0)
+        return @"process_called_exit";
+    if (record->mainThreadDelayMilliseconds >= TGCrashBlockedMainThreadMilliseconds)
+        return @"main_thread_blocked";
+    if (record->lastWarningAt != 0 && record->lastWarningAt + TGCrashMemoryPressureWindowSeconds >= lastSeen)
+        return @"memory_pressure";
+    if (record->availableBytes != 0 && record->availableBytes < TGCrashAvailableMemoryThreshold)
+        return @"memory_limit_almost_reached";
+    return @"unavailable";
 }
 
 static NSString *TGCrashSessionHistoryDescription(const OGCrashSessionRecord *record)
@@ -551,7 +698,7 @@ static NSString *TGCrashSessionHistoryDescription(const OGCrashSessionRecord *re
 static NSString *TGCrashSessionDescription(const OGCrashSessionRecord *record)
 {
     return [[NSString stringWithFormat:@"CRASH session_started=%llu\nCRASH last_foreground_activity=%llu\nCRASH memory_warnings=%u\nCRASH last_memory_warning=%llu\nCRASH resident_bytes=%llu\nCRASH virtual_bytes=%llu\nCRASH peak_sampled_resident_bytes=%llu\nCRASH memory_sample_time=%llu\nCRASH memory_sample_count=%llu\nCRASH memory_sample_result=%d\nCRASH memory_sample_valid=%d\nCRASH main_thread_delay_ms=%llu\nCRASH maximum_main_thread_delay_ms=%llu\nCRASH session_pid=%llu\nCRASH executable_uuid=%s\nCRASH system_build=%s\nCRASH last_screen=%s\nCRASH lifecycle=%s\n",
-        record->startedAt, record->lastActiveAt, record->memoryWarnings, record->lastWarningAt, record->residentBytes, record->virtualBytes, record->peakResidentBytes, record->sampledAt, record->sampleCount, record->memorySampleResult, record->sampleCount != 0 && record->memorySampleResult == KERN_SUCCESS, record->mainThreadDelayMilliseconds, record->maximumMainThreadDelayMilliseconds, record->processId, record->executableUUID, record->systemBuild, record->visibleController, record->lifecycle] stringByAppendingFormat:@"CRASH heap_bytes=%llu\nCRASH peak_heap_bytes=%llu\nCRASH physical_memory_bytes=%llu\nCRASH system_free_bytes=%llu\nCRASH system_inactive_bytes=%llu\nCRASH system_wired_bytes=%llu\nCRASH system_sample_result=%d\n%@", record->heapBytes, record->peakHeapBytes, record->physicalMemoryBytes, record->systemFreeBytes, record->systemInactiveBytes, record->systemWiredBytes, record->systemSampleResult, TGCrashSessionHistoryDescription(record)];
+        record->startedAt, record->lastActiveAt, record->memoryWarnings, record->lastWarningAt, record->residentBytes, record->virtualBytes, record->peakResidentBytes, record->sampledAt, record->sampleCount, record->memorySampleResult, record->sampleCount != 0 && record->memorySampleResult == KERN_SUCCESS, record->mainThreadDelayMilliseconds, record->maximumMainThreadDelayMilliseconds, record->processId, record->executableUUID, record->systemBuild, record->visibleController, record->lifecycle] stringByAppendingFormat:@"CRASH heap_bytes=%llu\nCRASH peak_heap_bytes=%llu\nCRASH physical_memory_bytes=%llu\nCRASH system_free_bytes=%llu\nCRASH system_inactive_bytes=%llu\nCRASH system_wired_bytes=%llu\nCRASH system_sample_result=%d\nCRASH footprint_bytes=%llu\nCRASH available_bytes=%llu\n%@", record->heapBytes, record->peakHeapBytes, record->physicalMemoryBytes, record->systemFreeBytes, record->systemInactiveBytes, record->systemWiredBytes, record->systemSampleResult, record->footprintBytes, record->availableBytes, TGCrashSessionHistoryDescription(record)];
 }
 
 @interface TGCrashReport : NSObject
@@ -667,6 +814,8 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
     uint64_t bootTime = TGCrashSystemBootTime();
     if (bootTime != 0 && bootTime > lastSeen)
         return true;
+    if (previous->lastWarningAt != 0 && previous->lastWarningAt + TGCrashMemoryPressureWindowSeconds >= lastSeen)
+        return false;
     uint64_t homeScreenStartTime = TGCrashHomeScreenStartTime();
     return homeScreenStartTime != 0 && homeScreenStartTime > lastSeen;
 }
@@ -701,7 +850,7 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
     NSMutableString *text = [[NSMutableString alloc] init];
     if ([[attributes objectForKey:NSFileSize] unsignedLongLongValue] == 0)
     {
-        [text appendFormat:@"Onegram %s (%s) %s\niOS %s, %s\nCRASH type=unexpected_termination\nCRASH cause=unavailable\nCRASH stack_status=not_captured\n", previous.appVersion, previous.appBuild, previous.architecture, previous.systemVersion, previous.machine];
+        [text appendFormat:@"Onegram %s (%s) %s\niOS %s, %s\nCRASH type=unexpected_termination\nCRASH cause=%@\nCRASH cause_basis=last_session_sample\nCRASH stack_status=not_captured\n", previous.appVersion, previous.appBuild, previous.architecture, previous.systemVersion, previous.machine, TGCrashTerminationCause(&previous)];
         NSString *breadcrumbs = TGCrashReadText(TGIOS6PreviousDiagnosticBreadcrumbPath(), 256 * 1024, TGCrashReadTail);
         [text appendFormat:@"CRASH previous_context-begin\n%@\nCRASH previous_context-end\n", breadcrumbs ?: @"unavailable"];
     }
@@ -742,6 +891,8 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
                 return;
             memcpy(TGCrashSessionPath, filePath, strlen(filePath) + 1);
             TGCrashSessionRecovered = [self recoverPreviousSession];
+            TGCrashAvailableMemory = (size_t (*)(void))dlsym(RTLD_DEFAULT, "os_proc_available_memory");
+            atexit(TGCrashProcessWillExit);
             TGCrashSessionQueue = dispatch_queue_create("org.onegram.crash-session", DISPATCH_QUEUE_SERIAL);
             memset(&TGCrashSession, 0, sizeof(TGCrashSession));
             TGCrashSession.signature = OG_CRASH_SESSION_SIGNATURE;
@@ -805,15 +956,22 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
                         return;
                     TGCrashSampleMemory();
                     OGCrashSessionWrite(TGCrashSessionPath, &TGCrashSession);
-                    if (TGCrashSession.sampledAt - TGCrashSessionLastLog >= 30 || TGCrashSession.mainThreadDelayMilliseconds >= 5000)
+                    if (TGCrashSession.sampledAt - TGCrashSessionLastLog >= 30 || TGCrashSession.mainThreadDelayMilliseconds >= TGCrashBlockedMainThreadMilliseconds)
                     {
                         TGCrashSessionLastLog = TGCrashSession.sampledAt;
-                        TGDiagnosticLog(@"IOS6 SESSION sample resident=%llu peak=%llu heap=%llu system_free=%llu memory_result=%d main_delay_ms=%llu screen=%s state=%s", TGCrashSession.residentBytes, TGCrashSession.peakResidentBytes, TGCrashSession.heapBytes, TGCrashSession.systemFreeBytes, TGCrashSession.memorySampleResult, TGCrashSession.mainThreadDelayMilliseconds, TGCrashSession.visibleController, TGCrashSession.lifecycle);
+                        TGDiagnosticLog(@"IOS6 SESSION sample resident=%llu peak=%llu heap=%llu footprint=%llu available=%llu system_free=%llu memory_result=%d main_delay_ms=%llu screen=%s state=%s", TGCrashSession.residentBytes, TGCrashSession.peakResidentBytes, TGCrashSession.heapBytes, TGCrashSession.footprintBytes, TGCrashSession.availableBytes, TGCrashSession.systemFreeBytes, TGCrashSession.memorySampleResult, TGCrashSession.mainThreadDelayMilliseconds, TGCrashSession.visibleController, TGCrashSession.lifecycle);
                     }
                     if (TGCrashSession.memorySampleResult == KERN_SUCCESS && TGCrashSession.residentBytes >= TGCrashSessionMemoryMapResident + 24 * 1024 * 1024)
                     {
                         TGCrashSessionMemoryMapResident = TGCrashSession.residentBytes;
                         TGCrashLogMemoryMap("growth");
+                    }
+                    uint64_t previousHeap = TGCrashSessionPreviousHeap;
+                    TGCrashSessionPreviousHeap = TGCrashSession.heapBytes;
+                    if (previousHeap != 0 && TGCrashSession.heapBytes >= previousHeap + TGCrashSessionHeapGrowthThreshold && TGCrashSessionHeapGrowthDumps < TGCrashSessionMaximumHeapGrowthDumps)
+                    {
+                        TGCrashSessionHeapGrowthDumps++;
+                        TGCrashLogThreadStacks([NSString stringWithFormat:@"heap_growth from=%llu to=%llu screen=%s state=%s", previousHeap, TGCrashSession.heapBytes, TGCrashSession.visibleController, TGCrashSession.lifecycle]);
                     }
                     if (TGCrashSessionProbePending)
                     {
@@ -916,6 +1074,37 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
 + (void)prepareForExpectedTermination
 {
     [self applicationLeftForeground:nil];
+}
+
++ (void)recordTouchesInEvent:(UIEvent *)event
+{
+    for (UITouch *touch in [event allTouches])
+    {
+        if (touch.phase != UITouchPhaseEnded)
+            continue;
+        UIView *view = touch.view;
+        NSString *viewName = view == nil ? @"none" : NSStringFromClass([view class]);
+        if ([viewName hasPrefix:@"UIK"])
+            continue;
+        UIView *container = view.superview;
+        while (container != nil && ([NSStringFromClass([container class]) hasPrefix:@"UI"] || [NSStringFromClass([container class]) hasPrefix:@"_UI"]))
+            container = container.superview;
+        TGDiagnosticLog(@"IOS6 TOUCH view=%@ container=%@ screen=%@", viewName, container == nil ? @"none" : NSStringFromClass([container class]), TGCrashVisibleController());
+    }
+}
+
++ (void)recordAction:(SEL)action target:(id)target sender:(id)sender
+{
+    static SEL previousAction = NULL;
+    static CFAbsoluteTime previousTime = 0.0;
+    NSString *senderName = sender == nil ? @"none" : NSStringFromClass([sender class]);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    bool isRepeated = action == previousAction && now - previousTime < TGCrashRepeatedActionInterval;
+    if (action == NULL || isRepeated || [senderName hasPrefix:@"UIK"])
+        return;
+    previousAction = action;
+    previousTime = now;
+    TGDiagnosticLog(@"IOS6 ACTION selector=%@ target=%@ sender=%@", NSStringFromSelector(action), target == nil ? @"responder_chain" : NSStringFromClass([target class]), senderName);
 }
 
 + (void)memoryWarningReceived:(NSNotification *)__unused notification
@@ -1128,6 +1317,11 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
     [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
++ (int64_t)developerUserId
+{
+    return TGCrashReportDeveloperUserId;
+}
+
 + (SSignal *)developerUser
 {
     TLRPCcontacts_resolveUsername$contacts_resolveUsername *resolveUsername = [[TLRPCcontacts_resolveUsername$contacts_resolveUsername alloc] init];
@@ -1149,13 +1343,17 @@ static NSString *TGCrashReportFileIdentity(NSDictionary *attributes)
 
 + (SSignal *)sendReport:(TGCrashReport *)report
 {
-    NSData *data = [report.text dataUsingEncoding:NSUTF8StringEncoding];
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
     formatter.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
     formatter.dateFormat = @"yyyyMMdd-HHmmss";
     NSString *version = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0";
     NSString *fileName = [[NSString alloc] initWithFormat:@"onegram-%@-%@-crash-%@.txt", version, TGCrashReportArchitecture(), [formatter stringFromDate:report.newestDate ?: [NSDate date]]];
+    return [self sendText:report.text fileName:fileName];
+}
 
++ (SSignal *)sendText:(NSString *)text fileName:(NSString *)fileName
+{
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     return [[self developerUser] mapToSignal:^SSignal *(TGUser *user)
     {
         TGDocumentMediaAttachment *documentAttachment = [[TGDocumentMediaAttachment alloc] init];

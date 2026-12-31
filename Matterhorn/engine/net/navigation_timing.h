@@ -1,5 +1,6 @@
 #pragma once
 
+#include "net/http_transaction.h"
 #include "platform/clock.h"
 
 namespace mh::net {
@@ -7,6 +8,11 @@ namespace mh::net {
 struct NavigationTiming {
     u64 start { platform::monotonicMicroseconds() };
     double timeOrigin { platform::wallClockMilliseconds() };
+    u64 fetchStart { 0 };
+    u64 requestStart { 0 };
+    u64 encodedSize { 0 };
+    u64 decodedSize { 0 };
+    HttpProtocol protocol { HttpProtocol::None };
     u64 responseStart { 0 };
     u64 responseEnd { 0 };
     u64 interactive { 0 };

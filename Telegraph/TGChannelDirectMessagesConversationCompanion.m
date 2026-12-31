@@ -388,6 +388,11 @@ static TGChannelDirectMessagesConversationCompanion *TGChannelDirectMessagesReso
     return [TGChannelDirectMessagesSignals broadcastChannelForMonoforum:monoforum].sendPaidMessagesStars;
 }
 
+- (int64_t)pinnedMessagesThreadPeerId
+{
+    return _threadPeerId;
+}
+
 - (SSignal *)pinnedMessagesSignal
 {
     int64_t threadPeerId = _threadPeerId;

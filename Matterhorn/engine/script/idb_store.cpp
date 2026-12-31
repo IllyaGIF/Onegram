@@ -5,13 +5,12 @@
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "platform/trace.h"
+#include "script/private_storage.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <mbedtls/sha256.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/file.h>
 #include <unistd.h>
 
 namespace mh::script {
@@ -38,13 +37,13 @@ bool hashName(StringView name, char (&hash)[65])
     return true;
 }
 
-bool storePath(const char* profile, StringView origin, char* result, usize capacity, bool webStorage, bool createDirectory = true)
+bool storePath(const char* profile, StringView origin, char* result, usize capacity, bool webStorage)
 {
     if (!profile || !profile[0] || origin == "null")
         return false;
     char directory[700];
     int length = snprintf(directory, sizeof(directory), "%s/%s", profile, webStorage ? "web-storage" : "indexeddb");
-    if (length < 0 || static_cast<usize>(length) >= sizeof(directory) || (createDirectory && !platform::makeDirectory(directory)))
+    if (length < 0 || static_cast<usize>(length) >= sizeof(directory) || !makeStorageDirectory(directory))
         return false;
     char hash[65];
     if (!hashName(origin, hash))
@@ -62,18 +61,6 @@ bool connectionPath(const char* profile, StringView origin, StringView database,
     return length >= 0 && static_cast<usize>(length) < sizeof(result);
 }
 
-int tryLockFile(const char* path, bool shared)
-{
-    int descriptor = open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
-    if (descriptor < 0)
-        return -2;
-    if (flock(descriptor, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) == 0)
-        return descriptor;
-    int status = errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
-    close(descriptor);
-    return status;
-}
-
 class StoreLock {
 public:
     StoreLock() = default;
@@ -86,14 +73,13 @@ public:
         int length = snprintf(name, sizeof(name), "%s.lock", path);
         if (length < 0 || static_cast<usize>(length) >= sizeof(name))
             return false;
-        m_descriptor = tryLockFile(name, false);
+        m_descriptor = tryLockStorageFile(name, false);
         return m_descriptor >= 0;
     }
 
     void release()
     {
-        if (m_descriptor >= 0)
-            close(m_descriptor);
+        unlockStorageFile(m_descriptor);
         m_descriptor = -1;
     }
 
@@ -103,7 +89,7 @@ private:
     int m_descriptor { -1 };
 };
 
-bool readHeader(const char* path, platform::File& file, usize limit, u32& revision, usize& length)
+bool readHeader(const char* path, StorageFile& file, usize limit, u32& revision, usize& length)
 {
     revision = 0;
     length = 0;
@@ -121,8 +107,8 @@ bool readHeader(const char* path, platform::File& file, usize limit, u32& revisi
 }
 
 struct StoreState {
-    platform::File snapshot;
-    platform::File journal;
+    StorageFile snapshot;
+    StorageFile journal;
     char journalPath[820] {};
     u32 snapshotRevision { 0 };
     u32 journalRevision { 0 };
@@ -154,25 +140,29 @@ bool publishStorage(const char* path, u32 revision, const u8* data, usize length
     memcpy(header, kMagic, sizeof(kMagic));
     for (usize index = 0; index < 4; ++index)
         header[sizeof(kMagic) + index] = static_cast<u8>(revision >> (index * 8));
-    return platform::writeFileAtomically(path, header, sizeof(header), data, length);
+    return writeStorageFile(path, header, sizeof(header), data, length);
 }
 
-JSValue readPayload(JSContext* context, const platform::File& file, usize length)
+bool isForeignPayload(js::Context* context, const StorageFile& file, usize length)
 {
-    if (!length)
-        return JS_NewArray(context);
+    u8 start[2];
+    const usize available = min(length, sizeof(start));
+    return available && file.readExactlyAt(kHeaderSize, start, available) && !js::canDeserialize(context, start, available);
+}
+
+js::Value readPayload(js::Context* context, const StorageFile& file, usize length)
+{
+    if (!length || isForeignPayload(context, file, length))
+        return js::newArray(context);
     Vector<u8> bytes;
     if (!file.readExactlyAt(kHeaderSize, bytes.appendUninitialized(length), length))
-        return JS_ThrowInternalError(context, "Unable to read storage data");
-    return JS_ReadObject(context, bytes.data(), length, JS_READ_OBJ_REFERENCE);
+        return js::throwInternalError(context, "Unable to read storage data");
+    return js::deserialize(context, bytes.data(), length);
 }
 
 constexpr u8 kWebStorageMagic[] = { 'M', 'H', 'W', 'S', 1, 0, 0, 0 };
 constexpr usize kWebStorageQuota = 4u << 20;
 constexpr usize kWebStorageEntryCost = 16;
-constexpr usize kWebStorageEventCost = 32;
-constexpr usize kWebStorageEventBytes = 8u << 20;
-constexpr usize kWebStorageEvents = 256;
 constexpr usize kWebStorageIdleAreas = 4;
 constexpr usize kWebStorageLogFloor = 256u << 10;
 constexpr usize kWebStorageRecordHeader = 8;
@@ -298,33 +288,33 @@ struct ByteReader {
 
 class ScriptText {
 public:
-    explicit ScriptText(JSContext* context)
+    explicit ScriptText(js::Context* context)
         : m_context(context)
     {
     }
 
     ~ScriptText()
     {
-        JS_FreeCString(m_context, m_narrow);
-        JS_FreeCStringUTF16(m_context, m_wide);
+        js::freeCString(m_context, m_narrow);
+        js::freeCStringUtf16(m_context, m_wide);
     }
 
     ScriptText(const ScriptText&) = delete;
     ScriptText& operator=(const ScriptText&) = delete;
 
-    bool read(JSValueConst value)
+    bool read(js::Value value)
     {
         size_t length = 0;
-        m_narrow = JS_ToCStringLen(m_context, &length, value);
+        m_narrow = js::toCStringLen(m_context, &length, value);
         if (!m_narrow)
             return false;
         if (isAscii(reinterpret_cast<const u8*>(m_narrow), length)) {
             m_view = textView(m_narrow, static_cast<u32>(length), false);
             return true;
         }
-        JS_FreeCString(m_context, m_narrow);
+        js::freeCString(m_context, m_narrow);
         m_narrow = nullptr;
-        m_wide = JS_ToCStringLenUTF16(m_context, &length, value);
+        m_wide = js::toCStringUtf16(m_context, &length, value);
         if (!m_wide)
             return false;
         m_view = textView(m_wide, static_cast<u32>(length), true);
@@ -334,7 +324,7 @@ public:
     const TextView& view() const { return m_view; }
 
 private:
-    JSContext* m_context;
+    js::Context* m_context;
     const char* m_narrow { nullptr };
     const uint16_t* m_wide { nullptr };
     TextView m_view {};
@@ -377,19 +367,8 @@ struct WebStorageArea {
         Ref<StorageText> value;
     };
 
-    struct Event {
-        u32 sequence;
-        const void* sender;
-        Ref<StorageText> key;
-        Ref<StorageText> oldValue;
-        Ref<StorageText> newValue;
-        Vector<char> url;
-        usize cost;
-    };
-
     Vector<Entry> entries;
     HashMap<TextView, u32, TextViewHash> indices;
-    Vector<Event> events;
     Vector<u8> pending;
     StoreLock lock;
     char path[800] {};
@@ -399,7 +378,6 @@ struct WebStorageArea {
     u64 lastUse { 0 };
     usize snapshotLength { 0 };
     usize size { 0 };
-    usize eventCost { 0 };
     u32 revision { 0 };
     u32 committed { 0 };
     u32 references { 0 };
@@ -408,6 +386,7 @@ struct WebStorageArea {
     bool rewrite { false };
     bool failed { false };
     bool busy { false };
+    bool discarded { false };
 
     bool isClean() const { return !busy && !rewrite && !failed && pending.isEmpty() && committed == revision; }
 };
@@ -538,128 +517,97 @@ void appendRecord(WebStorageArea& area, StorageRecord type, const TextView* key,
     }
 }
 
-void recordEvent(WebStorageArea& area, const void* sender, const Ref<StorageText>& key, const Ref<StorageText>& oldValue,
-    const Ref<StorageText>& newValue, StringView url)
+bool readLength(js::Context* context, js::Value array, int64_t& length)
 {
-    if (!area.persistent)
-        return;
-    WebStorageArea::Event event { area.revision, sender, key, oldValue, newValue, {}, 0 };
-    event.url.append(url.data(), url.length());
-    event.cost = (key ? key->length : 0) + (oldValue ? oldValue->length : 0) + (newValue ? newValue->length : 0) + url.length() + kWebStorageEventCost;
-    area.eventCost += event.cost;
-    area.events.push(move(event));
-    while (area.events.size() > 1 && (area.eventCost > kWebStorageEventBytes || area.events.size() > kWebStorageEvents)) {
-        area.eventCost -= area.events[0].cost;
-        area.events.remove(0);
-    }
-}
-
-JSValue element(JSContext* context, JSValueConst array, u32 index)
-{
-    return JS_GetPropertyUint32(context, array, index);
-}
-
-bool readLength(JSContext* context, JSValueConst array, int64_t& length)
-{
-    if (!JS_IsArray(array)) {
-        JS_ThrowDOMException(context, "UnknownError", "Inconsistent storage data.");
+    if (!js::isArray(array)) {
+        js::throwDOMException(context, "UnknownError", "Inconsistent storage data.");
         return false;
     }
-    return JS_GetLength(context, array, &length) == 0;
+    return js::length(context, array, &length) == 0;
 }
 
-bool migrateEntries(JSContext* context, WebStorageArea& area, JSValueConst data)
+bool migrateEntries(js::Context* context, WebStorageArea& area, js::Value data)
 {
-    JSValue marker = element(context, data, 0);
-    if (JS_IsException(marker))
+    js::Value marker = js::element(context, data, 0);
+    if (js::isException(marker))
         return false;
-    const bool versioned = JS_VALUE_GET_TAG(marker) == JS_TAG_INT && JS_VALUE_GET_INT(marker) == 1;
-    JS_FreeValue(context, marker);
-    JSValue entries = versioned ? element(context, data, 1) : JS_DupValue(context, data);
+    const bool versioned = js::isStrictEqual(context, marker, js::newInt32(context, 1));
+    js::Value entries = versioned ? js::element(context, data, 1) : data;
     int64_t count = 0;
-    bool success = !JS_IsException(entries) && readLength(context, entries, count);
+    bool success = !js::isException(entries) && readLength(context, entries, count);
     for (int64_t index = 0; success && index < count; ++index) {
-        JSValue entry = element(context, entries, static_cast<u32>(index));
-        JSValue key = JS_IsException(entry) ? JS_EXCEPTION : element(context, entry, 0);
-        JSValue value = JS_IsException(key) ? JS_EXCEPTION : element(context, entry, 1);
+        js::Value entry = js::element(context, entries, static_cast<u32>(index));
+        js::Value key = js::isException(entry) ? js::kException : js::element(context, entry, 0);
+        js::Value value = js::isException(key) ? js::kException : js::element(context, entry, 1);
         ScriptText keyText(context), valueText(context);
-        success = !JS_IsException(value) && keyText.read(key) && valueText.read(value);
+        success = !js::isException(value) && keyText.read(key) && valueText.read(value);
         if (success && !storeText(area, keyText.view(), valueText.view())) {
-            JS_ThrowOutOfMemory(context);
+            js::throwOutOfMemory(context);
             success = false;
         }
-        JS_FreeValue(context, value);
-        JS_FreeValue(context, key);
-        JS_FreeValue(context, entry);
     }
-    JS_FreeValue(context, entries);
     return success;
 }
 
-bool migrateJournal(JSContext* context, WebStorageArea& area, JSValueConst changes, u32 base, u32 revision)
+bool migrateJournal(js::Context* context, WebStorageArea& area, js::Value changes, u32 base, u32 revision)
 {
     int64_t count = 0;
     if (!readLength(context, changes, count))
         return false;
     if (count != static_cast<int64_t>(revision - base) || count > 256) {
-        JS_ThrowDOMException(context, "UnknownError", "Inconsistent storage journal.");
+        js::throwDOMException(context, "UnknownError", "Inconsistent storage journal.");
         return false;
     }
     bool success = true;
     for (int64_t index = 0; success && index < count; ++index) {
-        JSValue change = element(context, changes, static_cast<u32>(index));
-        JSValue sequence = JS_IsException(change) ? JS_EXCEPTION : element(context, change, 0);
-        JSValue key = JS_IsException(sequence) ? JS_EXCEPTION : element(context, change, 2);
-        JSValue value = JS_IsException(key) ? JS_EXCEPTION : element(context, change, 3);
+        js::Value change = js::element(context, changes, static_cast<u32>(index));
+        js::Value sequence = js::isException(change) ? js::kException : js::element(context, change, 0);
+        js::Value key = js::isException(sequence) ? js::kException : js::element(context, change, 2);
+        js::Value value = js::isException(key) ? js::kException : js::element(context, change, 3);
         u32 current = 0;
-        success = !JS_IsException(value) && JS_ToUint32(context, &current, sequence) == 0;
-        if (success && (current != base + index + 1 || !JS_IsString(key) || (!JS_IsString(value) && !JS_IsNull(value)))) {
-            JS_ThrowDOMException(context, "UnknownError", "Inconsistent storage journal.");
+        success = !js::isException(value) && js::toUint32(context, &current, sequence) == 0;
+        if (success && (current != base + index + 1 || !js::isString(key) || (!js::isString(value) && !js::isNull(value)))) {
+            js::throwDOMException(context, "UnknownError", "Inconsistent storage journal.");
             success = false;
         }
         ScriptText keyText(context), valueText(context);
-        success = success && keyText.read(key) && (JS_IsNull(value) || valueText.read(value));
-        if (success && JS_IsNull(value)) {
+        success = success && keyText.read(key) && (js::isNull(value) || valueText.read(value));
+        if (success && js::isNull(value)) {
             const u32* existing = area.indices.find(keyText.view());
             if (!existing) {
-                JS_ThrowDOMException(context, "UnknownError", "Inconsistent storage journal.");
+                js::throwDOMException(context, "UnknownError", "Inconsistent storage journal.");
                 success = false;
             } else {
                 eraseEntry(area, *existing);
             }
         } else if (success && !storeText(area, keyText.view(), valueText.view())) {
-            JS_ThrowOutOfMemory(context);
+            js::throwOutOfMemory(context);
             success = false;
         }
-        JS_FreeValue(context, value);
-        JS_FreeValue(context, key);
-        JS_FreeValue(context, sequence);
-        JS_FreeValue(context, change);
     }
     return success;
 }
 
-bool migrateLegacy(JSContext* context, WebStorageArea& area)
+bool migrateLegacy(js::Context* context, WebStorageArea& area)
 {
     StoreState state;
     if (!state.open(area.path, true))
         return false;
     platform::trace::Scope timing("storage.migrate");
-    JSValue snapshot = readPayload(context, state.snapshot, state.snapshotLength);
-    if (JS_IsException(snapshot))
+    js::Value snapshot = readPayload(context, state.snapshot, state.snapshotLength);
+    if (js::isException(snapshot))
         return false;
     bool success = migrateEntries(context, area, snapshot);
-    JS_FreeValue(context, snapshot);
-    if (success && state.journalRevision > state.snapshotRevision) {
-        JSValue changes = readPayload(context, state.journal, state.journalLength);
-        success = !JS_IsException(changes) && migrateJournal(context, area, changes, state.snapshotRevision, state.journalRevision);
-        JS_FreeValue(context, changes);
+    const bool foreign = isForeignPayload(context, state.snapshot, state.snapshotLength) || isForeignPayload(context, state.journal, state.journalLength);
+    if (success && !foreign && state.journalRevision > state.snapshotRevision) {
+        js::Value changes = readPayload(context, state.journal, state.journalLength);
+        success = !js::isException(changes) && migrateJournal(context, area, changes, state.snapshotRevision, state.journalRevision);
     }
     area.revision = state.revision();
     return success;
 }
 
-bool loadArea(JSContext* context, WebStorageArea& area)
+bool loadArea(js::Context* context, WebStorageArea& area)
 {
     platform::trace::Scope timing("storage.read");
     clearEntries(area);
@@ -731,6 +679,56 @@ bool appendLog(WebStorageArea& area, const Vector<u8>& records)
     return true;
 }
 
+bool isUnchanged(const WebStorageArea& area, WebStorageCommand command, const TextView& key, const TextView& value)
+{
+    if (command == WebStorageCommand::Clear)
+        return area.entries.isEmpty();
+    const u32* index = area.indices.find(key);
+    if (command == WebStorageCommand::Remove)
+        return !index;
+    return index && area.entries[*index].value->view() == value;
+}
+
+StorageStatus applyChange(WebStorageArea& area, WebStorageCommand command, const TextView& key, const TextView& value,
+    Ref<StorageText>& previous)
+{
+    const u32* index = command == WebStorageCommand::Clear ? nullptr : area.indices.find(key);
+    if (command == WebStorageCommand::Set) {
+        if (index && area.entries[*index].value->view() == value)
+            return StorageStatus::Unchanged;
+        const usize existing = index ? entryCost(*area.entries[*index].key, *area.entries[*index].value) : 0;
+        const usize cost = static_cast<usize>(key.length) + value.length + kWebStorageEntryCost;
+        if (area.size - existing + cost > kWebStorageQuota)
+            return StorageStatus::Quota;
+        auto storedKey = index ? area.entries[*index].key : StorageText::create(key);
+        auto storedValue = StorageText::create(value);
+        if (!storedKey || !storedValue)
+            return StorageStatus::OutOfMemory;
+        if (index)
+            previous = area.entries[*index].value;
+        ++area.revision;
+        appendRecord(area, StorageRecord::Set, &key, &value);
+        storeEntry(area, move(storedKey), move(storedValue));
+        return StorageStatus::Changed;
+    }
+    if (command == WebStorageCommand::Remove) {
+        if (!index)
+            return StorageStatus::Unchanged;
+        const u32 position = *index;
+        previous = area.entries[position].value;
+        ++area.revision;
+        appendRecord(area, StorageRecord::Remove, &key, nullptr);
+        eraseEntry(area, position);
+        return StorageStatus::Changed;
+    }
+    if (area.entries.isEmpty())
+        return StorageStatus::Unchanged;
+    ++area.revision;
+    appendRecord(area, StorageRecord::Clear, nullptr, nullptr);
+    clearEntries(area);
+    return StorageStatus::Changed;
+}
+
 class WebStorageAreas {
 public:
     ~WebStorageAreas()
@@ -751,7 +749,7 @@ public:
 
     platform::Mutex& mutex() { return m_mutex; }
 
-    WebStorageArea* acquire(JSContext* context, const char* path, bool load)
+    WebStorageArea* acquire(js::Context* context, const char* path)
     {
         {
             platform::MutexLocker locker(m_mutex);
@@ -760,9 +758,14 @@ public:
                 return area;
             }
         }
-        if (!load)
-            return nullptr;
         auto* area = create();
+        if (isPrivatePath(path)) {
+            memcpy(area->path, path, strlen(path) + 1);
+            area->references = 1;
+            platform::MutexLocker locker(m_mutex);
+            m_areas.push(area);
+            return area;
+        }
         area->persistent = true;
         const int logLength = snprintf(area->logPath, sizeof(area->logPath), "%s.log", path);
         const int legacyLength = snprintf(area->legacyPath, sizeof(area->legacyPath), "%s.changes", path);
@@ -796,7 +799,26 @@ public:
         platform::MutexLocker locker(m_mutex);
         --area->references;
         area->lastUse = ++m_clock;
+        if (area->discarded && !area->references) {
+            destroy(area);
+            return;
+        }
         evictIdle();
+    }
+
+    void discard(const char* profile)
+    {
+        platform::MutexLocker locker(m_mutex);
+        const usize length = strlen(profile);
+        for (usize index = m_areas.size(); index; --index) {
+            WebStorageArea* area = m_areas[index - 1];
+            if (strncmp(area->path, profile, length) || area->path[length] != '/')
+                continue;
+            m_areas.removeUnordered(index - 1);
+            area->discarded = true;
+            if (!area->references)
+                destroy(area);
+        }
     }
 
     StorageStatus prepareWrite(WebStorageArea& area)
@@ -815,6 +837,23 @@ public:
 
     void wake() { m_wake.signal(); }
 
+    void clearLoaded(const char* directory, Vector<Vector<char>>& names)
+    {
+        platform::MutexLocker locker(m_mutex);
+        const usize length = strlen(directory);
+        for (WebStorageArea* area : m_areas) {
+            if (strncmp(area->path, directory, length) || area->path[length] != '/')
+                continue;
+            Vector<char> name;
+            name.append(area->path + length + 1, strlen(area->path + length + 1));
+            names.push(move(name));
+            Ref<StorageText> previous;
+            if (!isUnchanged(*area, WebStorageCommand::Clear, {}, {}) && prepareWrite(*area) == StorageStatus::Changed)
+                applyChange(*area, WebStorageCommand::Clear, {}, {}, previous);
+        }
+        m_wake.signal();
+    }
+
     bool flush(const char* profile)
     {
         platform::MutexLocker locker(m_mutex);
@@ -824,7 +863,7 @@ public:
         for (WebStorageArea* area : m_areas) {
             if (profile && (strncmp(area->path, profile, length) || area->path[length] != '/'))
                 continue;
-            if (area->committed >= area->revision)
+            if (!area->persistent || area->committed >= area->revision)
                 continue;
             area->failed = false;
             ++area->references;
@@ -879,7 +918,7 @@ private:
             usize oldest = m_areas.size();
             for (usize index = 0; index < m_areas.size(); ++index) {
                 const WebStorageArea* area = m_areas[index];
-                if (area->references || !area->isClean())
+                if (area->references || !area->persistent || !area->isClean())
                     continue;
                 ++idle;
                 if (oldest == m_areas.size() || area->lastUse < m_areas[oldest]->lastUse)
@@ -969,83 +1008,29 @@ private:
 
 WebStorageAreas webStorageAreas;
 
-JSValue textValue(JSContext* context, const StorageText* text)
+js::Value textValue(js::Context* context, const StorageText* text)
 {
     if (!text)
-        return JS_NULL;
+        return js::kNull;
     if (text->wide)
-        return JS_NewStringUTF16(context, reinterpret_cast<const uint16_t*>(text + 1), text->length);
-    return JS_NewStringLen(context, reinterpret_cast<const char*>(text + 1), text->length);
+        return js::newStringUtf16(context, reinterpret_cast<const uint16_t*>(text + 1), text->length);
+    return js::newStringLen(context, reinterpret_cast<const char*>(text + 1), text->length);
 }
 
-bool isUnchanged(const WebStorageArea& area, WebStorageCommand command, const TextView& key, const TextView& value)
-{
-    if (command == WebStorageCommand::Clear)
-        return area.entries.isEmpty();
-    const u32* index = area.indices.find(key);
-    if (command == WebStorageCommand::Remove)
-        return !index;
-    return index && area.entries[*index].value->view() == value;
-}
-
-StorageStatus applyChange(WebStorageArea& area, WebStorageCommand command, const TextView& key, const TextView& value,
-    const void* sender, StringView url, Ref<StorageText>& previous)
-{
-    const u32* index = command == WebStorageCommand::Clear ? nullptr : area.indices.find(key);
-    if (command == WebStorageCommand::Set) {
-        if (index && area.entries[*index].value->view() == value)
-            return StorageStatus::Unchanged;
-        const usize existing = index ? entryCost(*area.entries[*index].key, *area.entries[*index].value) : 0;
-        const usize cost = static_cast<usize>(key.length) + value.length + kWebStorageEntryCost;
-        if (area.size - existing + cost > kWebStorageQuota)
-            return StorageStatus::Quota;
-        auto storedKey = index ? area.entries[*index].key : StorageText::create(key);
-        auto storedValue = StorageText::create(value);
-        if (!storedKey || !storedValue)
-            return StorageStatus::OutOfMemory;
-        if (index)
-            previous = area.entries[*index].value;
-        ++area.revision;
-        appendRecord(area, StorageRecord::Set, &key, &value);
-        recordEvent(area, sender, storedKey, previous, storedValue, url);
-        storeEntry(area, move(storedKey), move(storedValue));
-        return StorageStatus::Changed;
-    }
-    if (command == WebStorageCommand::Remove) {
-        if (!index)
-            return StorageStatus::Unchanged;
-        const u32 position = *index;
-        previous = area.entries[position].value;
-        ++area.revision;
-        appendRecord(area, StorageRecord::Remove, &key, nullptr);
-        recordEvent(area, sender, area.entries[position].key, previous, {}, url);
-        eraseEntry(area, position);
-        return StorageStatus::Changed;
-    }
-    if (area.entries.isEmpty())
-        return StorageStatus::Unchanged;
-    ++area.revision;
-    appendRecord(area, StorageRecord::Clear, nullptr, nullptr);
-    recordEvent(area, sender, {}, {}, {}, url);
-    clearEntries(area);
-    return StorageStatus::Changed;
-}
-
-JSValue changeArea(JSContext* context, WebStorageArea& area, WebStorageCommand command, JSValueConst key, JSValueConst value,
-    const void* sender, StringView url)
+js::Value changeArea(js::Context* context, WebStorageArea& area, WebStorageCommand command, js::Value key, js::Value value)
 {
     ScriptText keyText(context), valueText(context);
     if (command != WebStorageCommand::Clear && !keyText.read(key))
-        return JS_EXCEPTION;
+        return js::kException;
     if (command == WebStorageCommand::Set && !valueText.read(value))
-        return JS_EXCEPTION;
+        return js::kException;
     Ref<StorageText> previous;
     StorageStatus status;
     {
         platform::MutexLocker locker(webStorageAreas.mutex());
         status = isUnchanged(area, command, keyText.view(), valueText.view()) ? StorageStatus::Unchanged : webStorageAreas.prepareWrite(area);
         if (status == StorageStatus::Changed)
-            status = applyChange(area, command, keyText.view(), valueText.view(), sender, url, previous);
+            status = applyChange(area, command, keyText.view(), valueText.view(), previous);
         if (status == StorageStatus::Changed)
             webStorageAreas.wake();
     }
@@ -1053,63 +1038,65 @@ JSValue changeArea(JSContext* context, WebStorageArea& area, WebStorageCommand c
     case StorageStatus::Changed:
         return textValue(context, previous.get());
     case StorageStatus::Unchanged:
-        return JS_UNDEFINED;
+        return js::kUndefined;
     case StorageStatus::ReadOnly:
     case StorageStatus::Quota:
-        return JS_ThrowDOMException(context, "QuotaExceededError", "Unable to write storage.");
+        return js::throwDOMException(context, "QuotaExceededError", "Unable to write storage.");
     case StorageStatus::Unpersisted:
-        return JS_ThrowInternalError(context, "Unable to persist localStorage");
+        return js::throwInternalError(context, "Unable to persist localStorage");
     case StorageStatus::OutOfMemory:
-        return JS_ThrowOutOfMemory(context);
+        return js::throwOutOfMemory(context);
     }
-    return JS_EXCEPTION;
+    return js::kException;
 }
 
-JSValue storageEvents(JSContext* context, WebStorageArea& area, u32 since, const void* sender)
+}
+
+bool clearStoredData(const char* profile)
 {
-    Vector<WebStorageArea::Event> events;
-    u32 revision;
-    {
-        platform::MutexLocker locker(webStorageAreas.mutex());
-        revision = area.revision;
-        if (revision == since)
-            return JS_UNDEFINED;
-        for (const auto& event : area.events) {
-            if (event.sequence <= since || event.sender == sender)
-                continue;
-            WebStorageArea::Event copy { event.sequence, event.sender, event.key, event.oldValue, event.newValue, {}, event.cost };
-            copy.url.append(event.url.data(), event.url.size());
-            events.push(move(copy));
-        }
-    }
-    JSValue result = JS_NewArray(context);
-    if (JS_IsException(result))
-        return result;
-    u32 slot = 0;
-    if (JS_SetPropertyUint32(context, result, slot++, JS_NewUint32(context, revision)) < 0) {
-        JS_FreeValue(context, result);
-        return JS_EXCEPTION;
-    }
-    for (const auto& event : events) {
-        JSValue fields[] = {
-            textValue(context, event.key.get()), textValue(context, event.oldValue.get()), textValue(context, event.newValue.get()),
-            JS_NewStringLen(context, event.url.data(), event.url.size()),
-        };
-        for (usize field = 0; field < 4; ++field) {
-            if (JS_IsException(fields[field]) || JS_SetPropertyUint32(context, result, slot++, fields[field]) < 0) {
-                for (usize remaining = field + 1; remaining < 4; ++remaining)
-                    JS_FreeValue(context, fields[remaining]);
-                JS_FreeValue(context, result);
-                return JS_EXCEPTION;
+    if (!profile || !profile[0])
+        return true;
+    struct Listing {
+        const Vector<Vector<char>>& kept;
+        Vector<Vector<char>> names;
+    };
+    bool cleared = true;
+    const char* const stores[] = { "web-storage", "indexeddb", "cache-storage" };
+    for (const char* store : stores) {
+        char directory[700];
+        const int length = snprintf(directory, sizeof(directory), "%s/%s", profile, store);
+        if (length < 0 || static_cast<usize>(length) >= sizeof(directory))
+            return false;
+        Vector<Vector<char>> kept;
+        if (store == stores[0])
+            webStorageAreas.clearLoaded(directory, kept);
+        Listing listing { kept, {} };
+        platform::listDirectory(directory, [](const char* name, void* context) {
+            auto& listing = *static_cast<Listing*>(context);
+            for (const auto& prefix : listing.kept) {
+                if (!strncmp(name, prefix.data(), prefix.size()))
+                    return;
             }
+            Vector<char> entry;
+            entry.append(name, strlen(name));
+            listing.names.push(move(entry));
+        }, &listing);
+        for (const auto& name : listing.names) {
+            char path[1000];
+            const int pathLength = snprintf(path, sizeof(path), "%s/%.*s", directory, static_cast<int>(name.size()), name.data());
+            cleared = pathLength > 0 && static_cast<usize>(pathLength) < sizeof(path) && platform::removeFile(path) && cleared;
         }
     }
-    return result;
+    webStorageAreas.flush(profile);
+    return cleared;
 }
 
+static void unlockIndexedDB(int descriptor)
+{
+    unlockStorageFile(descriptor);
 }
 
-int tryLockIndexedDB(const char* profile, StringView origin, bool shared)
+static int tryLockIndexedDB(const char* profile, StringView origin, bool shared)
 {
     char path[800], lockPath[820];
     if (!storePath(profile, origin, path, sizeof(path), false))
@@ -1117,31 +1104,31 @@ int tryLockIndexedDB(const char* profile, StringView origin, bool shared)
     int length = snprintf(lockPath, sizeof(lockPath), "%s.transaction", path);
     if (length < 0 || static_cast<usize>(length) >= sizeof(lockPath))
         return -2;
-    return tryLockFile(lockPath, shared);
+    return tryLockStorageFile(lockPath, shared);
 }
 
-int tryLockIDBConnection(const char* profile, StringView origin, StringView database, bool upgrade, bool shared)
+static int tryLockIDBConnection(const char* profile, StringView origin, StringView database, bool upgrade, bool shared)
 {
     char path[900];
     if (!connectionPath(profile, origin, database, upgrade ? "open" : "connections", path))
         return -2;
-    return tryLockFile(path, shared);
+    return tryLockStorageFile(path, shared);
 }
 
-bool setIDBUpgrade(const char* profile, StringView origin, StringView database, StringView intent)
+static bool setIDBUpgrade(const char* profile, StringView origin, StringView database, StringView intent)
 {
     char path[900];
     if (!connectionPath(profile, origin, database, "intent", path) || intent.length() > 256)
         return false;
     if (intent.isEmpty())
-        return unlink(path) == 0 || errno == ENOENT;
-    return platform::writeFileAtomically(path, intent.data(), intent.length());
+        return removeStorageFile(path);
+    return writeStorageFile(path, intent.data(), intent.length(), nullptr, 0);
 }
 
-void readIDBUpgrade(const char* profile, StringView origin, StringView database, Vector<u8>& intent)
+static void readIDBUpgrade(const char* profile, StringView origin, StringView database, Vector<u8>& intent)
 {
     char path[900];
-    if (!connectionPath(profile, origin, database, "intent", path) || platform::readFile(path, intent, 256) != platform::FileResult::Ok) {
+    if (!connectionPath(profile, origin, database, "intent", path) || readStorageFile(path, intent, 256) != platform::FileResult::Ok) {
         intent.clear();
         return;
     }
@@ -1152,30 +1139,28 @@ void readIDBUpgrade(const char* profile, StringView origin, StringView database,
     }
 }
 
-void unlockIndexedDB(int descriptor)
-{
-    if (descriptor >= 0)
-        close(descriptor);
-}
-
 void flushWebStorage(const char* profile)
 {
     if (!webStorageAreas.flush(profile))
         platform::trace::event("storage.flush_failed", platform::trace::navigation());
 }
 
-WebStorageArea* acquireWebStorage(JSContext* context, const char* profile, StringView origin, bool load)
+WebStorageArea* acquireWebStorage(js::Context* context, const char* profile, StringView origin)
 {
     char path[800];
-    if (!storePath(profile, origin, path, sizeof(path), true, load)) {
-        if (load)
-            JS_ThrowDOMException(context, "UnknownError", "Unable to read storage.");
+    if (!storePath(profile, origin, path, sizeof(path), true)) {
+        js::throwDOMException(context, "UnknownError", "Unable to read storage.");
         return nullptr;
     }
-    WebStorageArea* area = webStorageAreas.acquire(context, path, load);
-    if (!area && load && !JS_HasException(context))
-        JS_ThrowDOMException(context, "UnknownError", "Unable to read storage.");
+    WebStorageArea* area = webStorageAreas.acquire(context, path);
+    if (!area && !js::hasException(context))
+        js::throwDOMException(context, "UnknownError", "Unable to read storage.");
     return area;
+}
+
+void discardWebStorage(const char* profile)
+{
+    webStorageAreas.discard(profile);
 }
 
 void releaseWebStorage(WebStorageArea* area)
@@ -1190,26 +1175,35 @@ WebStorageArea* createSessionStorage()
     return allocation ? constructAt<WebStorageArea>(allocation) : nullptr;
 }
 
+WebStorageArea* copySessionStorage(const WebStorageArea& source)
+{
+    WebStorageArea* area = createSessionStorage();
+    if (area) {
+        for (const auto& entry : source.entries)
+            storeEntry(*area, entry.key, entry.value);
+    }
+    return area;
+}
+
 void destroySessionStorage(WebStorageArea* area)
 {
     destroyAt(area);
     memory::deallocate(Pool::Base, area, sizeof(WebStorageArea));
 }
 
-JSValue callWebStorage(JSContext* context, WebStorageArea& area, WebStorageCommand command, int count, JSValueConst* arguments,
-    const void* sender, StringView url)
+js::Value callWebStorage(js::Context* context, WebStorageArea& area, WebStorageCommand command, int count, js::Value* arguments)
 {
-    const JSValueConst first = count > 0 ? arguments[0] : JS_UNDEFINED;
-    const JSValueConst second = count > 1 ? arguments[1] : JS_UNDEFINED;
+    const js::Value first = count > 0 ? arguments[0] : js::kUndefined;
+    const js::Value second = count > 1 ? arguments[1] : js::kUndefined;
     switch (command) {
     case WebStorageCommand::Length: {
         platform::MutexLocker locker(webStorageAreas.mutex());
-        return JS_NewUint32(context, static_cast<u32>(area.entries.size()));
+        return js::newUint32(context, static_cast<u32>(area.entries.size()));
     }
     case WebStorageCommand::Key: {
         u32 index = 0;
-        if (JS_ToUint32(context, &index, first) < 0)
-            return JS_EXCEPTION;
+        if (js::toUint32(context, &index, first) < 0)
+            return js::kException;
         Ref<StorageText> key;
         {
             platform::MutexLocker locker(webStorageAreas.mutex());
@@ -1221,7 +1215,7 @@ JSValue callWebStorage(JSContext* context, WebStorageArea& area, WebStorageComma
     case WebStorageCommand::Get: {
         ScriptText key(context);
         if (!key.read(first))
-            return JS_EXCEPTION;
+            return js::kException;
         Ref<StorageText> value;
         {
             platform::MutexLocker locker(webStorageAreas.mutex());
@@ -1233,7 +1227,7 @@ JSValue callWebStorage(JSContext* context, WebStorageArea& area, WebStorageComma
     case WebStorageCommand::Set:
     case WebStorageCommand::Remove:
     case WebStorageCommand::Clear:
-        return changeArea(context, area, command, first, second, sender, url);
+        return changeArea(context, area, command, first, second);
     case WebStorageCommand::Keys: {
         Vector<Ref<StorageText>> keys;
         {
@@ -1242,94 +1236,75 @@ JSValue callWebStorage(JSContext* context, WebStorageArea& area, WebStorageComma
             for (const auto& entry : area.entries)
                 keys.push(entry.key);
         }
-        JSValue result = JS_NewArray(context);
-        if (JS_IsException(result))
+        js::Value result = js::newArray(context);
+        if (js::isException(result))
             return result;
         for (usize index = 0; index < keys.size(); ++index) {
-            JSValue key = textValue(context, keys[index].get());
-            if (JS_IsException(key) || JS_SetPropertyUint32(context, result, static_cast<u32>(index), key) < 0) {
-                JS_FreeValue(context, result);
-                return JS_EXCEPTION;
-            }
+            js::Value key = textValue(context, keys[index].get());
+            if (js::isException(key) || js::setElement(context, result, static_cast<u32>(index), key) < 0)
+                return js::kException;
         }
         return result;
     }
-    case WebStorageCommand::Revision: {
-        platform::MutexLocker locker(webStorageAreas.mutex());
-        return JS_NewUint32(context, area.revision);
     }
-    case WebStorageCommand::Events: {
-        u32 since = 0;
-        if (JS_ToUint32(context, &since, first) < 0)
-            return JS_EXCEPTION;
-        return storageEvents(context, area, since, sender);
-    }
-    }
-    return JS_ThrowTypeError(context, "Invalid storage command");
+    return js::throwTypeError(context, "Invalid storage command");
 }
 
-JSValue readIndexedDB(JSContext* context, const char* profile, StringView origin, u32 cachedRevision)
+static js::Value readIndexedDB(js::Context* context, const char* profile, StringView origin, u32 cachedRevision)
 {
     char path[800];
     StoreState state;
     if (!storePath(profile, origin, path, sizeof(path), false) || !state.open(path, false))
-        return JS_NULL;
+        return js::kNull;
     u32 revision = state.revision();
     if (revision && revision == cachedRevision)
-        return JS_UNDEFINED;
+        return js::kUndefined;
     platform::trace::Scope timing("idb.read");
-    JSValue snapshot = readPayload(context, state.snapshot, state.snapshotLength);
-    if (JS_IsException(snapshot))
+    js::Value snapshot = readPayload(context, state.snapshot, state.snapshotLength);
+    if (js::isException(snapshot))
         return snapshot;
-    JSValue result = JS_NewArray(context);
-    if (JS_IsException(result)) {
-        JS_FreeValue(context, snapshot);
+    js::Value result = js::newArray(context);
+    if (js::isException(result))
         return result;
-    }
-    if (JS_SetPropertyUint32(context, result, 0, JS_NewUint32(context, revision)) < 0) {
-        JS_FreeValue(context, result);
-        JS_FreeValue(context, snapshot);
-        return JS_EXCEPTION;
-    }
-    if (JS_SetPropertyUint32(context, result, 1, snapshot) < 0) {
-        JS_FreeValue(context, result);
-        return JS_EXCEPTION;
-    }
+    if (js::setElement(context, result, 0, js::newUint32(context, revision)) < 0)
+        return js::kException;
+    if (js::setElement(context, result, 1, snapshot) < 0)
+        return js::kException;
     return result;
 }
 
-JSValue writeIndexedDB(JSContext* context, const char* profile, StringView origin, u32 revision, JSValueConst snapshot)
+static js::Value writeIndexedDB(js::Context* context, const char* profile, StringView origin, u32 revision, js::Value snapshot)
 {
-    if (!JS_IsArray(snapshot))
-        return JS_ThrowTypeError(context, "Invalid database snapshot");
+    if (!js::isArray(snapshot))
+        return js::throwTypeError(context, "Invalid database snapshot");
     char path[800];
     if (!storePath(profile, origin, path, sizeof(path), false))
-        return JS_NewInt32(context, 1);
+        return js::newInt32(context, 1);
     platform::trace::Scope timing("idb.write");
     size_t length = 0;
-    u8* serialized = JS_WriteObject(context, &length, snapshot, JS_WRITE_OBJ_REFERENCE);
+    u8* serialized = js::serialize(context, &length, snapshot);
     if (!serialized)
-        return JS_EXCEPTION;
-    if (length > kMaximumBytes - kHeaderSize) {
-        js_free(context, serialized);
-        return JS_NewInt32(context, 2);
+        return js::kException;
+    if (length > kMaximumBytes - kHeaderSize || !hasPrivateRoom(path, length + kHeaderSize)) {
+        js::release(serialized);
+        return js::newInt32(context, 2);
     }
     if (revision == 0xffffffff) {
-        js_free(context, serialized);
-        return JS_NewInt32(context, 1);
+        js::release(serialized);
+        return js::newInt32(context, 1);
     }
     StoreLock lock;
     StoreState previous;
     bool committed = lock.acquire(path) && previous.open(path, false) && previous.revision() == revision
         && publishStorage(path, revision + 1, serialized, length);
-    js_free(context, serialized);
-    return JS_NewInt32(context, committed ? 0 : 1);
+    js::release(serialized);
+    return js::newInt32(context, committed ? 0 : 1);
 }
 
 u64 indexedDBUsage(const char* profile, StringView origin)
 {
     char path[800];
-    platform::File file;
+    StorageFile file;
     if (!storePath(profile, origin, path, sizeof(path), false) || !file.openForReading(path))
         return 0;
     i64 size = file.size();
@@ -1339,6 +1314,99 @@ u64 indexedDBUsage(const char* profile, StringView origin)
 u64 indexedDBQuota()
 {
     return kMaximumBytes;
+}
+
+void IndexedDBAccess::release()
+{
+    unlockIndexedDB(m_lock);
+    m_lock = -1;
+    for (int descriptor : m_connections)
+        unlockIndexedDB(descriptor);
+    m_connections.clear();
+}
+
+js::Value IndexedDBAccess::connect(js::Context* context, const char* profile, StringView origin, int count, js::Value* arguments)
+{
+    i32 command = 0;
+    if (count < 2)
+        return js::throwTypeError(context, "Expected a database command");
+    if (js::toInt32(context, &command, arguments[0]) < 0)
+        return js::kException;
+    if (command == 3) {
+        i32 descriptor = -1;
+        if (js::toInt32(context, &descriptor, arguments[1]) < 0)
+            return js::kException;
+        for (usize index = 0; index < m_connections.size(); ++index) {
+            if (m_connections[index] == descriptor) {
+                unlockIndexedDB(descriptor);
+                m_connections.removeUnordered(index);
+                break;
+            }
+        }
+        return js::kUndefined;
+    }
+    const auto text = [&](js::Value value, Vector<char>& output) {
+        size_t length = 0;
+        const char* bytes = js::toCStringLen(context, &length, value);
+        if (!bytes)
+            return false;
+        output.append(bytes, length);
+        js::freeCString(context, bytes);
+        return true;
+    };
+    Vector<char> name;
+    if (!text(arguments[1], name))
+        return js::kException;
+    const StringView database(name.data(), name.size());
+    if (command == 4) {
+        Vector<char> intent;
+        if (count < 3 || !text(arguments[2], intent))
+            return js::kException;
+        return js::newBool(context, setIDBUpgrade(profile, origin, database, StringView(intent.data(), intent.size())));
+    }
+    if (command == 5) {
+        Vector<u8> intent;
+        readIDBUpgrade(profile, origin, database, intent);
+        return intent.isEmpty() ? js::kNull : js::newStringLen(context, reinterpret_cast<const char*>(intent.data()), intent.size());
+    }
+    if (command < 0 || command > 2 || m_connections.size() >= 256)
+        return js::newInt32(context, -2);
+    const int result = tryLockIDBConnection(profile, origin, database, command == 0, command == 1);
+    if (result >= 0)
+        m_connections.push(result);
+    return js::newInt32(context, result);
+}
+
+js::Value IndexedDBAccess::call(js::Context* context, const char* profile, StringView origin, IndexedDBCommand command, int count, js::Value* arguments)
+{
+    u32 revision = 0;
+    switch (command) {
+    case IndexedDBCommand::Connection:
+        return connect(context, profile, origin, count, arguments);
+    case IndexedDBCommand::Lock: {
+        if (m_lock >= 0)
+            return js::newInt32(context, -2);
+        const int result = tryLockIndexedDB(profile, origin, count && js::toBool(context, arguments[0]));
+        if (result >= 0)
+            m_lock = result;
+        return js::newInt32(context, result >= 0 ? 0 : result);
+    }
+    case IndexedDBCommand::Unlock:
+        unlockIndexedDB(m_lock);
+        m_lock = -1;
+        return js::kUndefined;
+    case IndexedDBCommand::Read:
+        if (count && js::toUint32(context, &revision, arguments[0]) < 0)
+            return js::kException;
+        return readIndexedDB(context, profile, origin, revision);
+    case IndexedDBCommand::Write:
+        if (m_lock < 0)
+            return js::newInt32(context, 1);
+        if (count < 2 || js::toUint32(context, &revision, arguments[0]) < 0)
+            return js::kException;
+        return writeIndexedDB(context, profile, origin, revision, arguments[1]);
+    }
+    return js::kUndefined;
 }
 
 }

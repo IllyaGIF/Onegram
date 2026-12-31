@@ -1,5 +1,6 @@
 #import "TGSharedPhotoSignals.h"
 #import "../OnegramPlatform/OGPlatformMedia.h"
+#import "../OnegramPlatform/OGPlatformGraphics.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 
@@ -54,7 +55,7 @@ static SSignal *OGCompatDeferredThumbnailFetch(NSString *imageUrl, TGMediaOrigin
 {
     NSString *photoDirectoryPath = [self pathForPhotoDirectory:imageAttachment];
     NSString *cachedSizePath = [photoDirectoryPath stringByAppendingPathComponent:[[NSString alloc] initWithFormat:@"thumbnail-%dx%d-%dx%d%@.jpg", (int)size.width, (int)size.height, (int)renderSize.width, (int)renderSize.height, lowQuality ? @"-low" : @""]];
-    UIImage *cachedSizeImage = [[UIImage alloc] initWithContentsOfFile:cachedSizePath];
+    UIImage *cachedSizeImage = OGPlatformImageFromCachedFile(cachedSizePath);
     return cachedSizeImage;
 }
 
@@ -82,7 +83,7 @@ static SSignal *OGCompatDeferredThumbnailFetch(NSString *imageUrl, TGMediaOrigin
         NSString *photoDirectoryPath = [self pathForPhotoDirectory:imageAttachment];
         
         NSString *genericThumbnailPath = [photoDirectoryPath stringByAppendingPathComponent:@"image-thumb.jpg"];
-        UIImage *genericThumbnailImage = [[UIImage alloc] initWithContentsOfFile:genericThumbnailPath];
+        UIImage *genericThumbnailImage = OGPlatformImageFromCachedFile(genericThumbnailPath);
         if (genericThumbnailImage != nil)
         {
             [subscriber putNext:genericThumbnailImage];
@@ -102,17 +103,17 @@ static SSignal *OGCompatDeferredThumbnailFetch(NSString *imageUrl, TGMediaOrigin
         NSString *photoDirectoryPath = [self pathForPhotoDirectory:imageAttachment];
         
         NSString *fullImagePath = [photoDirectoryPath stringByAppendingPathComponent:@"image.jpg"];
-        UIImage *fullImage = [[UIImage alloc] initWithContentsOfFile:fullImagePath];
+        UIImage *fullImage = OGPlatformImageFromCachedFile(fullImagePath);
         if (fullImage == nil)
         {
             NSString *imageUrl = [imageAttachment.imageInfo imageUrlForLargestSize:nil];
             NSString *legacyFilePath = [[TGRemoteImageView sharedCache] pathForCachedData:imageUrl];
-            fullImage = [[UIImage alloc] initWithContentsOfFile:legacyFilePath];
+            fullImage = OGPlatformImageFromCachedFile(legacyFilePath);
             
             if (fullImage == nil) {
                 NSString *displayImageUrl = [imageAttachment.imageInfo closestImageUrlWithSize:(CGSizeMake(1136, 1136)) resultingSize:NULL pickLargest:true];
                 NSString *legacyFilePath = [[TGRemoteImageView sharedCache] pathForCachedData:displayImageUrl];
-                fullImage = [[UIImage alloc] initWithContentsOfFile:legacyFilePath];
+                fullImage = OGPlatformImageFromCachedFile(legacyFilePath);
             }
         }
         if (fullImage != nil)
@@ -377,7 +378,7 @@ static SSignal *OGCompatDeferredThumbnailFetch(NSString *imageUrl, TGMediaOrigin
                 fileDirectoryName = [[NSString alloc] initWithFormat:@"local%" PRIx64 "", document.localDocumentId];
             }
             NSString *fileDirectory = [filesDirectory stringByAppendingPathComponent:fileDirectoryName];
-            UIImage *storedPreview = [UIImage imageWithContentsOfFile:[fileDirectory stringByAppendingPathComponent:@"thumbnail"]];
+            UIImage *storedPreview = OGPlatformImageFromCachedFile([fileDirectory stringByAppendingPathComponent:@"thumbnail"]);
             if (storedPreview != nil) {
                 [subscriber putNext:storedPreview];
                 [subscriber putCompletion];

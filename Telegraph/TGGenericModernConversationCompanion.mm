@@ -40,6 +40,9 @@
 #import "TGInterfaceManager.h"
 #import "TGDialogListController.h"
 #import "TGCustomAlertView.h"
+#import "TGPinnedMessagesManager.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGMenuSheetController.h"
+#import "../submodules/LegacyComponents/LegacyComponents/TGMenuSheetButtonItemView.h"
 
 #import "TGMessageModernConversationItem.h"
 
@@ -56,11 +59,19 @@
 #import "TGPreparedLocalVideoMessage.h"
 #import "TGPreparedRemoteVideoMessage.h"
 #import "TGPreparedForwardedMessage.h"
+#import "TGForwardOptions.h"
 #import "TGVoiceTranscription.h"
 #import "TGOnegramMessageHistory.h"
 
 #import "TGPreparedContactMessage.h"
 #import "TGPreparedPollMessage.h"
+#import "TGPreparedStructuredMediaMessage.h"
+#import "TGDiceMediaAttachment.h"
+#import "TGTodoMediaAttachment.h"
+#import "TGDiceStore.h"
+#import "TGPreparedRichMessage.h"
+#import "TGRichMessageInput.h"
+#import "TGRichMessageMediaAttachment.h"
 #import "TGPollMediaAttachment.h"
 #import "TGPreparedLocalDocumentMessage.h"
 #import "TGPreparedRemoteDocumentMessage.h"
@@ -152,6 +163,7 @@
 
 #import "TGModernConversationTitlePanel.h"
 #import "TGToastTitlePanel.h"
+#import "TGNoticeToast.h"
 #import "TGGroupCallTitlePanel.h"
 
 #import "TGBotContextExternalResult.h"
@@ -362,6 +374,7 @@ static TGGenericModernConversationCompanion *OGGenericCompanionFromBox(TGGeneric
     id _transcriptionObserver;
     id _messageHistoryObserver;
     id _messageEffectsObserver;
+    TGPinnedMessagesManager *_pinnedMessagesManager;
 }
 
 @end
@@ -382,6 +395,105 @@ static void TGGenericModernConversationAccumulateLatestMessage(TGMessage *messag
 }
 
 @implementation TGGenericModernConversationCompanion
+
+- (NSArray *)pinnedMessages
+{
+    return nil;
+}
+
+- (void)setPinnedMessages:(NSArray *)__unused pinnedMessages
+{
+}
+
+- (void)updatePinnedMessagesPanel
+{
+}
+
+- (bool)canManagePinnedMessages
+{
+    return false;
+}
+
+- (int64_t)pinnedMessagesThreadPeerId
+{
+    return 0;
+}
+
+- (TGPinnedMessagesManager *)pinnedMessagesManager
+{
+    if (_pinnedMessagesManager == nil)
+    {
+        _pinnedMessagesManager = [[TGPinnedMessagesManager alloc] initWithPeerId:_conversationId topicId:[self forumTopicId] threadPeerId:[self pinnedMessagesThreadPeerId]];
+        TGGenericModernConversationCompanionReference *reference = _ogLifetimeBox;
+        _pinnedMessagesManager.visibilityChanged = ^
+        {
+            [OGGenericCompanionFromBox(reference) updatePinnedMessagesPanel];
+        };
+        _pinnedMessagesManager.allMessagesUnpinned = ^
+        {
+            [OGGenericCompanionFromBox(reference) setPinnedMessages:@[]];
+        };
+    }
+    return _pinnedMessagesManager;
+}
+
+- (TGMenuSheetItemView *)pinnedMessagesActionItemForSheet:(TGMenuSheetController *)sheet
+{
+    bool canManage = [self canManagePinnedMessages];
+    __weak TGMenuSheetController *weakSheet = sheet;
+    TGGenericModernConversationCompanionReference *reference = _ogLifetimeBox;
+    return [[TGMenuSheetButtonItemView alloc] initWithTitle:TGLocalized(canManage ? @"Chat.PanelUnpinAllMessages" : @"Chat.PanelHidePinnedMessages") type:TGMenuSheetButtonTypeDefault action:^
+    {
+        [weakSheet dismissAnimated:true];
+        TGGenericModernConversationCompanion *strongSelf = OGGenericCompanionFromBox(reference);
+        if (canManage)
+            [strongSelf unpinAllPinnedMessages];
+        else
+            [strongSelf hidePinnedMessages];
+    }];
+}
+
+- (void)unpinAllPinnedMessages
+{
+    NSUInteger count = [self pinnedMessages].count;
+    if (count == 0)
+        return;
+    TGPinnedMessagesManager *manager = [self pinnedMessagesManager];
+    [manager scheduleUnpinningAll];
+    [self.controller presentUndoBarWithText:[effectiveLocalization() getPluralized:@"Chat.MessagesUnpinned" count:(int32_t)count] undo:^
+    {
+        [manager undoUnpinningAll];
+    }];
+}
+
+- (void)hidePinnedMessages
+{
+    TGMessage *message = [[self pinnedMessages] firstObject];
+    if (message == nil)
+        return;
+    TGPinnedMessagesManager *manager = [self pinnedMessagesManager];
+    [manager hidePanelWithMessage:message];
+    NSString *text = [[NSString alloc] initWithFormat:@"%@\n%@", TGLocalized(@"Chat.PinnedMessagesHiddenTitle"), TGLocalized(@"Chat.PinnedMessagesHiddenText")];
+    [self.controller presentUndoBarWithText:text undo:^
+    {
+        [manager undoHidingPanel];
+    }];
+}
+
+- (void)closePinnedMessagesPanel
+{
+    if (![self canManagePinnedMessages] || [self pinnedMessages].count != 1)
+    {
+        [self hidePinnedMessages];
+        return;
+    }
+    TGGenericModernConversationCompanionReference *reference = _ogLifetimeBox;
+    [TGCustomAlertView presentAlertWithTitle:nil message:TGLocalized(@"Conversation.UnpinMessageAlert") cancelButtonTitle:TGLocalized(@"Common.No") okButtonTitle:TGLocalized(@"Common.Yes") completionBlock:^(bool okButtonPressed)
+    {
+        if (okButtonPressed)
+            [OGGenericCompanionFromBox(reference) unpinAllPinnedMessages];
+    }];
+}
 
 - (instancetype)initWithConversation:(TGConversation *)conversation mayHaveUnreadMessages:(bool)mayHaveUnreadMessages
 {
@@ -840,6 +952,12 @@ static void TGGenericModernConversationAccumulateLatestMessage(TGMessage *messag
     return _miniAppCoordinator;
 }
 
+- (TGViewController *)presentingController
+{
+    TGModernConversationController *controller = self.controller;
+    return controller != nil ? controller : _hostController;
+}
+
 - (void)switchInlineQuery:(NSString *)query username:(NSString *)username samePeer:(bool)samePeer
 {
     if (username.length == 0)
@@ -860,7 +978,7 @@ static void TGGenericModernConversationAccumulateLatestMessage(TGMessage *messag
             navigationController.presentationStyle = TGNavigationControllerPresentationStyleInFormSheet;
             navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
         }
-        [self.controller presentViewController:navigationController animated:true completion:nil];
+        [[self presentingController] presentViewController:navigationController animated:true completion:nil];
     }
 }
 
@@ -1233,7 +1351,7 @@ static void TGGenericModernConversationAccumulateLatestMessage(TGMessage *messag
             }
             TGModernConversationController *controller = self.controller;
             if (forwardMessages.count != 0)
-                [controller setForwardMessages:forwardMessages completeGroups:nil animated:false];
+                [controller setForwardMessages:[TGForwardOptions messages:forwardMessages withOptions:[[TGForwardOptions alloc] initWithStoredValue:[[_initialForwardMessageDescs lastObject][@"options"] intValue]]] completeGroups:nil animated:false];
         }
         
         if ((_initialScrollState == nil || _initialScrollState.messageId == 0) && _preferredInitialPositionedMessageId != 0) {
@@ -1671,6 +1789,18 @@ static void TGGenericModernConversationAccumulateLatestMessage(TGMessage *messag
                                 case TGMessageActionNoPaidMessagesTokenUsed:
                                 case TGMessageActionPollAnswerAdded:
                                 case TGMessageActionPollAnswerRemoved:
+                                case TGMessageActionCopyProtectionToggle:
+                                case TGMessageActionCopyProtectionRequest:
+                                case TGMessageActionTodoCompletions:
+                                case TGMessageActionTodoTasksAppended:
+                                case TGMessageActionGiveawayLaunched:
+                                case TGMessageActionGiveawayFinished:
+                                case TGMessageActionChatThemeChanged:
+                                case TGMessageActionChatWallpaperChanged:
+                                case TGMessageActionSuggestedPostApproval:
+                                case TGMessageActionSuggestedPostSuccess:
+                                case TGMessageActionSuggestedPostRefund:
+                                case TGMessageActionSuggestedPhoto:
                                 case TGMessageActionGroupCall:
                                 case TGMessageActionGroupCallScheduled:
                                 {
@@ -1892,6 +2022,18 @@ static void TGGenericModernConversationAccumulateLatestMessage(TGMessage *messag
                             case TGMessageActionNoPaidMessagesTokenUsed:
                             case TGMessageActionPollAnswerAdded:
                             case TGMessageActionPollAnswerRemoved:
+                            case TGMessageActionCopyProtectionToggle:
+                            case TGMessageActionCopyProtectionRequest:
+                            case TGMessageActionTodoCompletions:
+                            case TGMessageActionTodoTasksAppended:
+                            case TGMessageActionGiveawayLaunched:
+                            case TGMessageActionGiveawayFinished:
+                            case TGMessageActionChatThemeChanged:
+                            case TGMessageActionChatWallpaperChanged:
+                            case TGMessageActionSuggestedPostApproval:
+                            case TGMessageActionSuggestedPostSuccess:
+                            case TGMessageActionSuggestedPostRefund:
+                            case TGMessageActionSuggestedPhoto:
                             case TGMessageActionGroupCall:
                             case TGMessageActionGroupCallScheduled:
                             {
@@ -2304,7 +2446,12 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
         text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     }
     
-    if (text.length != 0)
+    NSString *diceEmoji = botContextResult == nil && entities.count == 0 && !TGPeerIdIsSecretChat(_conversationId) && [self canSendStickers] ? [TGDiceStore sendableEmojiForText:text] : nil;
+    if (diceEmoji != nil)
+    {
+        [preparedMessages addObject:[[TGPreparedStructuredMediaMessage alloc] initWithAttachment:[[TGDiceMediaAttachment alloc] initWithEmoji:diceEmoji value:0] replyMessage:replyMessage replyMarkup:replyMarkup]];
+    }
+    else if (text.length != 0)
     {
         if (text.length <= messagePartLimit)
         {
@@ -2316,9 +2463,10 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
         }
         else
         {
-            for (NSUInteger i = 0; i < text.length; i += messagePartLimit)
+            for (NSValue *rangeValue in [TGSendMessageSignals messagePartRangesForText:text])
             {
-                NSRange chunkRange = NSMakeRange(i, MIN(messagePartLimit, text.length - i));
+                NSRange chunkRange = [rangeValue rangeValue];
+                NSUInteger i = preparedMessages.count;
                 NSString *chunkText = [text substringWithRange:chunkRange];
                 if (chunkText.length != 0)
                 {
@@ -2394,6 +2542,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                 [batch addObject:@(message.mid)];
             }
             
+            TGForwardOptions *forwardOptions = [TGForwardOptions optionsForMessage:withAttachedMessages[0]];
             SSignal *signal = [SSignal complete];
             for (NSDictionary *batch in batches)
             {
@@ -2402,7 +2551,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                 NSNumber *accessHashValue = batch[@"accessHash"];
                 int64_t fromPeerId = [peerValue longLongValue];
                 int64_t fromPeerAccessHash = [accessHashValue longLongValue];
-                signal = [signal then:[[TGSendMessageSignals forwardMessagesWithMessageIds:batch[@"items"] toPeerIds:@[@([self conversationId])] fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped] catch:^SSignal *(__unused id error)
+                signal = [signal then:[[TGSendMessageSignals forwardMessagesWithMessageIds:batch[@"items"] toPeerIds:@[@([self conversationId])] fromPeerId:fromPeerId fromPeerAccessHash:fromPeerAccessHash grouped:grouped options:forwardOptions] catch:^SSignal *(__unused id error)
                 {
                     return [SSignal complete];
                 }]];
@@ -2981,6 +3130,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
         bool editMedia = false;
         for (NSDictionary *imageDescription in imageDescriptions)
         {
+            NSUInteger preparedCount = preparedMessages.count;
             if (imageDescription[@"localImage"] != nil)
             {
                 NSDictionary *localImage = imageDescription[@"localImage"];
@@ -3170,6 +3320,9 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                 [postingContext enqueueMessage:assetVideoMessage];
                 assetVideoMessage.postingContext = postingContext;
             }
+            
+            if (preparedMessages.count > preparedCount && [imageDescription[@"spoiler"] boolValue])
+                ((TGPreparedMessage *)[preparedMessages lastObject]).hasMediaSpoiler = true;
         }
         
         if (preparedMessages != nil)
@@ -3463,6 +3616,37 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
     }
 }
 
+- (bool)allowRichMessageSending
+{
+    return [self canPostMessages];
+}
+
+- (void)controllerWantsToSendRichMessage:(TGRichMessage *)richMessage asReplyToMessageId:(int32_t)replyMessageId
+{
+    TGPendingReply *pendingReply = [self takePendingReplyForMessageId:replyMessageId];
+    if (richMessage == nil || ![self allowRichMessageSending])
+        return;
+    
+    TGPreparedRichMessage *preparedMessage = [[TGPreparedRichMessage alloc] initWithRichMessage:richMessage replyMessage:replyMessageId != 0 ? [self _replyMessageForMessageId:replyMessageId] : nil replyMarkup:nil];
+    [TGModernConversationCompanion dispatchOnMessageQueue:^
+    {
+        [self _sendPreparedMessages:@[preparedMessage] automaticallyAddToList:true withIntent:TGSendMessageIntentSendText pendingReply:pendingReply];
+    }];
+}
+
+- (void)controllerWantsToSendStructuredMedia:(TGStructuredMediaAttachment *)attachment asReplyToMessageId:(int32_t)replyMessageId
+{
+    TGPendingReply *pendingReply = [self takePendingReplyForMessageId:replyMessageId];
+    if (attachment == nil || TGPeerIdIsSecretChat(_conversationId))
+        return;
+    
+    TGPreparedStructuredMediaMessage *preparedMessage = [[TGPreparedStructuredMediaMessage alloc] initWithAttachment:attachment replyMessage:replyMessageId != 0 ? [self _replyMessageForMessageId:replyMessageId] : nil replyMarkup:nil];
+    [TGModernConversationCompanion dispatchOnMessageQueue:^
+    {
+        [self _sendPreparedMessages:@[preparedMessage] automaticallyAddToList:true withIntent:TGSendMessageIntentSendOther pendingReply:pendingReply];
+    }];
+}
+
 - (void)controllerWantsToSendPoll:(TGPreparedPollMessage *)pollMessage asReplyToMessageId:(int32_t)replyMessageId
 {
     TGPendingReply *pendingReply = [self takePendingReplyForMessageId:replyMessageId];
@@ -3672,6 +3856,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
 
 - (void)controllerWantsToForwardMessages:(NSArray *)messageIndices
 {
+    NSArray *messagesLoadedForSelection = self.messagesLoadedForSelection;
     [TGModernConversationCompanion dispatchOnMessageQueue:^
     {
         NSMutableArray *messages = [[NSMutableArray alloc] init];
@@ -3682,23 +3867,32 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
         NSMutableSet *matchedKeys = [NSMutableSet set];
         
         NSMutableDictionary *groups = [[NSMutableDictionary alloc] init];
+        NSMutableSet *visitedKeys = [NSMutableSet set];
+        NSMutableArray *availableMessages = [[NSMutableArray alloc] init];
         for (TGMessageModernConversationItem *messageItem in _items)
+            [availableMessages addObject:messageItem->_message];
+        if (messagesLoadedForSelection.count != 0)
+            [availableMessages addObjectsFromArray:messagesLoadedForSelection];
+        for (TGMessage *availableMessage in availableMessages)
         {
-            NSString *messageKey = OGMessageKey(messageItem->_message.fromUid, messageItem->_message.mid);
+            NSString *messageKey = OGMessageKey(availableMessage.fromUid, availableMessage.mid);
+            if ([visitedKeys containsObject:messageKey])
+                continue;
+            [visitedKeys addObject:messageKey];
             if ([requestedKeys containsObject:messageKey])
             {
                 [matchedKeys addObject:messageKey];
                 
-                if (TGPeerIdIsChannel(_conversationId) && messageItem->_message.cid != _conversationId) {
-                    TGMessage *message = [messageItem->_message copy];
+                if (TGPeerIdIsChannel(_conversationId) && availableMessage.cid != _conversationId) {
+                    TGMessage *message = [availableMessage copy];
                     message.mid -= migratedMessageIdOffset;
                     [messages addObject:message];
                 } else {
-                    [messages addObject:messageItem->_message];
+                    [messages addObject:availableMessage];
                 }
             }
             
-            int64_t groupedId = messageItem->_message.groupedId;
+            int64_t groupedId = availableMessage.groupedId;
             if (groupedId != 0)
             {
                 NSMutableArray *groupMessageIndices = groups[@(groupedId)];
@@ -3706,7 +3900,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                     groupMessageIndices = [[NSMutableArray alloc] init];
                     groups[@(groupedId)] = groupMessageIndices;
                 }
-                [groupMessageIndices addObject:[TGMessageIndex indexWithPeerId:messageItem->_message.fromUid messageId:messageItem->_message.mid]];
+                [groupMessageIndices addObject:[TGMessageIndex indexWithPeerId:availableMessage.fromUid messageId:availableMessage.mid]];
             }
         }
         
@@ -4136,6 +4330,30 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                     messageAdded = true;
                     break;
                 }
+                case TGRichMessageMediaAttachmentType:
+                {
+                    TGRichMessage *richMessage = ((TGRichMessageMediaAttachment *)attachment).richMessage;
+                    if (![TGRichMessageInput canSendRichMessage:richMessage])
+                        break;
+                    
+                    TGPreparedRichMessage *preparedRichMessage = [[TGPreparedRichMessage alloc] initWithRichMessage:richMessage replyMessage:replyMessage replyMarkup:replyMarkup];
+                    if (!copyAssetsData)
+                        preparedRichMessage.replacingMid = message.mid;
+                    [preparedMessages addObject:preparedRichMessage];
+                    
+                    messageAdded = true;
+                    break;
+                }
+                case TGDiceMediaAttachmentType:
+                case TGTodoMediaAttachmentType:
+                {
+                    TGPreparedStructuredMediaMessage *structuredMessage = [[TGPreparedStructuredMediaMessage alloc] initWithAttachment:(TGStructuredMediaAttachment *)attachment replyMessage:replyMessage replyMarkup:replyMarkup];
+                    if (!copyAssetsData)
+                        structuredMessage.replacingMid = message.mid;
+                    [preparedMessages addObject:structuredMessage];
+                    messageAdded = true;
+                    break;
+                }
                 case TGPollMediaAttachmentType:
                 {
                     TGPollMediaAttachment *pollAttachment = (TGPollMediaAttachment *)attachment;
@@ -4158,13 +4376,18 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                 break;
         }
         
-        if (message.text.length != 0)
+        if (message.text.length != 0 && !(messageAdded && [[preparedMessages lastObject] isKindOfClass:[TGPreparedRichMessage class]]))
         {
             TGPreparedTextMessage *textMessage = [[TGPreparedTextMessage alloc] initWithText:message.text replyMessage:replyMessage disableLinkPreviews:((TGLinkPreviewsContentProperty *)message.contentProperties[@"linkPreviews"]).disableLinkPreviews parsedWebpage:parsedWebpage entities:message.entities botContextResult:botContextResult replyMarkup:replyMarkup];
             textMessage.messageLifetime = [self messageLifetime];
             if (!copyAssetsData)
                 textMessage.replacingMid = message.mid;
             [preparedMessages addObject:textMessage];
+        }
+        if (message.contentProperties[TGMessageMediaSpoilerContentPropertyKey] != nil)
+        {
+            for (NSUInteger index = preparedStart; index < preparedMessages.count; index++)
+                ((TGPreparedMessage *)preparedMessages[index]).hasMediaSpoiler = true;
         }
         if (!copyAssetsData)
         {
@@ -4196,8 +4419,10 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
 {
     NSMutableArray *preparedMessages = [[NSMutableArray alloc] init];
     
-    for (TGMessage *message in messages)
+    for (TGMessage *sourceMessage in messages)
     {
+        TGForwardOptions *forwardOptions = [TGForwardOptions optionsForMessage:sourceMessage];
+        TGMessage *message = forwardOptions.hideCaptions ? [TGForwardOptions messageByRemovingCaption:sourceMessage] : sourceMessage;
         if (message.mid < TGMessageLocalMidBaseline && [self _copiesProtectedMessage:message])
         {
             TGMessage *copiedMessage = [message copy];
@@ -4217,6 +4442,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
             {
                 NSMutableDictionary *contentProperties = [[NSMutableDictionary alloc] initWithDictionary:innerMessage.contentProperties];
                 [contentProperties removeObjectForKey:@"contentsRead"];
+                [contentProperties removeObjectForKey:TGForwardOptionsContentPropertyKey];
                 innerMessage.contentProperties = contentProperties;
             }
             innerMessage.containsUnseenMention = false;
@@ -4247,8 +4473,9 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
             }
             
             bool isOwnMessage = innerMessage.cid == TGTelegraphInstance.clientUserId && !isForward;
-            bool keepForwarded = [self allowMessageForwarding] && !isOwnMessage;
+            bool keepForwarded = [self allowMessageForwarding] && !isOwnMessage && !forwardOptions.hideNames;
             TGPreparedForwardedMessage *preparedMessage = [[TGPreparedForwardedMessage alloc] initWithInnerMessage:innerMessage keepForwarded:keepForwarded];
+            preparedMessage.forwardOptions = forwardOptions;
             [preparedMessages addObject:preparedMessage];
         }
         else
@@ -5119,7 +5346,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                 }
                 return [TGDatabaseInstance() modifyDebug:__FILE__ line:__LINE__ block:^id{
                     [TGDatabaseInstance() updateChannelPinnedMessageId:peerId pinnedMessageId:0 hidden:nil];
-                    [TGDatabaseInstance() transactionAddMessages:messages notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:attachedPeerIds clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(INT32_MAX - 1)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+                    [TGDatabaseInstance() transactionAddMessages:messages notifyAddedMessages:false removeMessages:nil updateMessages:nil updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:attachedPeerIds clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:nil deleteEarlierHistory:@{@(peerId): @(INT32_MAX - 1)} updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
                     return messages;
                 }];
             }];
@@ -5830,6 +6057,9 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
         int64_t peerId = [options[@"peerId"] longLongValue];
         int32_t mid = [options[@"mid"] intValue];
         
+        if ([self openStoryFromMessageId:mid peerId:peerId])
+            return;
+        
         bool alreadyProcessing = false;
         TG_SYNCHRONIZED_BEGIN(_processingDownloadMids);
         alreadyProcessing = _processingDownloadMids.find(mid) != _processingDownloadMids.end();
@@ -6438,8 +6668,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                                                     {
                                                         TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[controller]];
                                                         
-                                                        TGModernConversationController *conversationController = self.controller;
-                                                        [conversationController presentViewController:navigationController animated:true completion:nil];
+                                                        [[self presentingController] presentViewController:navigationController animated:true completion:nil];
                                                     }
                                                     else
                                                     {
@@ -6466,6 +6695,8 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                                 if ([text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length != 0) {
                                     if ([result[@"alert"] boolValue]) {
                                         [TGCustomAlertView presentAlertWithTitle:nil message:text cancelButtonTitle:TGLocalized(@"Common.OK") okButtonTitle:nil completionBlock:nil];
+                                    } else if (strongSelf.controller == nil) {
+                                        [TGNoticeToast presentText:text controller:[strongSelf presentingController]];
                                     } else {
                                         TGToastTitlePanel *panel = [[TGToastTitlePanel alloc] initWithText:text];
                                         panel.dismiss = ^{
@@ -6525,7 +6756,7 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                     }
                 }
                 
-                __weak TGModernConversationController *weakController = self.controller;
+                __weak TGViewController *weakController = [self presentingController];
                 void (^presentPaymentController)(TGViewController *) = ^(TGViewController *paymentController) {
                     TGNavigationController *navigationController = [TGNavigationController navigationControllerWithRootController:paymentController];
                     if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad) {
@@ -6536,11 +6767,11 @@ static NSArray *OGEntitiesClippedToPart(NSArray *entities, NSRange part)
                 };
                 
                 if (hasReceipt) {
-                    [TGStarsPaymentPresenter presentReceiptForMessage:message receiptMessageId:receiptMessageId controller:self.controller currencyReceipt:^{
+                    [TGStarsPaymentPresenter presentReceiptForMessage:message receiptMessageId:receiptMessageId controller:[self presentingController] currencyReceipt:^{
                         presentPaymentController([[TGPaymentReceiptController alloc] initWithMessage:message receiptMessageId:receiptMessageId]);
                     }];
                 } else {
-                    [TGStarsPaymentPresenter presentPaymentForMessage:message controller:self.controller currencyPayment:^{
+                    [TGStarsPaymentPresenter presentPaymentForMessage:message controller:[self presentingController] currencyPayment:^{
                         presentPaymentController([[TGPaymentCheckoutController alloc] initWithMessage:message]);
                     }];
                 }
@@ -7949,7 +8180,7 @@ static id mediaIdForMessage(TGMessage *message)
                                 readContentsByPeer[@(item->_message.cid)] = @[@(item->_message.mid)];
                             }
                             
-                            [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:@[[[TGDatabaseUpdateContentsRead alloc] initWithPeerId:item->_message.cid messageId:item->_message.mid]] updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyMaxIncomingReadIds:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:readContentsByPeer deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
+                            [TGDatabaseInstance() transactionAddMessages:nil notifyAddedMessages:false removeMessages:nil updateMessages:@[[[TGDatabaseUpdateContentsRead alloc] initWithPeerId:item->_message.cid messageId:item->_message.mid]] updatePeerDrafts:nil removeMessagesInteractive:nil keepDates:false removeMessagesInteractiveForEveryone:false updateConversationDatas:nil applyIncomingReadStates:nil applyMaxOutgoingReadIds:nil applyMaxOutgoingReadDates:nil applyUnreadMarks:nil readHistoryForPeerIds:nil resetPeerReadStates:nil resetPeerUnseenMentionsStates:nil clearConversationsWithPeerIds:nil clearConversationsInteractive:false removeConversationsWithPeerIds:nil updatePinnedConversations:nil synchronizePinnedConversations:false forceReplacePinnedConversations:false readMessageContentsInteractive:readContentsByPeer deleteEarlierHistory:nil updateFeededChannels:nil newlyJoinedFeedId:nil synchronizeFeededChannels:false calculateUnreadChats:false];
                             
                             TGDispatchOnMainThread(^
                             {

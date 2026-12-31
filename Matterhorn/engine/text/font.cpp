@@ -136,36 +136,24 @@ u32 FontFace::glyphFor(u32 code) const
     return glyph;
 }
 
-bool FontFace::spaceSensitive() const
+void FontFace::loadAsciiCoverage() const
 {
-    if (m_spaceSensitive >= 0)
-        return m_spaceSensitive;
-    m_spaceSensitive = 0;
-    hb_codepoint_t space;
-    if (!hb_font_get_nominal_glyph(m_coverage, ' ', &space))
-        return false;
-    hb_set_t* before = hb_set_create();
-    hb_set_t* input = hb_set_create();
-    hb_set_t* after = hb_set_create();
-    hb_set_t* output = hb_set_create();
-    const hb_tag_t tables[2] = { HB_OT_TAG_GSUB, HB_OT_TAG_GPOS };
-    for (hb_tag_t table : tables) {
-        unsigned count = hb_ot_layout_table_get_lookup_count(m_face, table);
-        for (unsigned lookup = 0; lookup < count && !m_spaceSensitive; ++lookup) {
-            hb_set_clear(before);
-            hb_set_clear(input);
-            hb_set_clear(after);
-            hb_set_clear(output);
-            hb_ot_layout_lookup_collect_glyphs(m_face, table, lookup, before, input, after, output);
-            if (hb_set_has(before, space) || hb_set_has(input, space) || hb_set_has(after, space) || hb_set_has(output, space))
-                m_spaceSensitive = 1;
-        }
+    m_asciiCoverageKnown = true;
+    for (u32 code = 0; code < 128; ++code) {
+        if (glyphFor(code))
+            m_asciiCoverage[code >> 5] |= 1u << (code & 31);
     }
-    hb_set_destroy(before);
-    hb_set_destroy(input);
-    hb_set_destroy(after);
-    hb_set_destroy(output);
-    return m_spaceSensitive;
+}
+
+SpaceEffect FontFace::spaceEffect() const
+{
+    if (!m_spaceEffectKnown) {
+        hb_codepoint_t space;
+        if (hb_font_get_nominal_glyph(m_coverage, ' ', &space))
+            m_spaceEffect = spaceEffectOf(m_face, space);
+        m_spaceEffectKnown = true;
+    }
+    return m_spaceEffect;
 }
 
 Ref<Font> Font::create(Ref<FontFace> face, float size, const FontRequest& request, u8 synthesis, const FontVariation* variations, u32 variationCount)
@@ -299,6 +287,8 @@ void Font::computeMetrics()
         return toPixels(hb_font_get_glyph_h_advance(m_font, glyph));
     };
     m_metrics.zeroAdvance = advanceOf('0', m_size * 0.5f);
+    m_metrics.averageAdvance = face.averageAdvance > 0 ? face.averageAdvance * scale : m_metrics.zeroAdvance;
+    m_metrics.maximumAdvance = roundf(face.boundsWidth * scale);
     m_metrics.ideographicAdvance = advanceOf(0x6c34, m_size);
     m_metrics.spaceAdvance = advanceOf(' ', m_size * 0.25f);
     if (hb_ot_metrics_get_position(m_font, HB_OT_METRICS_TAG_UNDERLINE_SIZE, &position) && position > 0)

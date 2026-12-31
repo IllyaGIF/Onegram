@@ -148,9 +148,30 @@ static void TGBrandedIOS6UpdateStickerDeliveryPlate(TGModernImageViewModel *mode
     return [animatedFormats containsObject:mimeType] || [animatedFormats containsObject:extension];
 }
 
+- (CGFloat)stickerCornerRadiusForDisplaySize:(CGSize)displaySize
+{
+    CGFloat side = MIN(displaySize.width, displaySize.height);
+    switch ([TGOnegramSettings integerForKey:TGOnegramSettingMessagesStickerShape])
+    {
+        case 1:
+            return MIN(side / 2.0f, 6.0f);
+        case 2:
+        {
+            NSInteger radius = [TGOnegramSettings integerForKey:TGOnegramSettingMessagesBubbleRadius];
+            return MIN(side / 2.0f, radius < 0 ? [TGPresentationAssets defaultChatBubbleRadius] : (CGFloat)radius);
+        }
+        default:
+            return 0.0f;
+    }
+}
+
 - (NSString *)currentStickerImageUriForDisplaySize:(CGSize)displaySize
 {
     NSString *imageUri = [self showsStaticPreview] ? [_document stickerPreviewUriForSize:displaySize] : [_document stickerImageUriForSize:displaySize];
+    CGFloat side = MIN(displaySize.width, displaySize.height);
+    CGFloat cornerRadius = [self stickerCornerRadiusForDisplaySize:displaySize];
+    if (cornerRadius > FLT_EPSILON && side > FLT_EPSILON)
+        imageUri = [imageUri stringByAppendingFormat:@"&cornerPermille=%d", (int)(cornerRadius * 1000.0f / side)];
     return OGPlatformMediaDownloadsRequireUserAction() ? [imageUri stringByAppendingString:@"&cacheOnly=1"] : imageUri;
 }
 
@@ -317,6 +338,7 @@ static void TGBrandedIOS6UpdateStickerDeliveryPlate(TGModernImageViewModel *mode
         {
             _animatedStickerModel = [[TGAnimatedStickerViewModel alloc] initWithDocument:_document placeholderUri:imageUri];
             _animatedStickerModel.frame = CGRectMake(0.0f, 0.0f, displaySize.width, displaySize.height);
+            _animatedStickerModel.cornerRadius = [self stickerCornerRadiusForDisplaySize:displaySize];
             [self addSubmodel:_animatedStickerModel];
             [self updateAnimationPlayback];
             TGMessageViewModelReference *animationLifetimeReference = [self lifetimeReference];
@@ -818,6 +840,11 @@ static void TGBrandedIOS6UpdateStickerDeliveryPlate(TGModernImageViewModel *mode
         [_animatedStickerModel bindViewToContainer:container viewStorage:viewStorage];
         [_animatedStickerModel boundView].frame = CGRectOffset([_animatedStickerModel boundView].frame, itemPosition.x, itemPosition.y);
     }
+    if (_customContentModel != nil)
+    {
+        [_customContentModel bindViewToContainer:container viewStorage:viewStorage];
+        [_customContentModel boundView].frame = CGRectOffset([_customContentModel boundView].frame, itemPosition.x, itemPosition.y);
+    }
     [_imageModel bindViewToContainer:container viewStorage:viewStorage];
     [_imageModel boundView].frame = CGRectOffset([_imageModel boundView].frame, itemPosition.x, itemPosition.y);
     
@@ -1020,6 +1047,17 @@ static void TGBrandedIOS6UpdateStickerDeliveryPlate(TGModernImageViewModel *mode
     [self updateAnimationPlayback];
 }
 
+- (void)setCustomContentModel:(TGModernViewModel *)customContentModel
+{
+    _customContentModel = customContentModel;
+    customContentModel.frame = _imageModel.frame;
+    [self insertSubmodel:customContentModel belowSubmodel:_imageModel];
+}
+
+- (void)contentTapped
+{
+}
+
 - (void)updateAnimationPlayback
 {
     bool autoplay = _animatedEmoji ? ![TGOnegramPowerSaving restricts:TGOnegramPowerSavingOptionEmoji] : ([TGOnegramSettings boolForKey:TGOnegramSettingMessagesAnimatedStickers] && ![TGOnegramPowerSaving restricts:TGOnegramPowerSavingOptionStickers]);
@@ -1031,6 +1069,11 @@ static void TGBrandedIOS6UpdateStickerDeliveryPlate(TGModernImageViewModel *mode
 {
     if (recognizer.state == UIGestureRecognizerStateRecognized)
     {
+        if (_customContentModel != nil)
+        {
+            [self contentTapped];
+            return;
+        }
         if (_animatedEmoji || (_animatedStickerModel != nil && !_animatedStickerModel.autoplay && !_animatedStickerModel.playing))
         {
             [_animatedStickerModel restart];
@@ -1154,6 +1197,7 @@ static void TGBrandedIOS6UpdateStickerDeliveryPlate(TGModernImageViewModel *mode
     
     _imageModel.frame = imageFrame;
     _animatedStickerModel.frame = imageFrame;
+    _customContentModel.frame = imageFrame;
 
     if (_brandedDeliveryPlateModel != nil)
     {

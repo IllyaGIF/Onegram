@@ -45,6 +45,53 @@
 #error "MULT_FIX/WEBP_RESCALER_RFIX need some more work"
 #endif
 
+static int CanSumWholePixels(const WebPRescaler* const wrk) {
+  const int factor = wrk->src_width / wrk->dst_width;
+  return wrk->num_channels == 1 && wrk->dst_width <= 0xffff &&
+         wrk->src_width == factor * wrk->dst_width &&
+         (factor == 1 || factor == 2 || factor == 4 || factor == 8);
+}
+
+static uint16x8_t AddPairs_NEON(uint16x8_t a, uint16x8_t b) {
+  return vcombine_u16(vpadd_u16(vget_low_u16(a), vget_high_u16(a)),
+                      vpadd_u16(vget_low_u16(b), vget_high_u16(b)));
+}
+
+static uint16x8_t SumPixels_NEON(const uint8_t* src, int factor) {
+  if (factor == 1) return vmovl_u8(vld1_u8(src));
+  if (factor == 2) return vpaddlq_u8(vld1q_u8(src));
+  if (factor == 4) {
+    return AddPairs_NEON(vpaddlq_u8(vld1q_u8(src)),
+                         vpaddlq_u8(vld1q_u8(src + 16)));
+  }
+  return AddPairs_NEON(SumPixels_NEON(src, 4), SumPixels_NEON(src + 32, 4));
+}
+
+static void RescalerImportRowShrink_NEON(WebPRescaler* WEBP_RESTRICT const wrk,
+                                         const uint8_t* WEBP_RESTRICT src) {
+  const int width = wrk->dst_width;
+  const int factor = wrk->src_width / width;
+  int x_out = 0;
+  assert(!WebPRescalerInputDone(wrk));
+  assert(!wrk->x_expand);
+  if (!CanSumWholePixels(wrk)) {
+    WebPRescalerImportRowShrink_C(wrk, src);
+    return;
+  }
+  for (; x_out + 8 <= width; x_out += 8, src += 8 * factor) {
+    const uint16x8_t sum = SumPixels_NEON(src, factor);
+    const uint32x4_t A = vmull_n_u16(vget_low_u16(sum), (uint16_t)width);
+    const uint32x4_t B = vmull_n_u16(vget_high_u16(sum), (uint16_t)width);
+    STORE_32x8(A, B, wrk->frow + x_out);
+  }
+  for (; x_out < width; ++x_out) {
+    uint32_t sum = 0;
+    int i;
+    for (i = 0; i < factor; ++i) sum += *src++;
+    wrk->frow[x_out] = sum * width;
+  }
+}
+
 static uint32x4_t Interpolate_NEON(const rescaler_t* WEBP_RESTRICT const frow,
                                    const rescaler_t* WEBP_RESTRICT const irow,
                                    uint32_t A, uint32_t B) {
@@ -181,6 +228,7 @@ static void RescalerExportRowShrink_NEON(WebPRescaler* const wrk) {
 extern void WebPRescalerDspInitNEON(void);
 
 WEBP_TSAN_IGNORE_FUNCTION void WebPRescalerDspInitNEON(void) {
+  WebPRescalerImportRowShrink = RescalerImportRowShrink_NEON;
   WebPRescalerExportRowExpand = RescalerExportRowExpand_NEON;
   WebPRescalerExportRowShrink = RescalerExportRowShrink_NEON;
 }

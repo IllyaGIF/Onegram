@@ -3,6 +3,7 @@
 extern NSString *const OGTorrentAlbumSavesChanged;
 
 @class TGDocumentMediaAttachment;
+@class TGMusicPlayerItem;
 
 @interface OGMusicRequest : NSObject
 @property (atomic) bool cancelled;
@@ -53,8 +54,13 @@ typedef NSData *(^OGTorrentPeerLookup)(OGMusicRequest *request);
 @property (nonatomic, readonly) int32_t duration;
 @property (nonatomic, readonly) NSDate *added;
 + (NSArray *)stored;
-+ (void)recordDocument:(TGDocumentMediaAttachment *)document peerId:(int64_t)peerId messageId:(int32_t)messageId title:(NSString *)title performer:(NSString *)performer duration:(int32_t)duration;
++ (bool)keepsItem:(TGMusicPlayerItem *)item;
++ (NSDictionary *)documentOfItem:(TGMusicPlayerItem *)item;
++ (instancetype)trackWithDocument:(NSDictionary *)stored;
++ (void)recordItem:(TGMusicPlayerItem *)item;
++ (void)recordItems:(NSArray *)items;
 + (void)forget:(OGMusicChatTrack *)track;
+- (TGMusicPlayerItem *)itemWithKey:(NSNumber *)key;
 @end
 
 @interface OGTorrentAlbum : NSObject

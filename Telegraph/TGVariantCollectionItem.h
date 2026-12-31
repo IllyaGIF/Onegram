@@ -15,6 +15,7 @@
 @property (nonatomic, strong) NSString *variant;
 @property (nonatomic, strong) NSString *descriptionText;
 @property (nonatomic, strong) UIImage *icon;
+@property (nonatomic, strong) NSString *materialIconName;
 @property (nonatomic, strong) UIImage *variantIcon;
 @property (nonatomic) SEL action;
 @property (nonatomic) bool enabled;

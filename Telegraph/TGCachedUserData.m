@@ -44,6 +44,11 @@
     if (self != nil) {
         _businessInfo = [coder decodeObjectForCKey:"biz"];
         _botVerification = [coder decodeObjectForCKey:"bv"];
+        _copyProtectedBySelf = [coder decodeInt32ForCKey:"cps"] != 0;
+        _copyProtectedByPeer = [coder decodeInt32ForCKey:"cpp"] != 0;
+        _copyProtectionEnableDate = [coder decodeInt32ForCKey:"cpd"];
+        _contactNote = [coder decodeStringForCKey:"note"];
+        _hasPersonalPhoto = [coder decodeInt32ForCKey:"pp"] != 0;
     }
     return self;
 }
@@ -60,54 +65,94 @@
     if (_botVerification != nil) {
         [coder encodeObject:_botVerification forCKey:"bv"];
     }
+    [coder encodeInt32:_copyProtectedBySelf ? 1 : 0 forCKey:"cps"];
+    [coder encodeInt32:_copyProtectedByPeer ? 1 : 0 forCKey:"cpp"];
+    [coder encodeInt32:_copyProtectionEnableDate forCKey:"cpd"];
+    if (_contactNote.length != 0) {
+        [coder encodeString:_contactNote forCKey:"note"];
+    }
+    [coder encodeInt32:_hasPersonalPhoto ? 1 : 0 forCKey:"pp"];
+}
+
+- (TGCachedUserData *)_mutableCopyOfData {
+    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:_groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:_supportsCalls callsPrivate:_callsPrivate];
+    data->_businessInfo = _businessInfo;
+    data->_botVerification = _botVerification;
+    data->_copyProtectedBySelf = _copyProtectedBySelf;
+    data->_copyProtectedByPeer = _copyProtectedByPeer;
+    data->_copyProtectionEnableDate = _copyProtectionEnableDate;
+    data->_contactNote = _contactNote;
+    data->_hasPersonalPhoto = _hasPersonalPhoto;
+    return data;
 }
 
 - (TGCachedUserData *)updateAbout:(NSString *)about {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:about groupsInCommonCount:_groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:_supportsCalls callsPrivate:_callsPrivate];
-    data->_businessInfo = _businessInfo;
-    data->_botVerification = _botVerification;
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_about = about;
     return data;
 }
 
 - (TGCachedUserData *)updateGroupsInCommon:(TGCachedUserGroupsInCommon *)groupsInCommon {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:_groupsInCommonCount groupsInCommon:groupsInCommon supportsCalls:_supportsCalls callsPrivate:_callsPrivate];
-    data->_businessInfo = _businessInfo;
-    data->_botVerification = _botVerification;
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_groupsInCommon = groupsInCommon;
     return data;
 }
 
 - (TGCachedUserData *)updateGroupsInCommonCount:(int32_t)groupsInCommonCount {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:_supportsCalls callsPrivate:_callsPrivate];
-    data->_businessInfo = _businessInfo;
-    data->_botVerification = _botVerification;
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_groupsInCommonCount = groupsInCommonCount;
     return data;
 }
 
 - (TGCachedUserData *)updateSupportsCalls:(bool)supportsCalls {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:_groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:supportsCalls callsPrivate:_callsPrivate];
-    data->_businessInfo = _businessInfo;
-    data->_botVerification = _botVerification;
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_supportsCalls = supportsCalls;
     return data;
 }
 
 - (TGCachedUserData *)updateCallsPrivate:(bool)callsPrivate {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:_groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:_supportsCalls callsPrivate:callsPrivate];
-    data->_businessInfo = _businessInfo;
-    data->_botVerification = _botVerification;
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_callsPrivate = callsPrivate;
     return data;
 }
 
 - (TGCachedUserData *)updateBusinessInfo:(TGBusinessInfo *)businessInfo {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:_groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:_supportsCalls callsPrivate:_callsPrivate];
+    TGCachedUserData *data = [self _mutableCopyOfData];
     data->_businessInfo = businessInfo;
-    data->_botVerification = _botVerification;
     return data;
 }
 
 - (TGCachedUserData *)updateBotVerification:(TGBotVerification *)botVerification {
-    TGCachedUserData *data = [[TGCachedUserData alloc] initWithAbout:_about groupsInCommonCount:_groupsInCommonCount groupsInCommon:_groupsInCommon supportsCalls:_supportsCalls callsPrivate:_callsPrivate];
-    data->_businessInfo = _businessInfo;
+    TGCachedUserData *data = [self _mutableCopyOfData];
     data->_botVerification = botVerification;
+    return data;
+}
+
+- (TGCachedUserData *)updateCopyProtectedBySelf:(bool)copyProtectedBySelf byPeer:(bool)copyProtectedByPeer {
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_copyProtectedBySelf = copyProtectedBySelf;
+    data->_copyProtectedByPeer = copyProtectedByPeer;
+    if (!copyProtectedBySelf) {
+        data->_copyProtectionEnableDate = 0;
+    }
+    return data;
+}
+
+- (TGCachedUserData *)updateCopyProtectionEnableDate:(int32_t)copyProtectionEnableDate {
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_copyProtectionEnableDate = copyProtectionEnableDate;
+    return data;
+}
+
+- (TGCachedUserData *)updateContactNote:(NSString *)contactNote {
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_contactNote = contactNote;
+    return data;
+}
+
+- (TGCachedUserData *)updateHasPersonalPhoto:(bool)hasPersonalPhoto {
+    TGCachedUserData *data = [self _mutableCopyOfData];
+    data->_hasPersonalPhoto = hasPersonalPhoto;
     return data;
 }
 

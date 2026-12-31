@@ -1498,6 +1498,62 @@ static CGFloat angleOffsetFromPortraitOrientationToOrientation(AVCaptureVideoOri
     return _recorder.videoDuration;
 }
 
++ (bool)torchAvailableForPosition:(AVCaptureDevicePosition)position
+{
+    for (AVCaptureDevice *device in [AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo])
+    {
+        if (device.position == position)
+            return device.hasTorch && [device isTorchModeSupported:AVCaptureTorchModeOn];
+    }
+    return false;
+}
+
+- (void)setTorchEnabled:(bool)enabled
+{
+    [[TGVideoCameraPipeline cameraQueue] dispatch:^
+    {
+        AVCaptureDevice *device = _videoDevice;
+        AVCaptureTorchMode torchMode = enabled ? AVCaptureTorchModeOn : AVCaptureTorchModeOff;
+        if (!_running || !device.hasTorch || ![device isTorchModeSupported:torchMode] || device.torchMode == torchMode)
+            return;
+        if ([device lockForConfiguration:NULL])
+        {
+            device.torchMode = torchMode;
+            [device unlockForConfiguration];
+        }
+    }];
+}
+
++ (bool)zoomAvailableForPosition:(AVCaptureDevicePosition)position
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 70000
+    if (position != AVCaptureDevicePositionBack)
+        return false;
+    for (AVCaptureDevice *device in [AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo])
+    {
+        if (device.position == position)
+            return [device respondsToSelector:@selector(setVideoZoomFactor:)] && device.activeFormat.videoMaxZoomFactor > 1.0f;
+    }
+#endif
+    return false;
+}
+
+- (void)setZoomLevel:(CGFloat)zoomLevel
+{
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 70000
+    [[TGVideoCameraPipeline cameraQueue] dispatch:^
+    {
+        if (!_running || ![_videoDevice respondsToSelector:@selector(setVideoZoomFactor:)])
+            return;
+        CGFloat maximumFactor = MIN(5.0f, _videoDevice.activeFormat.videoMaxZoomFactor);
+        [self _reconfigureDevice:_videoDevice withBlock:^(AVCaptureDevice *device)
+        {
+            device.videoZoomFactor = MAX(1.0f, MIN(maximumFactor, 1.0f + (maximumFactor - 1.0f) * zoomLevel));
+        }];
+    }];
+#endif
+}
+
 - (void)setCameraPosition:(AVCaptureDevicePosition)position
 {
     [[TGVideoCameraPipeline cameraQueue] dispatch:^
@@ -1541,6 +1597,13 @@ static CGFloat angleOffsetFromPortraitOrientationToOrientation(AVCaptureVideoOri
             _videoInput = newVideoInput;
             _videoDevice = deviceForTargetPosition;
             _captureSession.sessionPreset = TGVideoCameraPipelineSessionPreset(_captureSession);
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
+            if (_previewLayer.mirroringSupported)
+            {
+                _previewLayer.automaticallyAdjustsMirroring = false;
+                _previewLayer.mirrored = position == AVCaptureDevicePositionFront;
+            }
+#endif
         }
         else
             [_captureSession addInput:_videoInput];

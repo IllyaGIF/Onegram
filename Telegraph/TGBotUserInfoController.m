@@ -111,7 +111,7 @@
     NSTimer *_muteExpirationTimer;
     
     SMetaDisposable *_botInfoDisposable;
-    UIActivityIndicatorView *_activityIndicator;
+    TGActivityIndicatorView *_activityIndicator;
     
     TGUserInfoButtonCollectionItem *_shareContactItem;
     
@@ -292,7 +292,7 @@
     
     if (_botInfo == nil)
     {
-        _activityIndicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        _activityIndicator = [[TGActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         _activityIndicator.frame = CGRectMake(CGFloor((self.view.frame.size.width - _activityIndicator.frame.size.width) / 2.0f), CGFloor((self.view.frame.size.height - _activityIndicator.frame.size.height) / 2.0f), _activityIndicator.frame.size.width, _activityIndicator.frame.size.height);
         [self.view addSubview:_activityIndicator];
         [_activityIndicator startAnimating];
@@ -872,6 +872,7 @@ static UIView *_findBackArrow(UIView *view)
 - (void)soundPressed
 {
     TGAlertSoundController *alertSoundController = [[TGAlertSoundController alloc] initWithTitle:TGLocalized(@"GroupInfo.Sound") soundInfoList:[self _soundInfoListForSelectedSoundId:_userNotificationSettings[@"soundId"]] defaultId:_defaultNotificationSettings[@"soundId"]];
+    alertSoundController.currentSoundId = _userNotificationSettings[@"soundId"];
     alertSoundController.delegate = self;
     
     TGNavigationController *navigationController = [TGNavigationController navigationControllerWithControllers:@[alertSoundController] navigationBarClass:[TGWhiteNavigationBar class]];

@@ -856,8 +856,7 @@ static NSData *TGAnimatedStickerCompressFrame(const void *pixels, size_t pixelLe
     int length = LZ4_compress((const char *)pixels, (char *)compressed.mutableBytes, (int)pixelLength);
     if (length <= 0)
         return nil;
-    [compressed setLength:(NSUInteger)length];
-    return compressed;
+    return [[NSData alloc] initWithBytes:compressed.bytes length:(NSUInteger)length];
 }
 
 static dispatch_queue_t TGAnimatedStickerPreparationHelperQueue(void)
@@ -1243,12 +1242,9 @@ static double TGAnimatedStickerThreadCPUTime(void)
 
 - (void)storeCompressedFrame:(NSUInteger)index
 {
-    int sourceLength = (int)(_width * _height * 4);
-    NSMutableData *compressed = [[NSMutableData alloc] initWithLength:(NSUInteger)LZ4_compressBound(sourceLength)];
-    int length = LZ4_compress((const char *)_bitmapData, (char *)compressed.mutableBytes, sourceLength);
-    if (length <= 0)
+    NSData *compressed = TGAnimatedStickerCompressFrame(_bitmapData, _width * _height * 4);
+    if (compressed == nil)
         return;
-    [compressed setLength:(NSUInteger)length];
     [self storeCompressedData:compressed index:index];
 }
 

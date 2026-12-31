@@ -3,16 +3,25 @@
 #import <objc/message.h>
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
 #import "../OnegramPlatform/OGPlatformGraphics.h"
+#import "../OnegramPlatform/OGPlatformVersion.h"
+#import "../OnegramPlatform/OGResourcePack.h"
+#import <dlfcn.h>
+#import <mach/mach.h>
 #import <spawn.h>
 #import <sys/wait.h>
 #import <errno.h>
 #import <unistd.h>
 
 static NSString *const TGOnegramAppIconsDirectory = @"AppIcons";
+static NSString *const TGOnegramAppIconLiveDirectory = @"LiveIcon";
 static NSString *const TGOnegramAppIconSelectionKey = @"TGOnegramAppIcon";
 static NSString *const TGOnegramAppIconAlternatePrefix = @"AppIcon";
 static const char *TGOnegramAppIconCachePath = "/usr/bin/uicache";
 static const char *TGOnegramAppIconKillallPath = "/usr/bin/killall";
+static const char *TGOnegramSpringBoardServicesPath = "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices";
+
+typedef mach_port_t (*TGOnegramSpringBoardPortFunction)(void);
+typedef kern_return_t (*TGOnegramSpringBoardReloadIconFunction)(mach_port_t port, const char *identifier);
 
 static NSArray *TGOnegramAppIconFileNames(void)
 {
@@ -27,7 +36,7 @@ static NSArray *TGOnegramAppIconFileNames(void)
 
 static NSString *TGOnegramAppIconSetPath(NSString *identifier)
 {
-    return [[[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:TGOnegramAppIconsDirectory] stringByAppendingPathComponent:identifier];
+    return OGPlatformResourceFolder([TGOnegramAppIconsDirectory stringByAppendingPathComponent:identifier]);
 }
 
 static dispatch_queue_t TGOnegramAppIconQueue(void)
@@ -54,6 +63,44 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
             return false;
     }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void TGOnegramInvalidateSystemIconCache(NSString *bundleIdentifier)
+{
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultWorkspace = NSSelectorFromString(@"defaultWorkspace");
+    SEL invalidate = NSSelectorFromString(@"invalidateIconCache:");
+    if (![workspaceClass respondsToSelector:defaultWorkspace])
+        return;
+    id workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, defaultWorkspace);
+    if ([workspace respondsToSelector:invalidate])
+        ((void (*)(id, SEL, id))objc_msgSend)(workspace, invalidate, bundleIdentifier);
+}
+
+static bool TGOnegramReloadHomeScreenIcon(void)
+{
+    static TGOnegramSpringBoardPortFunction springBoardPort = NULL;
+    static TGOnegramSpringBoardReloadIconFunction reloadIcon = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        void *services = dlopen(TGOnegramSpringBoardServicesPath, RTLD_LAZY);
+        if (services == NULL)
+            return;
+        springBoardPort = (TGOnegramSpringBoardPortFunction)dlsym(services, "SBSSpringBoardServerPort");
+        reloadIcon = (TGOnegramSpringBoardReloadIconFunction)dlsym(services, "SBReloadIconForIdentifier");
+        if (reloadIcon == NULL)
+            reloadIcon = (TGOnegramSpringBoardReloadIconFunction)dlsym(services, "SBReloadIconForDisplayIdentifier");
+    });
+    NSString *bundleIdentifier = [[NSBundle mainBundle] bundleIdentifier];
+    TGOnegramInvalidateSystemIconCache(bundleIdentifier);
+    return springBoardPort != NULL && reloadIcon != NULL && reloadIcon(springBoardPort(), [bundleIdentifier UTF8String]) == KERN_SUCCESS;
+}
+
+static bool TGOnegramHomeScreenMayKeepRenderedIcon(void)
+{
+    NSInteger version = OGPlatformMajorVersion();
+    return version == 3 || version == 4;
 }
 
 @interface TGOnegramAppIcon ()
@@ -97,7 +144,7 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^
     {
-        NSString *path = [[[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:TGOnegramAppIconsDirectory] stringByAppendingPathComponent:@"AppIcons.plist"];
+        NSString *path = OGPlatformResourcePath(@"AppIcons", @"plist", TGOnegramAppIconsDirectory);
         manifest = [NSDictionary dictionaryWithContentsOfFile:path];
     });
     return manifest;
@@ -160,8 +207,33 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
 + (bool)rewriteSwitchingAvailable
 {
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-    NSString *iconPath = [bundlePath stringByAppendingPathComponent:[TGOnegramAppIconFileNames() objectAtIndex:0]];
-    return access([bundlePath fileSystemRepresentation], W_OK) == 0 && access([iconPath fileSystemRepresentation], W_OK) == 0 && access(TGOnegramAppIconCachePath, X_OK) == 0;
+    for (NSString *name in TGOnegramAppIconFileNames())
+    {
+        if (access([[bundlePath stringByAppendingPathComponent:name] fileSystemRepresentation], W_OK) != 0)
+            return false;
+    }
+    return access(TGOnegramAppIconCachePath, X_OK) == 0;
+}
+
++ (NSString *)liveIconDirectory
+{
+    if (OGPlatformMajorVersion() < 5)
+        return nil;
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    NSString *packagedDirectory = [bundlePath stringByAppendingPathComponent:TGOnegramAppIconLiveDirectory];
+    if (access([packagedDirectory fileSystemRepresentation], W_OK) == 0)
+        return packagedDirectory;
+    NSString *container = [[bundlePath stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    if (![container isEqualToString:[NSHomeDirectory() stringByResolvingSymlinksInPath]])
+        return nil;
+    return [[container stringByAppendingPathComponent:@"Library"] stringByAppendingPathComponent:TGOnegramAppIconLiveDirectory];
+}
+
++ (TGOnegramAppIconSwitching)fileSwitching
+{
+    if ([self liveIconDirectory] != nil)
+        return TGOnegramAppIconSwitchingLive;
+    return [self rewriteSwitchingAvailable] ? TGOnegramAppIconSwitchingRewrite : TGOnegramAppIconSwitchingUnavailable;
 }
 
 + (TGOnegramAppIconSwitching)switching
@@ -170,24 +242,27 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
         return TGOnegramAppIconSwitchingUnavailable;
     if ([self nativeSwitchingAvailable])
         return TGOnegramAppIconSwitchingNative;
-    if ([self rewriteSwitchingAvailable])
-        return TGOnegramAppIconSwitchingRewrite;
-    return TGOnegramAppIconSwitchingUnavailable;
+    return [self fileSwitching];
+}
+
++ (TGOnegramAppIcon *)iconWithIdentifierOrDefault:(NSString *)identifier
+{
+    TGOnegramAppIcon *icon = identifier == nil ? nil : [self iconWithIdentifier:identifier];
+    return icon != nil ? icon : [self iconWithIdentifier:[self defaultIdentifier]];
+}
+
++ (TGOnegramAppIcon *)storedIcon
+{
+    return [self iconWithIdentifierOrDefault:[[NSUserDefaults standardUserDefaults] objectForKey:TGOnegramAppIconSelectionKey]];
 }
 
 + (TGOnegramAppIcon *)currentIcon
 {
-    NSString *identifier = nil;
-    if ([self nativeSwitchingAvailable])
-    {
-        NSString *alternate = ((id (*)(id, SEL))objc_msgSend)([UIApplication sharedApplication], NSSelectorFromString(@"alternateIconName"));
-        if ([alternate hasPrefix:TGOnegramAppIconAlternatePrefix])
-            identifier = [alternate substringFromIndex:TGOnegramAppIconAlternatePrefix.length];
-    }
-    else
-        identifier = [[NSUserDefaults standardUserDefaults] objectForKey:TGOnegramAppIconSelectionKey];
-    TGOnegramAppIcon *icon = identifier == nil ? nil : [self iconWithIdentifier:identifier];
-    return icon != nil ? icon : [self iconWithIdentifier:[self defaultIdentifier]];
+    if (![self nativeSwitchingAvailable])
+        return [self storedIcon];
+    NSString *alternate = ((id (*)(id, SEL))objc_msgSend)([UIApplication sharedApplication], NSSelectorFromString(@"alternateIconName"));
+    NSString *identifier = [alternate hasPrefix:TGOnegramAppIconAlternatePrefix] ? [alternate substringFromIndex:TGOnegramAppIconAlternatePrefix.length] : nil;
+    return [self iconWithIdentifierOrDefault:identifier];
 }
 
 + (void)storeSelection:(TGOnegramAppIcon *)icon
@@ -200,52 +275,100 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
     [defaults synchronize];
 }
 
-+ (bool)bundleShowsIcon:(TGOnegramAppIcon *)icon
++ (bool)directory:(NSString *)directory containsFilesOfIcon:(TGOnegramAppIcon *)icon
 {
-    NSString *name = @"Icon-60@2x.png";
-    NSData *installed = [NSData dataWithContentsOfFile:[[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:name]];
-    NSData *expected = [NSData dataWithContentsOfFile:[TGOnegramAppIconSetPath(icon.identifier) stringByAppendingPathComponent:name]];
-    return installed != nil && expected != nil && [installed isEqualToData:expected];
-}
-
-+ (bool)writeIconFilesFromIdentifier:(NSString *)identifier
-{
-    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-    NSString *setPath = TGOnegramAppIconSetPath(identifier);
+    NSFileManager *fileManager = [[NSFileManager alloc] init];
+    NSString *setPath = TGOnegramAppIconSetPath(icon.identifier);
     for (NSString *name in TGOnegramAppIconFileNames())
     {
-        NSData *data = [NSData dataWithContentsOfFile:[setPath stringByAppendingPathComponent:name]];
-        if (data == nil || ![data writeToFile:[bundlePath stringByAppendingPathComponent:name] atomically:true])
+        if (![fileManager contentsEqualAtPath:[directory stringByAppendingPathComponent:name] andPath:[setPath stringByAppendingPathComponent:name]])
             return false;
     }
     return true;
 }
 
-+ (bool)rewriteBundleWithIcon:(TGOnegramAppIcon *)icon previous:(TGOnegramAppIcon *)previous
++ (bool)directoryHasNoIconFiles:(NSString *)directory
 {
-    if (![self writeIconFilesFromIdentifier:icon.identifier])
+    for (NSString *name in TGOnegramAppIconFileNames())
     {
-        if (previous != nil)
-            [self writeIconFilesFromIdentifier:previous.identifier];
-        return false;
+        if (access([[directory stringByAppendingPathComponent:name] fileSystemRepresentation], F_OK) == 0)
+            return false;
     }
-    char *arguments[] = {"uicache", NULL};
-    TGOnegramAppIconRun(TGOnegramAppIconCachePath, arguments);
     return true;
 }
 
-+ (void)selectIcon:(TGOnegramAppIcon *)icon completion:(void (^)(bool succeeded))completion
++ (bool)writeFilesOfIcon:(TGOnegramAppIcon *)icon toDirectory:(NSString *)directory
 {
-    void (^finish)(bool) = ^(bool succeeded)
+    NSString *setPath = TGOnegramAppIconSetPath(icon.identifier);
+    bool atomically = access([directory fileSystemRepresentation], W_OK) == 0;
+    for (NSString *name in TGOnegramAppIconFileNames())
+    {
+        NSData *data = [NSData dataWithContentsOfFile:[setPath stringByAppendingPathComponent:name]];
+        if (data == nil || ![data writeToFile:[directory stringByAppendingPathComponent:name] atomically:atomically])
+            return false;
+    }
+    return true;
+}
+
++ (bool)removeIconFilesFromDirectory:(NSString *)directory
+{
+    for (NSString *name in TGOnegramAppIconFileNames())
+        unlink([[directory stringByAppendingPathComponent:name] fileSystemRepresentation]);
+    return [self directoryHasNoIconFiles:directory];
+}
+
++ (bool)installFilesOfIcon:(TGOnegramAppIcon *)icon switching:(TGOnegramAppIconSwitching)switching
+{
+    if (switching == TGOnegramAppIconSwitchingRewrite)
+        return [self writeFilesOfIcon:icon toDirectory:[[NSBundle mainBundle] bundlePath]];
+    if (switching != TGOnegramAppIconSwitchingLive)
+        return false;
+    NSString *directory = [self liveIconDirectory];
+    if (icon.isDefault)
+        return [self removeIconFilesFromDirectory:directory];
+    NSFileManager *fileManager = [[NSFileManager alloc] init];
+    return [fileManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL] && [self writeFilesOfIcon:icon toDirectory:directory];
+}
+
++ (bool)filesOfIconInstalled:(TGOnegramAppIcon *)icon switching:(TGOnegramAppIconSwitching)switching
+{
+    if (switching == TGOnegramAppIconSwitchingRewrite)
+        return icon.isDefault || [self directory:[[NSBundle mainBundle] bundlePath] containsFilesOfIcon:icon];
+    NSString *directory = [self liveIconDirectory];
+    return icon.isDefault ? [self directoryHasNoIconFiles:directory] : [self directory:directory containsFilesOfIcon:icon];
+}
+
++ (bool)replaceIcon:(TGOnegramAppIcon *)previous withIcon:(TGOnegramAppIcon *)icon switching:(TGOnegramAppIconSwitching)switching
+{
+    if ([self installFilesOfIcon:icon switching:switching])
+        return true;
+    [self installFilesOfIcon:previous switching:switching];
+    return false;
+}
+
++ (bool)updateHomeScreenWithSwitching:(TGOnegramAppIconSwitching)switching
+{
+    if (switching == TGOnegramAppIconSwitchingRewrite)
+    {
+        char *arguments[] = {"uicache", NULL};
+        TGOnegramAppIconRun(TGOnegramAppIconCachePath, arguments);
+    }
+    return TGOnegramReloadHomeScreenIcon() && !TGOnegramHomeScreenMayKeepRenderedIcon();
+}
+
++ (void)selectIcon:(TGOnegramAppIcon *)icon completion:(void (^)(bool succeeded, bool homeScreenUpdated))completion
+{
+    void (^finish)(bool, bool) = ^(bool succeeded, bool homeScreenUpdated)
     {
         dispatch_async(dispatch_get_main_queue(), ^
         {
             if (completion != nil)
-                completion(succeeded);
+                completion(succeeded, homeScreenUpdated);
         });
     };
 
-    switch ([self switching])
+    TGOnegramAppIconSwitching switching = [self switching];
+    switch (switching)
     {
         case TGOnegramAppIconSwitchingNative:
         {
@@ -254,25 +377,25 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
             {
                 if (error == nil)
                     [self storeSelection:icon];
-                finish(error == nil);
+                finish(error == nil, error == nil);
             };
             ((void (*)(id, SEL, id, id))objc_msgSend)([UIApplication sharedApplication], NSSelectorFromString(@"setAlternateIconName:completionHandler:"), name, handler);
             break;
         }
         case TGOnegramAppIconSwitchingRewrite:
+        case TGOnegramAppIconSwitchingLive:
         {
-            TGOnegramAppIcon *previous = [self currentIcon];
             dispatch_async(TGOnegramAppIconQueue(), ^
             {
-                bool succeeded = [self rewriteBundleWithIcon:icon previous:previous];
+                bool succeeded = [self replaceIcon:[self storedIcon] withIcon:icon switching:switching];
                 if (succeeded)
                     [self storeSelection:icon];
-                finish(succeeded);
+                finish(succeeded, succeeded && [self updateHomeScreenWithSwitching:switching]);
             });
             break;
         }
         default:
-            finish(false);
+            finish(false, false);
             break;
     }
 }
@@ -281,15 +404,14 @@ static bool TGOnegramAppIconRun(const char *path, char *const arguments[])
 {
     if ([self nativeSwitchingAvailable])
         return;
-    NSString *identifier = [[NSUserDefaults standardUserDefaults] objectForKey:TGOnegramAppIconSelectionKey];
-    TGOnegramAppIcon *icon = identifier == nil ? nil : [self iconWithIdentifier:identifier];
-    if (icon == nil || icon.isDefault)
-        return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)), TGOnegramAppIconQueue(), ^
     {
-        if (![self rewriteSwitchingAvailable] || [self bundleShowsIcon:icon])
+        TGOnegramAppIconSwitching switching = [self fileSwitching];
+        TGOnegramAppIcon *icon = [self storedIcon];
+        if (icon == nil || switching == TGOnegramAppIconSwitchingUnavailable || [self filesOfIconInstalled:icon switching:switching])
             return;
-        [self rewriteBundleWithIcon:icon previous:[self iconWithIdentifier:[self defaultIdentifier]]];
+        if ([self replaceIcon:[self iconWithIdentifier:[self defaultIdentifier]] withIcon:icon switching:switching])
+            [self updateHomeScreenWithSwitching:switching];
     });
 }
 

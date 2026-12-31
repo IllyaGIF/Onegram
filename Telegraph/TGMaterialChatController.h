@@ -6,6 +6,7 @@
 @interface TGMaterialChatController : TGViewController
 
 @property (nonatomic, strong) TGPresentation *presentation;
+@property (nonatomic, strong) NSNumber *nextUnreadChatFolderId;
 
 + (bool)canOpenConversationWithId:(int64_t)conversationId;
 

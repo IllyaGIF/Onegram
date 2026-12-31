@@ -7,6 +7,7 @@
 @property (nonatomic, strong) TGLocationPallete *pallete;
 @property (nonatomic, copy) void (^mapModeChanged)(NSInteger);
 @property (nonatomic, copy) void (^trackModePressed)(void);
+@property (nonatomic) bool showsMapModes;
 
 - (void)setTrackingMode:(TGLocationTrackingMode)trackingMode animated:(bool)animated;
 - (void)setLocationAvailable:(bool)available animated:(bool)animated;

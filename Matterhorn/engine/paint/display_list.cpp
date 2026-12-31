@@ -166,6 +166,18 @@ void DisplayList::appendTranslated(const DisplayList& source, float x, float y)
         case Op::EndLayer:
             endLayer();
             break;
+        case Op::BeginFilter: {
+            FilterCommand command;
+            memcpy(&command, payload, sizeof(command));
+            command.bounds = translate(command.bounds);
+            u8* destination = append(Op::BeginFilter, header.size - sizeof(header));
+            memcpy(destination, payload, header.size - sizeof(header));
+            memcpy(destination, &command, sizeof(command));
+            break;
+        }
+        case Op::EndFilter:
+            endFilter();
+            break;
         case Op::BeginFixed:
             x = baseX + source.viewportX();
             y = baseY + source.viewportY();
@@ -242,11 +254,14 @@ u32 DisplayList::fontIndex(text::RasterFont& font)
     return static_cast<u32>(m_fonts.size() - 1);
 }
 
-void DisplayList::beginFixed(u64 identity)
+void DisplayList::beginFixed(u64 identity, bool followsBottom)
 {
     if (m_fixedStart > size())
         m_fixedStart = size();
-    memcpy(append(Op::BeginFixed, sizeof(identity)), &identity, sizeof(identity));
+    FixedCommand command {};
+    memcpy(command.key, &identity, sizeof(identity));
+    command.followsBottom = followsBottom;
+    memcpy(append(Op::BeginFixed, sizeof(command)), &command, sizeof(command));
 }
 
 void PixelRect::unite(const PixelRect& other)
@@ -310,6 +325,7 @@ PixelRect PaintDamage::tileRegion(i32 column, i32 row, i32 size, float scale) co
 namespace {
 
 constexpr float kClipRoundingReach = 8;
+constexpr Rect kUnclipped { -1e9f, -1e9f, 2e9f, 2e9f };
 
 Rect polygonBounds(const u8* payload)
 {
@@ -325,6 +341,24 @@ Rect polygonBounds(const u8* payload)
     return { left, top, right - left, bottom - top };
 }
 
+}
+
+float scaleOf(const PlaneTransform& transform)
+{
+    if (!(transform.i > 0))
+        return 1;
+    return fmaxf(hypotf(transform.a, transform.b), hypotf(transform.c, transform.d)) / transform.i;
+}
+
+Rect outset(const Rect& rect, float x, float y)
+{
+    return { rect.x - x, rect.y - y, rect.width + 2 * x, rect.height + 2 * y };
+}
+
+float FilterStep::reach() const
+{
+    const float spread = ceilf(sigma() * 3);
+    return kind == FilterKind::DropShadow ? spread + fmaxf(fabsf(values[1]), fabsf(values[2])) : spread;
 }
 
 bool drawsContent(Op op)
@@ -376,6 +410,8 @@ struct DamageCursor {
     Vector<Mapping, Pool::Raster> spaces;
     Vector<Clip, Pool::Raster> clips;
     Vector<usize, Pool::Raster> layers;
+    float spread { 0 };
+    Vector<float, Pool::Raster> spreads;
 
     bool sameState(const DamageCursor& other) const
     {
@@ -459,7 +495,7 @@ struct DamageCursor {
         if (clips.isEmpty())
             damage.invalidate();
         else
-            damage.add(maskBounds);
+            damage.add(outset(maskBounds, spread, spread));
     }
 
     void advance(usize match, PaintDamage& damage)
@@ -518,6 +554,25 @@ struct DamageCursor {
                 maskDepth = 0;
             layer = layers.takeLast();
             break;
+        case Op::BeginFilter: {
+            if (!current.transform.affine()) {
+                damage.invalidate();
+                break;
+            }
+            FilterCommand command;
+            memcpy(&command, payload(), sizeof(command));
+            const float reach = command.reach * scaleOf(current.transform);
+            const Rect bounds = clips.isEmpty() ? kUnclipped : outset(clip.bounds, reach, reach);
+            clips.push(clip);
+            clip = { bounds, match };
+            spreads.push(spread);
+            spread += reach;
+            break;
+        }
+        case Op::EndFilter:
+            clip = clips.takeLast();
+            spread = spreads.takeLast();
+            break;
         case Op::BeginSurface: {
             SurfaceCommand command;
             memcpy(&command, payload(), sizeof(command));
@@ -568,7 +623,7 @@ struct DamageCursor {
                 }
                 const Rect rect = drawBounds(op, payload());
                 if (!clippedOut(rect))
-                    damage.add(clippedBounds(rect));
+                    damage.add(outset(clippedBounds(rect), spread, spread));
             }
             break;
         }
@@ -660,6 +715,8 @@ void DisplayList::finishFixedForeground()
     PlaneTransform transform;
     Vector<PlaneTransform, Pool::Raster> spaces;
     Vector<PlaneTransform, Pool::Raster> transforms;
+    float spread = 0;
+    Vector<float, Pool::Raster> spreads;
     for (usize offset = 0; offset < size();) {
         const auto* header = reinterpret_cast<const CommandHeader*>(data() + offset);
         const u8* payload = data() + offset + sizeof(CommandHeader);
@@ -715,6 +772,18 @@ void DisplayList::finishFixedForeground()
             spaces.takeLast();
             --depth;
             break;
+        case Op::BeginFilter: {
+            FilterCommand command;
+            memcpy(&command, payload, sizeof(command));
+            spreads.push(spread);
+            spread += command.reach * scaleOf(transform);
+            ++depth;
+            break;
+        }
+        case Op::EndFilter:
+            spread = spreads.takeLast();
+            --depth;
+            break;
         case Op::PushClip:
         case Op::PushRoundedClip:
         case Op::BeginLayer:
@@ -744,7 +813,7 @@ void DisplayList::finishFixedForeground()
         if (bounds.isEmpty())
             continue;
         const auto mapped = transform.bounds(bounds.x, bounds.y, bounds.width, bounds.height);
-        bounds = { mapped.x, mapped.y, mapped.width, mapped.height };
+        bounds = outset({ mapped.x, mapped.y, mapped.width, mapped.height }, spread, spread);
         if (m_fixedBounds.isEmpty()) {
             m_fixedBounds = bounds;
         } else {
@@ -929,6 +998,21 @@ void DisplayList::endLayer()
     append(Op::EndLayer, 0);
 }
 
+void DisplayList::beginFilter(const FilterStep* steps, u32 count, const Rect* bounds)
+{
+    FilterCommand command { bounds ? *bounds : Rect {}, 1, bounds != nullptr, count };
+    for (u32 index = 0; index < count; ++index)
+        command.reach += steps[index].reach();
+    u8* payload = append(Op::BeginFilter, sizeof(command) + count * sizeof(FilterStep));
+    memcpy(payload, &command, sizeof(command));
+    memcpy(payload + sizeof(command), steps, count * sizeof(FilterStep));
+}
+
+void DisplayList::endFilter()
+{
+    append(Op::EndFilter, 0);
+}
+
 u32 DisplayList::imageIndex(image::Image& image)
 {
     if (const u32* existing = m_imageIndex.find(&image))
@@ -939,11 +1023,11 @@ u32 DisplayList::imageIndex(image::Image& image)
     return index;
 }
 
-void DisplayList::drawImage(image::Image& image, const Rect& destination, const Rect& clip)
+void DisplayList::drawImage(image::Image& image, const Rect& destination, const Rect& clip, bool joined)
 {
     if (destination.isEmpty() || clip.isEmpty())
         return;
-    DrawImageCommand command { destination, clip, imageIndex(image) };
+    DrawImageCommand command { destination, clip, imageIndex(image), joined };
     memcpy(append(Op::DrawImage, sizeof(command)), &command, sizeof(command));
 }
 

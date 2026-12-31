@@ -4,6 +4,7 @@
 @class TGImageMediaAttachment;
 @class TGVideoMediaAttachment;
 @class TGDocumentMediaAttachment;
+@class TGStoryAudience;
 
 typedef enum {
     TGStoryItemKindStory = 0,
@@ -23,11 +24,13 @@ typedef enum {
 @property (nonatomic, readonly) bool closeFriends;
 @property (nonatomic, readonly) bool contacts;
 @property (nonatomic, readonly) bool selectedContacts;
+@property (nonatomic, strong, readonly) TGStoryAudience *audience;
 @property (nonatomic, readonly) bool outgoing;
 @property (nonatomic, readonly) bool noforwards;
 @property (nonatomic, readonly) bool edited;
 @property (nonatomic, readonly) bool min;
 @property (nonatomic, strong, readonly) NSString *caption;
+@property (nonatomic, strong, readonly) NSArray *captionEntities;
 @property (nonatomic, strong, readonly) TGImageMediaAttachment *image;
 @property (nonatomic, strong, readonly) TGVideoMediaAttachment *video;
 @property (nonatomic, strong, readonly) TGDocumentMediaAttachment *videoDocument;

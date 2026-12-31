@@ -27,7 +27,8 @@ typedef enum {
 typedef enum {
     TGMusicPlayerRepeatTypeNone,
     TGMusicPlayerRepeatTypeAll,
-    TGMusicPlayerRepeatTypeOne
+    TGMusicPlayerRepeatTypeOne,
+    TGMusicPlayerRepeatTypeOnce
 } TGMusicPlayerRepeatType;
 
 @class OGTorrentTrack;
@@ -79,6 +80,7 @@ typedef enum {
 - (void)controlPlay;
 - (void)controlPause;
 - (void)controlPause:(void (^)())completion;
+- (void)prepareForRecording:(void (^)())completion;
 - (void)controlPlayPause;
 - (void)controlNext;
 - (void)controlPrevious;
@@ -96,6 +98,9 @@ typedef enum {
 
 - (void)controlOrder;
 - (void)controlRepeat;
+- (void)controlSetOrderType:(TGMusicPlayerOrderType)orderType;
+- (void)controlSetRepeatType:(TGMusicPlayerRepeatType)repeatType;
+- (void)controlMoveItem:(TGMusicPlayerItem *)item beforeItem:(TGMusicPlayerItem *)beforeItem;
 
 + (bool)isHeadsetPluggedIn;
 + (BOOL)pluginControlForTrack:(NSString *)track action:(NSString *)action position:(double)position;

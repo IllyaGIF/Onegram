@@ -70,6 +70,7 @@ typedef enum {
 @property (nonatomic) CGFloat inlineVideoCornerRadius;
 @property (nonatomic) int inlineVideoPosition;
 @property (nonatomic) CGFloat dustCornerRadius;
+@property (nonatomic, readonly) bool spoilerCovered;
 @property (nonatomic) bool flexibleTimestamp;
 @property (nonatomic, strong) UIColor *timestampTextColor;
 @property (nonatomic) bool serviceTimestampStyle;
@@ -80,6 +81,7 @@ typedef enum {
 - (void)setBlurlessOverlay:(bool)blurless;
 - (void)setOverlayDiameter:(CGFloat)overlayDiameter;
 - (void)setOverlayType:(int)overlayType animated:(bool)animated;
+- (void)setSpoilerCovered:(bool)spoilerCovered animated:(bool)animated;
 - (void)setProgress:(CGFloat)progress animated:(bool)animated;
 - (void)setSecretProgress:(CGFloat)progress completeDuration:(NSTimeInterval)completeDuration animated:(bool)animated;
 - (void)setTimestampUnlimitedWidth:(bool)unlimitedWidth;

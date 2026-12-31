@@ -729,6 +729,22 @@ static bool TGTLDynamicEncodeValue(NSOutputStream *os, NSString *type, id value,
     return true;
 }
 
+@implementation TGTLDynamicObject (Serialization)
+
+- (NSData *)serializedData
+{
+    NSOutputStream *os = [[NSOutputStream alloc] initToMemory];
+    [os open];
+    __autoreleasing NSError *error = nil;
+    NSData *data = TGTLDynamicEncodeValue(os, @"Object", self, &error) ? [os currentBytes] : nil;
+    [os close];
+    if (error != nil)
+        TGLog(@"TLDYNAMIC %@", error.localizedDescription);
+    return data;
+}
+
+@end
+
 @interface TGTLDynamicRpc ()
 {
     TGTLDynamicEntry *_entry;
@@ -738,6 +754,125 @@ static bool TGTLDynamicEncodeValue(NSOutputStream *os, NSString *type, id value,
 @end
 
 @implementation TGTLDynamicRpc
+
+static uint32_t TGTLDynamicReadSignature(NSData *payload, NSUInteger offset)
+{
+    uint8_t bytes[4] = {0, 0, 0, 0};
+    if (offset + 4 <= payload.length)
+        [payload getBytes:bytes range:NSMakeRange(offset, 4)];
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static NSUInteger TGTLDynamicWrappedRequestOffset(NSData *payload)
+{
+    NSUInteger offset = 0;
+    while (offset + 4 <= payload.length)
+    {
+        uint32_t signature = TGTLDynamicReadSignature(payload, offset);
+        if (signature == 0xbf9459b7u)
+            offset += 4;
+        else if (signature == 0xcb9f372du || signature == 0xaca9fd2eu)
+            offset += 12;
+        else if (signature == 0xda9b0d0du)
+            offset += 8;
+        else if (signature == 0x3dc4b4f0u)
+        {
+            uint32_t count = TGTLDynamicReadSignature(payload, offset + 8);
+            if (count > payload.length / 8)
+                break;
+            offset += 12 + (NSUInteger)count * 8;
+        }
+        else
+            break;
+    }
+    return offset;
+}
+
++ (NSString *)sensitiveMethodNameForPayload:(NSData *)payload
+{
+    static NSDictionary *sensitiveSignatures = nil;
+    static NSSet *sensitiveNames = nil;
+    static NSDictionary *paidMessageFlags = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^
+    {
+        sensitiveSignatures = @{
+            @(0x7f18176au): @"payments.transferStarGift",
+            @(0xedbe6ccbu): @"payments.updateStarGiftPrice",
+            @(0x74bf076bu): @"payments.convertStarGift",
+            @(0xaed6e4f5u): @"payments.upgradeStarGift",
+            @(0xc8ca817bu): @"payments.getStarGiftWithdrawalUrl",
+            @(0xec2030aeu): @"payments.withdrawStarGift",
+            @(0x3cdaf8aau): @"payments.deleteStarGift",
+            @(0xb0f9684fu): @"payments.craftStarGift",
+            @(0x7998c914u): @"payments.sendStarsForm",
+            @(0x2d03522fu): @"payments.sendPaymentForm",
+            @(0x58bbcb50u): @"messages.sendPaidReaction",
+            @(0xcc5bebb3u): @"payments.fulfillStarsSubscription",
+            @(0xc7770878u): @"payments.changeStarsSubscription",
+            @(0x8fb86b41u): @"payments.sendStarGiftOffer",
+            @(0x2433dc92u): @"payments.getStarsRevenueWithdrawalUrl",
+            @(0xe894ad4du): @"auth.acceptLoginToken",
+            @(0xe5bfffcdu): @"auth.exportAuthorization",
+            @(0x9fab0d1au): @"auth.resetAuthorizations",
+            @(0xdf77f3bcu): @"account.resetAuthorization",
+            @(0x2d01b9efu): @"account.resetWebAuthorization",
+            @(0x682d2594u): @"account.resetWebAuthorizations",
+            @(0x418d4e0bu): @"account.deleteAccount",
+            @(0xa59b102fu): @"account.updatePasswordSettings",
+            @(0x9308ce1bu): @"account.resetPassword",
+            @(0x70c32edbu): @"account.changePhone",
+            @(0x66a08c7eu): @"account.updateConnectedBot",
+            @(0xf3ed4c73u): @"account.acceptAuthorization",
+            @(0x8f38cd1fu): @"channels.editCreator",
+            @(0x9a98ad68u): @"channels.editAdmin",
+            @(0xc0111fe3u): @"channels.deleteChannel",
+            @(0x3514b3deu): @"channels.updateUsername",
+            @(0x50f24105u): @"channels.toggleUsername",
+            @(0x3e0bdd7cu): @"account.updateUsername",
+            @(0x58d6b376u): @"account.toggleUsername",
+            @(0xbf899aa0u): @"account.setAuthorizationTTL",
+            @(0xd9e5d9e2u): @"wallet.sendTransfer",
+            @(0x9077c9acu): @"wallet.exportSecretPhrase",
+            @(0xd8c72eecu): @"wallet.replaceWallet",
+            @(0x4500c525u): @"wallet.enableBackup",
+            @(0x0b0bf0dau): @"wallet.disableBackup",
+            @(0xc2c00779u): @"wallet.tonConnectSubmitConnectResult",
+            @(0xfac67d3cu): @"wallet.tonConnectSubmitResponse",
+            @(0xc1cd5ea9u): @"initConnection",
+            @(0xdd289f8eu): @"invokeWithBusinessConnection",
+            @(0x1df92984u): @"invokeWithGooglePlayIntegrity",
+            @(0xadbb0f94u): @"invokeWithReCaptcha",
+            @(0x0dae54f8u): @"invokeWithApnsSecret",
+            @(0x365275f2u): @"invokeWithMessagesRange",
+            @(0x3072cfa1u): @"gzip_packed"
+        };
+        sensitiveNames = [[NSSet setWithArray:[sensitiveSignatures allValues]] setByAddingObjectsFromArray:@[@"messages.editChatCreator", @"auth.logOut", @"auth.exportLoginToken", @"account.setAccountTTL", @"account.deletePasskey", @"payments.resolveStarGiftOffer"]];
+        paidMessageFlags = @{
+            @"messages.sendMessage": @((1u << 21) | (1u << 19)),
+            @"messages.sendMedia": @((1u << 21) | (1u << 19)),
+            @"messages.forwardMessages": @((1u << 21) | (1u << 19)),
+            @"messages.sendMultiMedia": @((1u << 21) | (1u << 19)),
+            @"messages.sendInlineBotResult": @(1u << 21),
+            @"channels.searchPosts": @(1u << 2),
+            @"phone.sendGroupCallMessage": @(1u << 0)
+        };
+    });
+    NSUInteger offset = TGTLDynamicWrappedRequestOffset(payload);
+    if (offset + 4 > payload.length)
+        return nil;
+    uint32_t signature = TGTLDynamicReadSignature(payload, offset);
+    NSString *knownName = sensitiveSignatures[@(signature)];
+    if (knownName != nil)
+        return knownName;
+    NSString *name = [[TGTLDynamicScheme sharedScheme] methodNameWithSignature:(int32_t)signature];
+    if (name == nil)
+        return nil;
+    if ([sensitiveNames containsObject:name])
+        return name;
+    uint32_t paidFlags = [paidMessageFlags[name] unsignedIntValue];
+    return (TGTLDynamicReadSignature(payload, offset + 4) & paidFlags) != 0 ? name : nil;
+}
 
 + (NSString *)methodNameForPayload:(NSData *)payload
 {
@@ -877,6 +1012,12 @@ static bool TGTLDynamicEncodeValue(NSOutputStream *os, NSString *type, id value,
 @end
 
 @implementation TGTLDynamicObject (MessageActionParsing)
+
++ (NSString *)constructorNameForSignature:(int32_t)signature
+{
+    TGTLDynamicEntry *entry = [[TGTLDynamicScheme sharedScheme] typeWithSignature:signature];
+    return entry == nil ? nil : entry->_name;
+}
 
 + (instancetype)parseObjectFromStream:(NSInputStream *)stream signature:(int32_t)signature error:(NSError **)error
 {

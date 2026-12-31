@@ -1393,6 +1393,55 @@ static void TGPresentationAddBubbleCornersPath(CGMutablePathRef path, CGRect rec
     CGPathCloseSubpath(path);
 }
 
++ (UIImage *)cardImageWithColor:(UIColor *)color pageColor:(UIColor *)pageColor sideInset:(CGFloat)sideInset gap:(CGFloat)gap topRadius:(CGFloat)topRadius bottomRadius:(CGFloat)bottomRadius
+{
+    CGFloat widestRadius = MAX(topRadius, bottomRadius);
+    CGFloat leftCap = CGCeil(sideInset + widestRadius);
+    CGFloat topCap = CGCeil(topRadius);
+    CGSize size = CGSizeMake(leftCap * 2.0f + 1.0f, topCap + 1.0f + CGCeil(bottomRadius + gap));
+    UIGraphicsBeginImageContextWithOptions(size, true, 0.0f);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSetFillColorWithColor(context, pageColor.CGColor);
+    CGContextFillRect(context, CGRectMake(0.0f, 0.0f, size.width, size.height));
+    CGMutablePathRef path = CGPathCreateMutable();
+    TGPresentationAddBubbleCornersPath(path, CGRectMake(sideInset, 0.0f, size.width - sideInset * 2.0f, size.height - gap), topRadius, topRadius, bottomRadius, bottomRadius);
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextAddPath(context, path);
+    CGContextFillPath(context);
+    CGPathRelease(path);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [image stretchableImageWithLeftCapWidth:(NSInteger)leftCap topCapHeight:(NSInteger)topCap];
+}
+
++ (UIImage *)materialBubbleImageWithColor:(UIColor *)color outgoing:(bool)outgoing mergedTop:(bool)mergedTop radius:(CGFloat)radius
+{
+    static const CGFloat joinedRadius = 6.0f;
+    static const CGFloat bodyInset = 1.0f;
+    static const CGFloat tailInset = 6.0f;
+    CGFloat capRadius = MAX(joinedRadius, radius);
+    CGFloat side = capRadius * 2.0f + 1.0f;
+    CGSize size = CGSizeMake(bodyInset + side + tailInset, side + bodyInset * 2.0f);
+    UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!outgoing)
+    {
+        CGContextTranslateCTM(context, size.width, 0.0f);
+        CGContextScaleCTM(context, -1.0f, 1.0f);
+    }
+    CGFloat tailRadius = MIN(joinedRadius, radius);
+    CGMutablePathRef path = CGPathCreateMutable();
+    TGPresentationAddBubbleCornersPath(path, CGRectMake(bodyInset, bodyInset, side, side), radius, mergedTop ? tailRadius : radius, tailRadius, radius);
+    CGContextSetFillColorWithColor(context, color.CGColor);
+    CGContextAddPath(context, path);
+    CGContextFillPath(context);
+    CGPathRelease(path);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    NSInteger leadingCap = (NSInteger)(outgoing ? bodyInset + capRadius : tailInset + capRadius);
+    return [image stretchableImageWithLeftCapWidth:leadingCap topCapHeight:(NSInteger)(bodyInset + capRadius)];
+}
+
 + (UIImage *)chatBubbleImage:(UIColor *)color borderColor:(UIColor *)borderColor outgoing:(bool)outgoing hasTail:(bool)hasTail mergedTop:(bool)mergedTop mainRadius:(CGFloat)mainRadius auxiliaryRadius:(CGFloat)auxiliaryRadius
 {
     UIGraphicsBeginImageContextWithOptions(CGSizeMake(40, 33), false, 0.0f);
@@ -2189,6 +2238,46 @@ static void TGMessagesBubbleAddPath(CGContextRef context, CGSize size, bool outg
     UIImage *icon = TGTintedImage(TGImageNamed(@"ChatNavigateToUnseenMentionsIcon.png"), color);
     [icon drawAtPoint:CGPointMake(CGFloor((38.0f - icon.size.width) / 2.0f), CGFloor((38.0f - icon.size.height) / 2.0f))];
    
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
++ (void)drawReactionsGlyphInContext:(CGContextRef)context size:(CGSize)size color:(UIColor *)color
+{
+    CGFloat originX = CGFloor((size.width - 24.0f) / 2.0f) + 1.2f;
+    CGFloat originY = CGFloor((size.height - 24.0f) / 2.0f) + 23.467f;
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, originX + 10.8f, originY - 18.726f);
+    CGPathAddCurveToPoint(path, NULL, originX + 11.822f, originY - 20.6f, originX + 13.415f, originY - 21.667f, originX + 15.484f, originY - 21.667f);
+    CGPathAddCurveToPoint(path, NULL, originX + 18.895f, originY - 21.667f, originX + 21.6f, originY - 18.93f, originX + 21.6f, originY - 15.005f);
+    CGPathAddCurveToPoint(path, NULL, originX + 21.6f, originY - 10.429f, originX + 17.772f, originY - 5.916f, originX + 11.794f, originY - 2.067f);
+    CGPathAddCurveToPoint(path, NULL, originX + 11.486f, originY - 1.872f, originX + 11.126f, originY - 1.66f, originX + 10.8f, originY - 1.66f);
+    CGPathAddCurveToPoint(path, NULL, originX + 10.474f, originY - 1.66f, originX + 10.114f, originY - 1.872f, originX + 9.806f, originY - 2.067f);
+    CGPathAddCurveToPoint(path, NULL, originX + 3.828f, originY - 5.916f, originX + 0.0f, originY - 10.429f, originX + 0.0f, originY - 15.005f);
+    CGPathAddCurveToPoint(path, NULL, originX + 0.0f, originY - 18.93f, originX + 2.716f, originY - 21.667f, originX + 6.127f, originY - 21.667f);
+    CGPathAddCurveToPoint(path, NULL, originX + 8.196f, originY - 21.667f, originX + 9.795f, originY - 20.6f, originX + 10.8f, originY - 18.726f);
+    CGPathCloseSubpath(path);
+    CGContextSetStrokeColorWithColor(context, color.CGColor);
+    CGContextSetLineWidth(context, 1.66f);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    CGContextAddPath(context, path);
+    CGContextStrokePath(context);
+    CGPathRelease(path);
+}
+
++ (UIImage *)chatReactionsButton:(UIColor *)color backgroundColor:(UIColor *)backgroundColor borderColor:(UIColor *)borderColor
+{
+    CGSize size = CGSizeMake(38.0f, 38.0f);
+    UIGraphicsBeginImageContextWithOptions(size, false, 0.0f);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGContextSetFillColorWithColor(context, backgroundColor.CGColor);
+    CGContextFillEllipseInRect(context, CGRectMake(0.5f, 0.5f, 37.0f, 37.0f));
+    CGContextSetStrokeColorWithColor(context, borderColor.CGColor);
+    CGContextSetLineWidth(context, TGScreenPixel);
+    CGContextStrokeEllipseInRect(context, CGRectMake(0.25f, 0.25f, 37.5f, 37.5f));
+    [self drawReactionsGlyphInContext:context size:size color:color];
+    
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     return image;

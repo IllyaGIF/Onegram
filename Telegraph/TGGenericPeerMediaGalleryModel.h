@@ -10,6 +10,7 @@
 @property (nonatomic, readonly) int64_t peerId;
 @property (nonatomic) int64_t attachedPeerId;
 @property (nonatomic) bool disableActions;
+@property (nonatomic) bool disableSharing;
 @property (nonatomic) bool disableDelete;
 
 - (instancetype)initWithPeerId:(int64_t)peerId atMessageId:(int32_t)atMessageId allowActions:(bool)allowActions important:(bool)important;

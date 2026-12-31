@@ -3,15 +3,34 @@
 #include "base/string_view.h"
 #include "base/vector.h"
 
-#include <quickjs.h>
+#include "js/js.h"
 
 namespace mh::script {
 
-int tryLockIndexedDB(const char* profile, StringView origin, bool shared);
-void unlockIndexedDB(int descriptor);
-int tryLockIDBConnection(const char* profile, StringView origin, StringView database, bool upgrade, bool shared);
-bool setIDBUpgrade(const char* profile, StringView origin, StringView database, StringView intent);
-void readIDBUpgrade(const char* profile, StringView origin, StringView database, Vector<u8>& intent);
+enum class IndexedDBCommand : u8 {
+    Connection,
+    Lock,
+    Unlock,
+    Read,
+    Write,
+};
+
+class IndexedDBAccess {
+public:
+    IndexedDBAccess() = default;
+    IndexedDBAccess(const IndexedDBAccess&) = delete;
+    IndexedDBAccess& operator=(const IndexedDBAccess&) = delete;
+    ~IndexedDBAccess() { release(); }
+
+    js::Value call(js::Context* context, const char* profile, StringView origin, IndexedDBCommand command, int count, js::Value* arguments);
+    void release();
+
+private:
+    js::Value connect(js::Context* context, const char* profile, StringView origin, int count, js::Value* arguments);
+
+    int m_lock { -1 };
+    Vector<int, Pool::Script> m_connections;
+};
 
 enum class WebStorageCommand : u32 {
     Length,
@@ -21,22 +40,20 @@ enum class WebStorageCommand : u32 {
     Remove,
     Clear,
     Keys,
-    Revision,
-    Events,
 };
 
 struct WebStorageArea;
 
+void discardWebStorage(const char* profile);
 void flushWebStorage(const char* profile);
-WebStorageArea* acquireWebStorage(JSContext* context, const char* profile, StringView origin, bool load);
+bool clearStoredData(const char* profile);
+WebStorageArea* acquireWebStorage(js::Context* context, const char* profile, StringView origin);
 void releaseWebStorage(WebStorageArea* area);
 WebStorageArea* createSessionStorage();
+WebStorageArea* copySessionStorage(const WebStorageArea& source);
 void destroySessionStorage(WebStorageArea* area);
-JSValue callWebStorage(JSContext* context, WebStorageArea& area, WebStorageCommand command, int count, JSValueConst* arguments,
-    const void* sender, StringView url);
+js::Value callWebStorage(js::Context* context, WebStorageArea& area, WebStorageCommand command, int count, js::Value* arguments);
 u64 indexedDBUsage(const char* profile, StringView origin);
 u64 indexedDBQuota();
-JSValue readIndexedDB(JSContext* context, const char* profile, StringView origin, u32 cachedRevision);
-JSValue writeIndexedDB(JSContext* context, const char* profile, StringView origin, u32 revision, JSValueConst snapshot);
 
 }

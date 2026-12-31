@@ -91,6 +91,8 @@ struct FaceMetrics {
     i16 strikeoutThickness;
     i16 superscriptOffset;
     i16 subscriptOffset;
+    i16 averageAdvance;
+    u16 boundsWidth;
 };
 
 constexpr u8 kFaceItalic = 1;

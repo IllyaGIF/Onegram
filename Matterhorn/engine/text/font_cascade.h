@@ -59,6 +59,7 @@ public:
 };
 
 class FontContext;
+class Shaper;
 
 class FontCascade {
 public:
@@ -70,6 +71,7 @@ public:
 
     const FontDescription& description() const { return m_description; }
     Font* primaryFont();
+    Font* leadingFont();
     Font* fontForCluster(const u32* codes, u32 count, bool emojiPresentation);
     FontContext& context() const { return *m_context; }
     bool isStale() const;
@@ -107,6 +109,7 @@ public:
 
     void preloadPlatformFonts();
     FontDatabase& database();
+    Shaper& shaper() { return *m_shaper; }
     Ref<FontCascade> cascade(const FontDescription& description, FontSelector* selector);
     Ref<Font> font(Ref<FontFace> face, const FontDescription& description);
     void removeSelector(FontSelector* selector);
@@ -127,6 +130,8 @@ private:
     };
 
     static void loadPlatformFonts(void* database);
+
+    Shaper* m_shaper;
 
     FontDatabase m_database;
     platform::Thread m_platformFontLoader;

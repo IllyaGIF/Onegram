@@ -11,6 +11,7 @@ _controllers = weakref.WeakValueDictionary()
 _EDITABLE = ('selector', 'input', 'field', 'edit_text')
 _SECTION_GAP = 22.0
 _SLIDER_WIDTH = 126.0
+_GESTURE_BEGAN = 1
 
 
 def refresh_plugin_pages(plugin_id):
@@ -63,6 +64,9 @@ def _native_classes():
             static_scroll = None
             on_refresh = None
             close_target = None
+            focused_alias = None
+            appeared = False
+            refreshed = False
 
             @objc.method('v@:')
             def viewDidLoad(self):
@@ -129,6 +133,20 @@ def _native_classes():
                 self.send_super('viewWillAppear:', animated)
                 if self.description is not None:
                     _callback(self.record, lambda: settings_ui.rebuild(self.description['page']), self._refresh)
+
+            @objc.method('v@:' + ('B' if objc.encoding.POINTER_SIZE == 8 else 'c'))
+            def viewDidAppear_(self, animated):
+                self.send_super('viewDidAppear:', animated)
+                self.appeared = True
+                self._reveal_focused_row()
+
+            def _reveal_focused_row(self):
+                if not self.focused_alias or not self.appeared or not self.refreshed:
+                    return
+                index = settings_ui.linked_row(self.description['rows'], self.focused_alias)
+                self.focused_alias = None
+                if index is not None:
+                    uikit.cls('OGPluginStyle').send('highlightRow:inSettingsTable:', index, self.objc.send('tableView'))
 
             @objc.method(integer + '@:@' + integer)
             def tableView_numberOfRowsInSection_(self, table, section):
@@ -201,6 +219,8 @@ def _native_classes():
                     cell.send('detailTextLabel').send('setText:', objc.ns_string(subtitle))
                 kind = row['type']
                 self._style_cell(cell, index)
+                if row.get('link_alias'):
+                    self._connect_link(cell.send('contentView'), index)
                 if kind == 'comment':
                     cell.send('textLabel').send('setText:', None)
                     cell.send('detailTextLabel').send('setText:', None)
@@ -345,6 +365,27 @@ def _native_classes():
                     cell.send('contentView').send('addSubview:', button)
                 cell.send('setSelectionStyle:', 0)
 
+            def _connect_link(self, view, index):
+                link = settings_ui.link(self.description['page'], self.description['rows'][index])
+                if link is None:
+                    return
+                existing = self.controls.get((index, 'link'))
+                if existing is None:
+                    target = Control.create()
+                    peer = objc.peer(target)
+                    self.controls[(index, 'link')] = target, peer
+                else:
+                    target, peer = existing
+                peer.handler = lambda sender: self._offer_link(sender, link)
+                recognizer = uikit.cls('UILongPressGestureRecognizer').send('alloc').send('initWithTarget:action:', target, objc.selector('changed:'))
+                view.send('addGestureRecognizer:', recognizer)
+
+            def _offer_link(self, recognizer, link):
+                if int(recognizer.send('state')) != _GESTURE_BEGAN:
+                    return
+                dialogs.sheet(link, [uikit.localized('Conversation.ContextMenuCopyLink', 'Copy Link')],
+                              lambda choice: uikit.general_pasteboard().send('setString:', objc.ns_string(link)) if choice is not None else None)
+
             def _connect(self, control, index, convert, event=4096, key=None, action='change'):
                 identifier = index if key is None else key
                 existing = self.controls.get(identifier)
@@ -379,6 +420,8 @@ def _native_classes():
                     self.objc.send('tableView').send('reloadData')
                 if self.on_refresh is not None:
                     self.on_refresh(description)
+                self.refreshed = True
+                self._reveal_focused_row()
 
             def _change(self, index, value, action='change'):
                 def invoke():
@@ -445,7 +488,7 @@ def _dismiss(presenter, modal, animated):
         presenter.send('dismissModalViewControllerAnimated:', bool(animated))
 
 
-def present(description, controller=None):
+def present(description, controller=None, link_alias=None):
     record = plugins.manager().record(description['plugin'])
     if record is None or not record.loaded:
         settings_ui.close_page(description['page'])
@@ -459,6 +502,7 @@ def present(description, controller=None):
     peer.description = description
     peer.controls = {}
     peer.record = record
+    peer.focused_alias = link_alias
     _controllers[description['page']] = peer
     navigation = presenter.send('navigationController') if presenter.responds('navigationController') else None
     modal = None

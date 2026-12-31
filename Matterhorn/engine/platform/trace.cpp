@@ -196,6 +196,20 @@ void* monitor(void*)
 
 }
 
+void notice(const char* format, ...)
+{
+    char line[256];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+#if defined(__APPLE__)
+    syslog(LOG_NOTICE, "%s", line);
+#else
+    fprintf(stderr, "%s\n", line);
+#endif
+}
+
 void setEnabled(bool enabled)
 {
     __atomic_store_n(&g_enabled, enabled, __ATOMIC_RELAXED);
@@ -249,6 +263,13 @@ u32 beginNavigation(StringView host, StringView path)
     label(cleanPath, sizeof(cleanPath), path);
     event("nav.begin", id, "host=%s path=%s", cleanHost, cleanPath);
     return id;
+}
+
+void measure(u32 nav, StringView name, double start, double duration)
+{
+    char text[160];
+    label(text, sizeof(text), name);
+    event("js.measure", nav, "name=%s start_ms=%.1f duration_ms=%.1f", text, start, duration);
 }
 
 void error(u32 nav, StringView message)

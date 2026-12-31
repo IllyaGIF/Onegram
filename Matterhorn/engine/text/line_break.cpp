@@ -112,6 +112,12 @@ usize buildUnits(const u16* text, usize length, const LineBreakOptions& options,
     usize position = 0;
     while (position < length) {
         usize at = position;
+        if (const u16 unit = text[at]; (unit | 0x20) - 'a' < 26u || unit == ' ') {
+            const LB letter = options.wordBreak == WordBreakMode::BreakAll ? LB::ID : LB::AL;
+            units[count++] = { static_cast<u32>(at), unit == ' ' ? LB::SP : letter, 0 };
+            ++position;
+            continue;
+        }
         u32 code = codePointAt(text, length, at, position);
         u32 properties = unicodeProperties(code);
         LB value = resolveClass(code, properties, options);
@@ -284,6 +290,43 @@ NumberState advanceNumber(NumberState state, LB value)
     return NumberState::None;
 }
 
+struct AsciiSet {
+    u64 low;
+    u64 high;
+
+    bool contains(u16 unit) const { return ((unit < 64 ? low : high) >> (unit & 63)) & 1; }
+};
+
+constexpr AsciiSet kBreaksBeforeOpening { 0x6c005e6e00000000ull, 0x7000000030000000ull };
+constexpr AsciiSet kOpening { 0x1000010000000000ull, 0x0800000008000000ull };
+constexpr AsciiSet kAfterHyphen { 0x70002dec00000000ull, 0x5fffffffdfffffffull };
+constexpr AsciiSet kAfterQuestion { 0x73ff2d7800000000ull, 0x5fffffffdfffffffull };
+
+bool isPrintableAscii(u16 unit)
+{
+    return static_cast<u16>(unit - 0x21) < 0x5e;
+}
+
+bool isAsciiLetterOrDigit(u16 unit)
+{
+    return static_cast<u16>((unit | 0x20) - 'a') < 26 || static_cast<u16>(unit - '0') < 10;
+}
+
+bool breaksAsciiPair(const u16* text, usize index)
+{
+    const u16 left = text[index - 1], right = text[index];
+    if (isAsciiLetterOrDigit(left))
+        return false;
+    if (left == '-') {
+        if (static_cast<u16>(right - '0') < 10)
+            return index > 1 && isAsciiLetterOrDigit(text[index - 2]);
+        return kAfterHyphen.contains(right);
+    }
+    if (left == '?')
+        return kAfterQuestion.contains(right);
+    return kBreaksBeforeOpening.contains(left) && kOpening.contains(right);
+}
+
 }
 
 void findLineBreaks(const u16* text, usize length, const LineBreakOptions& options, Arena& scratch, u8* breaks)
@@ -297,6 +340,24 @@ void findLineBreaks(const u16* text, usize length, const LineBreakOptions& optio
     Context context { units, count, options.strictness == LineBreakStrictness::Loose, 0, advanceNumber(NumberState::None, units[0].lineClass), units[0].lineClass == LB::RI };
     for (usize index = 1; index < count; ++index) {
         LB previous = units[index - 1].lineClass;
+        if (previous == LB::AL && units[index].lineClass == LB::AL && !units[index - 1].flags) {
+            context.base = index - 1;
+            context.number = NumberState::None;
+            context.regionalOdd = false;
+            continue;
+        }
+        if (previous == LB::AL && units[index].lineClass == LB::SP && !units[index - 1].flags) {
+            context.base = index - 1;
+            context.number = NumberState::None;
+            context.regionalOdd = false;
+            continue;
+        }
+        if (previous == LB::SP && units[index].lineClass == LB::AL && units[context.base].lineClass == LB::AL) {
+            breaks[units[index].offset] = kLineBreakAllowed;
+            context.number = NumberState::None;
+            context.regionalOdd = false;
+            continue;
+        }
         if (previous != LB::SP)
             context.base = index - 1;
         u8 result = decide(context, index);
@@ -309,6 +370,13 @@ void findLineBreaks(const u16* text, usize length, const LineBreakOptions& optio
     }
     breaks[length] = kLineBreakMandatory;
     scratch.rewind(marker);
+
+    if (options.wordBreak != WordBreakMode::BreakAll) {
+        for (usize index = 1; index < length; ++index) {
+            if (isPrintableAscii(text[index]) && isPrintableAscii(text[index - 1]))
+                breaks[index] = breaksAsciiPair(text, index) ? kLineBreakAllowed : kLineBreakNone;
+        }
+    }
 
     if (options.strictness == LineBreakStrictness::Anywhere) {
         GraphemeBreaker breaker;

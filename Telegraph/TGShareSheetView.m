@@ -24,6 +24,7 @@
 
 static CGFloat blurStaticOffset = 10.0f;
 static CGFloat blurDynamicOffset = 5.0f;
+static const CGFloat TGShareSheetPadMaximumWidth = 414.0f;
 
 @interface TGShareSheetView ()
 {
@@ -233,7 +234,10 @@ static CGFloat blurDynamicOffset = 5.0f;
 }
 
 - (UIEdgeInsets)insets {
-    return UIEdgeInsetsMake(8.0f, 10.0f, 10.0f, 10.0f);
+    CGFloat sideInset = 10.0f;
+    if (TGIsPad())
+        sideInset = MAX(sideInset, CGFloor((self.frame.size.width - TGShareSheetPadMaximumWidth) / 2.0f));
+    return UIEdgeInsetsMake(8.0f, sideInset, 10.0f, sideInset);
 }
 
 - (void)setSafeAreaInset:(UIEdgeInsets)safeAreaInset

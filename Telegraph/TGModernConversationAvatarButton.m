@@ -1,4 +1,5 @@
 #import "TGModernConversationAvatarButton.h"
+#import "../OnegramPlatform/OGPlatformMaterial.h"
 #import "../OnegramPlatform/OGPlatformUIKit.h"
 
 #import "../submodules/LegacyComponents/LegacyComponents/LegacyComponents.h"
@@ -7,6 +8,7 @@
 
 #import "TGAppDelegate.h"
 
+#import "TGMaterialDesign.h"
 #import "TGPresentation.h"
 #import "TGOnegramSettings.h"
 #import "../OnegramUI/Core/OGConversationAppearance.h"
@@ -88,6 +90,8 @@ static const CGFloat TGModernConversationAvatarDefaultTopInset = 4.0f;
 {
     if ([notification.userInfo[TGOnegramSettingsChangedKey] isEqual:TGOnegramSettingAppearanceRoundChatAvatar])
         [self updateAvatarShape];
+    else
+        [self setNeedsLayout];
 }
 
 - (void)updateAvatarShape
@@ -132,6 +136,7 @@ static const CGFloat TGModernConversationAvatarDefaultTopInset = 4.0f;
     if (_inlineLayout == inlineLayout)
         return;
     _inlineLayout = inlineLayout;
+    _brandedOverlayView.hidden = inlineLayout;
     [self setNeedsLayout];
 }
 
@@ -142,6 +147,11 @@ static const CGFloat TGModernConversationAvatarDefaultTopInset = 4.0f;
     CGPoint origin = CGPointMake(CGFloor((size.width - side) / 2.0f), CGFloor((size.height - side) / 2.0f));
     _avatarView.frame = CGRectMake(origin.x, origin.y, side, side);
     [self updateAvatarShape];
+    if ([TGPresentation materialStyle])
+    {
+        OGPlatformApplyScallopedMask(_avatarView.layer);
+        OGPlatformSetScallopedMaskRotating(_avatarView.layer, [TGMaterialDesign rotatesAvatars]);
+    }
     CGFloat cell = CGFloor((side - 1.0f - TGScreenPixel) / 2.0f);
     NSInteger index = 0;
     for (TGLetteredAvatarView *avatarView in _avatarViews)

@@ -307,7 +307,7 @@ u32 FontDatabase::addFile(const char* path)
     for (u32 index = 0; index < faces; ++index) {
         SfntFont font;
         FaceDescription description;
-        if (!font.open(file.data(), file.size(), index) || !describeFace(font, description))
+        if (!font.open(file.data(), file.size(), index) || !describeFace(font, description) || !description.names[kFaceNameFamily][0])
             continue;
         if (!pathOffset)
             pathOffset = storeString(StringView::fromCString(path));
@@ -542,6 +542,16 @@ Ref<FontFace> FontDatabase::loadFace(u32 face)
     Ref<FontFace> result = FontFace::create(move(data), entry.index);
     m_loaded.set(face, result);
     return result;
+}
+
+StringView FontDatabase::postscriptName(const FontFace& face) const
+{
+    StringView name;
+    m_loaded.forEach([&](u32 index, const Ref<FontFace>& loaded) {
+        if (loaded.get() == &face)
+            name = string(m_faces[index].postscriptName);
+    });
+    return name;
 }
 
 }

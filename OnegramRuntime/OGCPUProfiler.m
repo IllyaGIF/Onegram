@@ -4,6 +4,7 @@
 
 
 #import "../OnegramPlatform/OGPlatformDispatch.h"
+#import "../OnegramPlatform/OGPlatformVersion.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <sched.h>
@@ -105,10 +106,11 @@ static double OGCPUProfilerNow(void)
 
 static void OGCPUProfilerResolveExecutable(void)
 {
-    const struct mach_header *header = _dyld_get_image_header(0);
+    intptr_t imageSlide = 0;
+    const struct mach_header *header = OGPlatformExecutableImage(&imageSlide);
     if (header == NULL)
         return;
-    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+    uintptr_t slide = (uintptr_t)imageSlide;
 #if defined(__LP64__)
     const uint8_t *command = (const uint8_t *)header + sizeof(struct mach_header_64);
     uint32_t segmentCommand = LC_SEGMENT_64;

@@ -3,6 +3,7 @@
 #import "../submodules/LegacyComponents/SSignalKitCompat/SSignalKit.h"
 
 @class TGDocumentMediaAttachment;
+@class TGTLDynamicObject;
 
 @interface TGStickerCreationPack : NSObject
 
@@ -27,6 +28,9 @@
 + (SSignal *)suggestShortNameForTitle:(NSString *)title;
 + (SSignal *)checkShortName:(NSString *)shortName;
 + (SSignal *)createPackWithTitle:(NSString *)title shortName:(NSString *)shortName sticker:(TGDocumentMediaAttachment *)document emoji:(NSString *)emoji;
+
++ (TGTLDynamicObject *)inputDocumentForDocument:(TGDocumentMediaAttachment *)document;
++ (TGTLDynamicObject *)inputStickerSetItemForDocument:(TGDocumentMediaAttachment *)document emoji:(NSString *)emoji;
 
 + (NSString *)errorTypeForError:(id)error;
 

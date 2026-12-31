@@ -88,7 +88,16 @@ bool MpegTsMuxer::table(u16 pid, const u8* section, usize size)
     return emit(packetBytes);
 }
 
-bool MpegTsMuxer::beginSegment()
+void MpegTsMuxer::writePadding(u8 (&packet)[188])
+{
+    memset(packet, 0xff, sizeof(packet));
+    packet[0] = 0x47;
+    packet[1] = 0x1f;
+    packet[2] = 0xff;
+    packet[3] = 0x10;
+}
+
+bool MpegTsMuxer::beginSegment(bool continuesVideo)
 {
     if (m_failed || (!m_video && !m_audio))
         return false;
@@ -109,7 +118,7 @@ bool MpegTsMuxer::beginSegment()
         length += sizeof(entry);
     }
     pmt[2] = static_cast<u8>(length - 3 + 4);
-    m_videoStarted = false;
+    m_videoStarted = continuesVideo;
     m_haveClock = false;
     m_haveDts = false;
     m_started = table(0, pat, sizeof(pat)) && table(pmtPid, pmt, length);
@@ -193,7 +202,13 @@ bool MpegTsMuxer::append(const CodedFrame& frame, bool audio)
         u8 object = config.csd0[0] >> 3;
         u8 frequency = static_cast<u8>(((config.csd0[0] & 7) << 1) | (config.csd0[1] >> 7));
         u8 channels = (config.csd0[1] >> 3) & 15;
-        if (object != 2 || frequency >= 13 || channels == 0 || channels > 7 || (config.csd0[1] & 7) || frame.bytes.size() > 8184)
+        const bool extended = object == 5 || object == 29;
+        if (extended) {
+            if (config.csd0.size() < 3)
+                return false;
+            object = (config.csd0[2] >> 2) & 31;
+        }
+        if (object != 2 || frequency >= 13 || channels == 0 || channels > 7 || (!extended && (config.csd0[1] & 7)) || frame.bytes.size() > 8184)
             return false;
         usize length = frame.bytes.size() + 7;
         u8 adts[] = { 0xff, 0xf1, static_cast<u8>(0x40 | (frequency << 2) | (channels >> 2)),

@@ -109,6 +109,8 @@ typedef enum {
 
 @property (nonatomic) bool botInlineGeo;
 @property (nonatomic) int64_t emojiStatusId;
+@property (nonatomic) int64_t emojiStatusCollectibleId;
+@property (nonatomic) int32_t emojiStatusUntil;
 @property (nonatomic) int32_t nameColorId;
 
 @property (nonatomic, readonly) bool isBot;

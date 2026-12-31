@@ -61,6 +61,24 @@ NSString *TGMediaAssetLegacyRepresentationFileName(ALAssetRepresentation *repres
     return components.count == 0 ? lastPathComponent : components[0];
 }
 
+static CGImageRef TGMediaAssetLegacyStoredThumbnail(ALAsset *asset, bool keepsAspectRatio)
+{
+    @try
+    {
+        return keepsAspectRatio ? asset.aspectRatioThumbnail : asset.thumbnail;
+    }
+    @catch (NSException *exception)
+    {
+        TGLegacyLog(@"Photo library failed to read a thumbnail: %@", exception);
+        return NULL;
+    }
+}
+
+CGImageRef TGMediaAssetLegacyThumbnail(ALAsset *asset)
+{
+    return TGMediaAssetLegacyStoredThumbnail(asset, false);
+}
+
 UIImage *TGMediaAssetLegacyAspectRatioThumbnailImage(ALAsset *asset)
 {
     if (asset == nil)
@@ -68,9 +86,9 @@ UIImage *TGMediaAssetLegacyAspectRatioThumbnailImage(ALAsset *asset)
 
     if ([asset respondsToSelector:@selector(aspectRatioThumbnail)])
     {
-        CGImageRef imageRef = asset.aspectRatioThumbnail;
+        CGImageRef imageRef = TGMediaAssetLegacyStoredThumbnail(asset, true);
         if (imageRef == NULL)
-            imageRef = asset.thumbnail;
+            imageRef = TGMediaAssetLegacyThumbnail(asset);
         return imageRef == NULL ? nil : [UIImage imageWithCGImage:imageRef];
     }
 
@@ -81,7 +99,7 @@ UIImage *TGMediaAssetLegacyAspectRatioThumbnailImage(ALAsset *asset)
     CGImageRef imageRef = representation.fullScreenImage;
     if (imageRef == NULL)
     {
-        imageRef = asset.thumbnail;
+        imageRef = TGMediaAssetLegacyThumbnail(asset);
         return imageRef == NULL ? nil : [UIImage imageWithCGImage:imageRef];
     }
 
@@ -91,7 +109,7 @@ UIImage *TGMediaAssetLegacyAspectRatioThumbnailImage(ALAsset *asset)
     if (orientation == ALAssetOrientationLeft || orientation == ALAssetOrientationRight || orientation == ALAssetOrientationLeftMirrored || orientation == ALAssetOrientationRightMirrored)
         dimensions = CGSizeMake(dimensions.height, dimensions.width);
 
-    CGImageRef squareThumbnail = asset.thumbnail;
+    CGImageRef squareThumbnail = TGMediaAssetLegacyThumbnail(asset);
     CGFloat maximumDimension = 150.0f;
     if (squareThumbnail != NULL)
         maximumDimension = MAX((CGFloat)CGImageGetWidth(squareThumbnail), (CGFloat)CGImageGetHeight(squareThumbnail));

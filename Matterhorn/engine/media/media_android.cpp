@@ -1,5 +1,6 @@
 #include "media_backend.h"
 #include "media/media_source.h"
+#include "media/media_types.h"
 
 #if defined(__ANDROID__)
 
@@ -1176,6 +1177,14 @@ bool available()
     return ensureMediaApi().available;
 }
 
+bool plays(StringView type, StringView codecs)
+{
+    static const StringView kTypes[] = { "audio/mpeg", "audio/mp3", "audio/aac", "audio/mp4", "audio/webm", "audio/ogg", "audio/wav", "audio/x-wav",
+        "video/mp4", "video/webm", "video/3gpp", "video/quicktime", "application/vnd.apple.mpegurl", "application/x-mpegurl" };
+    static const StringView kCodecs[] = { "avc1", "avc3", "hev1", "hvc1", "vp8", "vp9", "vp09", "av01", "mp4a", "opus", "vorbis", "flac", "aac", "mp3" };
+    return available() && matchesMediaType({ kTypes, sizeof(kTypes) / sizeof(*kTypes) }, { kCodecs, sizeof(kCodecs) / sizeof(*kCodecs) }, type, codecs);
+}
+
 void* create(StringView, bool video)
 {
     if (!available())
@@ -1185,21 +1194,10 @@ void* create(StringView, bool video)
 
 void* createMsePlayer(StringView source, bool video, const void* owner)
 {
-    if (!available() || !owner || !source.startsWith("blob:"))
+    if (!available() || !owner)
         return nullptr;
-    constexpr StringView marker = "/matterhorn-mse-";
-    const auto offset = source.find(marker);
-    if (offset == StringView::kNotFound)
-        return nullptr;
-    usize cursor = offset + marker.length();
-    u32 session = 0;
-    while (cursor < source.length() && isAsciiDigit(source[cursor])) {
-        const auto digit = static_cast<u32>(source[cursor++] - '0');
-        if (session > (0xffffffffu - digit) / 10u)
-            return nullptr;
-        session = session * 10 + digit;
-    }
-    if (!session || (cursor < source.length() && source[cursor] != '-'))
+    const u32 session = mseSessionOf(source);
+    if (!session)
         return nullptr;
     auto* player = constructAt<AndroidMediaPlayer>(memory::allocate(Pool::Image, sizeof(AndroidMediaPlayer)), video);
     if (player->initFromMse(session, owner))
@@ -1276,7 +1274,12 @@ Snapshot snapshot(void* player)
     return s;
 }
 
-Ref<image::Image> frame(void* player)
+Ref<image::LiveSurface> surface(void*, u32, u32)
+{
+    return {};
+}
+
+Ref<image::Image> frame(void* player, FrameUse)
 {
     if (!player)
         return {};
